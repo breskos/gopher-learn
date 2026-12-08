@@ -179,6 +179,46 @@ type Model struct {
 	// validation loss there (0 without a validation set).
 	Rounds   int     `json:"rounds"`
 	BestLoss float64 `json:"best_loss"`
+
+	// flat holds all trees in a compact form for prediction, built by Fit
+	// and Validate: nodes in preorder, so a left child follows its parent.
+	flat  []flatNode
+	roots []int32
+}
+
+// flatNode is 16 bytes, four per cache line. For a leaf, feature is -1 and
+// value the leaf value; otherwise value is the threshold.
+type flatNode struct {
+	value   float64
+	feature int32
+	right   int32
+}
+
+// compile builds the compact form of the trees.
+func (m *Model) compile() {
+	n := 0
+	for i := range m.Trees {
+		n += len(m.Trees[i].Feature)
+	}
+	flat := make([]flatNode, 0, n)
+	roots := make([]int32, len(m.Trees))
+	var emit func(t *Tree, v int32)
+	emit = func(t *Tree, v int32) {
+		at := len(flat)
+		if t.Feature[v] < 0 {
+			flat = append(flat, flatNode{value: t.Value[v], feature: -1})
+			return
+		}
+		flat = append(flat, flatNode{value: t.Threshold[v], feature: t.Feature[v]})
+		emit(t, t.Left[v])
+		flat[at].right = int32(len(flat))
+		emit(t, t.Right[v])
+	}
+	for i := range m.Trees {
+		roots[i] = int32(len(flat))
+		emit(&m.Trees[i], 0)
+	}
+	m.flat, m.roots = flat, roots
 }
 
 // Validate checks the model, e.g. after decoding it.
@@ -215,6 +255,7 @@ func (m *Model) Validate() error {
 			return fmt.Errorf("gbdt: tree %d: %w", i, err)
 		}
 	}
+	m.compile()
 	return nil
 }
 
@@ -265,8 +306,28 @@ func (m *Model) ScoresInto(dst, x []float64) error {
 		return fmt.Errorf("%w: input has %d values, model expects %d", nn.ErrDimension, len(x), m.Inputs)
 	}
 	copy(dst, m.Base)
-	for i := range m.Trees {
-		dst[i%m.Outputs] += m.Trees[i].leaf(x)
+	if len(m.roots) != len(m.Trees) {
+		// not compiled, e.g. a model built by hand without Validate
+		for i := range m.Trees {
+			dst[i%m.Outputs] += m.Trees[i].leaf(x)
+		}
+		return nil
+	}
+	flat := m.flat
+	for i, root := range m.roots {
+		n := root
+		for {
+			nd := &flat[n]
+			if nd.feature < 0 {
+				dst[i%m.Outputs] += nd.value
+				break
+			}
+			if x[nd.feature] <= nd.value {
+				n++
+			} else {
+				n = nd.right
+			}
+		}
 	}
 	return nil
 }

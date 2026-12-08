@@ -52,3 +52,22 @@ func BenchmarkPredict(b *testing.B) {
 		_, _ = m.Predict(x)
 	}
 }
+
+// BenchmarkFitLarge trains 100 trees of depth 6 on 200,000 samples × 20 features.
+func BenchmarkFitLarge(b *testing.B) {
+	rng := rand.New(rand.NewPCG(2, 2))
+	s := learn.NewSet(nn.Regression)
+	for range 200_000 {
+		x := make([]float64, 20)
+		for j := range x {
+			x[j] = rng.NormFloat64()
+		}
+		_ = s.Add(learn.NewRegressionSample(x, x[0]*x[1]+x[2]+rng.NormFloat64()))
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := Fit(s, Config{Trees: 100}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

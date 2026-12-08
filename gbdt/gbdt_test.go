@@ -342,3 +342,35 @@ func TestErrors(t *testing.T) {
 		t.Error("node with two parents")
 	}
 }
+
+// The compact prediction form gives exactly the results of the trees, also
+// for a model decoded from JSON and for one built by hand.
+func TestCompiled(t *testing.T) {
+	m, _ := Fit(friedman(3000, 11), Config{Trees: 50, Subsample: 0.8, Seed: 3})
+	plain := *m
+	plain.flat, plain.roots = nil, nil
+	rng := rand.New(rand.NewPCG(12, 12))
+	for range 500 {
+		x := make([]float64, 10)
+		for j := range x {
+			x[j] = rng.Float64()*1.2 - 0.1
+		}
+		a, _ := m.Predict(x)
+		b, _ := plain.Predict(x)
+		if a != b {
+			t.Fatalf("compiled %v, trees %v", a, b)
+		}
+	}
+	// a hand-built tree whose nodes are not in preorder
+	h := &Model{Task: nn.Regression, Inputs: 1, Outputs: 1, Base: []float64{0}, Gain: []float64{0},
+		Trees: []Tree{{Feature: []int32{0, -1, 0, -1, -1}, Threshold: []float64{0, 0, 5, 0, 0},
+			Left: []int32{1, 0, 3, 0, 0}, Right: []int32{2, 0, 4, 0, 0}, Value: []float64{0, 1, 0, 2, 3}}}}
+	if err := h.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for x, want := range map[float64]float64{-1: 1, 3: 2, 7: 3} {
+		if y, _ := h.Predict([]float64{x}); y != want {
+			t.Fatalf("f(%v) = %v, want %v", x, y, want)
+		}
+	}
+}

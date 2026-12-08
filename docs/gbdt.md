@@ -65,16 +65,26 @@ On the synthetic data, compared with the classic baselines on the same split (te
 
 Trees win where the relation is nonlinear and need no scaling; on (nearly) linear problems the linear models stay slightly ahead. Try both.
 
-## Speed
+## Speed and memory
 
-Apple M1, 8 cores:
+Apple M1, 8 cores (4 performance, 4 efficiency):
 
-| Operation | Data | Time |
-| --- | --- | ---: |
-| `gbdt.Fit` | 10,000 samples × 20 features, 100 trees of depth 6 | 0.16 s |
-| `gbdt.Fit` | 4,000 × 200 features (high-dim), 200 trees | 0.9 s |
-| `Model.Predict` | 200 trees | 1.6 µs, no allocation |
-| `Model.ProbabilitiesInto` | 4 classes × 100 trees | 7.6 µs, no allocation |
+| Operation | Data | Time | Memory per run |
+| --- | --- | ---: | ---: |
+| `gbdt.Fit` | 10,000 samples × 20 features, 100 trees of depth 6 | 0.10 s | 3.7 MB |
+| `gbdt.Fit` | 200,000 × 20, 100 trees of depth 6 | 0.87 s (1.9 s on one core) | 18 MB |
+| `gbdt.Fit` | 4,000 × 200 features (high-dim), 200 trees | 0.62 s | |
+| `Model.Predict` | 200 trees | 0.74 µs | no allocation |
+| `Model.ProbabilitiesInto` | 4 classes × 100 trees | 3.6 µs | no allocation |
+
+What makes it fast and small:
+
+- **One byte per value:** the training data is kept as bin indices (`uint8`), column by column: 200,000 × 20 values take 4 MB instead of 32 MB. The bin edges are computed from at most 50,000 sampled values per feature.
+- **Histograms only where needed:** a node that cannot be split any more (maximum depth, too few samples) gets no histogram, which saves the whole last level. Of two children, only the smaller one is summed; the other one is the parent minus the smaller one.
+- **Histograms as large as the feature:** a binary feature needs 2 bins, not 256, so models with one-hot or few-valued features need a fraction of the memory. Histogram buffers are reused across nodes and trees.
+- **Gradients in node order and as float32:** before a histogram is built, the gradients of the node's samples are gathered into one contiguous array, so the loop over every feature reads them sequentially; float32 halves the memory traffic, the sums stay float64.
+- **All cores, same result:** histograms are built per feature, the features are handed out dynamically so slower cores never hold up the rest; large nodes are partitioned in parallel chunks joined in order, and the left sums come from the histogram. The model is bit for bit the same for any number of workers.
+- **Compact prediction:** for prediction, the trees are stored as one array of 16-byte nodes in preorder (the left child follows its parent), four nodes per cache line.
 
 ## Saving
 
