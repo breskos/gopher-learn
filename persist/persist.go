@@ -5,8 +5,8 @@
 // version, so incompatible files are rejected with a clear error instead of
 // silently producing a broken model.
 //
-// Format version 2 adds models, scalers and the classic models (linear and
-// logistic regression, k-means, PCA). Files written with version 1
+// Format version 2 adds models, scalers, the classic models (linear and
+// logistic regression, k-means, PCA) and gradient-boosted trees. Files written with version 1
 // stay readable; new files are always written with the current version.
 package persist
 
@@ -20,6 +20,7 @@ import (
 
 	"github.com/breskos/gopher-learn/cluster"
 	"github.com/breskos/gopher-learn/encoders"
+	"github.com/breskos/gopher-learn/gbdt"
 	"github.com/breskos/gopher-learn/learn"
 	"github.com/breskos/gopher-learn/linear"
 	"github.com/breskos/gopher-learn/model"
@@ -43,6 +44,7 @@ const (
 	kindLogistic   = "logistic-regression"
 	kindKMeans     = "kmeans"
 	kindPCA        = "pca"
+	kindGBDT       = "gbdt"
 )
 
 // minVersion is the oldest format version that can be read per kind.
@@ -58,6 +60,7 @@ var minVersion = map[string]int{
 	kindLogistic:   2,
 	kindKMeans:     2,
 	kindPCA:        2,
+	kindGBDT:       2,
 }
 
 // ErrFormat is returned for documents of the wrong kind or an unsupported version.
@@ -380,3 +383,17 @@ func SavePCA(path string, m *pca.PCA) error {
 
 // LoadPCA reads a principal component analysis from a file.
 func LoadPCA(path string) (*pca.PCA, error) { return load(path, ReadPCA) }
+
+// WriteGBDT writes gradient-boosted trees to w.
+func WriteGBDT(w io.Writer, m *gbdt.Model) error { return write(w, kindGBDT, m) }
+
+// ReadGBDT reads and validates gradient-boosted trees from r.
+func ReadGBDT(r io.Reader) (*gbdt.Model, error) { return readValid(r, kindGBDT, &gbdt.Model{}) }
+
+// SaveGBDT writes gradient-boosted trees to a file.
+func SaveGBDT(path string, m *gbdt.Model) error {
+	return save(path, func(w io.Writer) error { return WriteGBDT(w, m) })
+}
+
+// LoadGBDT reads gradient-boosted trees from a file.
+func LoadGBDT(path string) (*gbdt.Model, error) { return load(path, ReadGBDT) }

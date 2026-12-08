@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/breskos/gopher-learn/cluster"
+	"github.com/breskos/gopher-learn/gbdt"
 	"github.com/breskos/gopher-learn/learn"
 	"github.com/breskos/gopher-learn/linear"
 	"github.com/breskos/gopher-learn/nn"
@@ -64,6 +65,17 @@ func TestClassicFiles(t *testing.T) {
 		t.Fatalf("kmeans: %v", err)
 	}
 
+	g, _ := gbdt.Fit(reg, gbdt.Config{Trees: 10})
+	if err := SaveGBDT(filepath.Join(dir, "g.json"), g); err != nil {
+		t.Fatal(err)
+	}
+	g2, err := LoadGBDT(filepath.Join(dir, "g.json"))
+	ga, _ := g.Predict(x)
+	gb, _ := g2.Predict(x)
+	if err != nil || ga != gb {
+		t.Fatalf("gbdt: %v", err)
+	}
+
 	if err := SavePCA(filepath.Join(dir, "p.json"), p); err != nil {
 		t.Fatal(err)
 	}
@@ -80,8 +92,9 @@ func TestClassicFiles(t *testing.T) {
 		"logistic":   func(d string) error { _, err := ReadLogistic(strings.NewReader(d)); return err },
 		"kmeans":     func(d string) error { _, err := ReadKMeans(strings.NewReader(d)); return err },
 		"pca":        func(d string) error { _, err := ReadPCA(strings.NewReader(d)); return err },
+		"gbdt":       func(d string) error { _, err := ReadGBDT(strings.NewReader(d)); return err },
 	} {
-		kind := map[string]string{"regression": "linear-regression", "logistic": "logistic-regression", "kmeans": "kmeans", "pca": "pca"}[name]
+		kind := map[string]string{"regression": "linear-regression", "logistic": "logistic-regression", "kmeans": "kmeans", "pca": "pca", "gbdt": "gbdt"}[name]
 		if err := read(`{"kind":"` + kind + `","version":2,"data":{}}`); err == nil {
 			t.Errorf("%s: empty model accepted", name)
 		}

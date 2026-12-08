@@ -49,6 +49,11 @@ func FuzzRead(f *testing.F) {
 			return err
 		},
 		func(b *bytes.Buffer) error {
+			_, err := b.WriteString(`{"kind":"gbdt","version":2,"data":{"task":"classification","labels":["a","b"],"inputs":2,"outputs":1,"base":[0],"gain":[1,0],` +
+				`"trees":[{"feature":[0,-1,-1],"threshold":[0.5,0,0],"left":[1,0,0],"right":[2,0,0],"value":[0,-1,1]}]}}`)
+			return err
+		},
+		func(b *bytes.Buffer) error {
 			_, err := b.WriteString(`{"kind":"linear-regression","version":2,"data":{"weights":[1,2],"bias":3}}`)
 			return err
 		},
@@ -103,6 +108,13 @@ func FuzzRead(f *testing.F) {
 		}
 		if m, err := ReadKMeans(r()); err == nil {
 			_, _ = m.Predict(make([]float64, len(m.Centroids[0])))
+		}
+		if m, err := ReadGBDT(r()); err == nil {
+			x := make([]float64, m.Inputs)
+			if m.Inputs < 1000 {
+				_, _ = m.Predict(x)
+				_, _ = m.Classify(x)
+			}
 		}
 		if m, err := ReadPCA(r()); err == nil {
 			z, err := m.Transform(make([]float64, len(m.Mean)))

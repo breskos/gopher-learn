@@ -18,7 +18,7 @@ Until v1.0.0 minor versions may change the API; every breaking change is listed 
 | v0.8.0 | Model selection and explainability | released |
 | v0.9.0 | Classic models | released |
 | v0.10.0 | Production online learning | released |
-| v0.11.0 | Gradient-boosted trees | planned |
+| v0.11.0 | Gradient-boosted trees | in progress |
 | v0.12.0 | Interop and tooling | planned |
 | v0.13.0 | WebAssembly and TinyGo | planned |
 | v0.14.0 | Developer experience | planned, after the technical work |
@@ -111,8 +111,8 @@ Data flow: input → `event_id` and live prediction → park the input vector (I
 
 The state of the art for tabular data and usually stronger than neural networks there.
 
-- Gradient-boosted decision trees for classification and regression
-- Same `Fit` / `Predict` / persistence interface as the other models
+- Gradient-boosted decision trees for classification and regression: done in the [`gbdt`](gbdt) package ([guide](docs/gbdt.md)), histogram-based, deterministic and parallel
+- Same `Fit` / `Predict` / persistence interface as the other models: done, plus trees as a learner of `model.Model` for raw records
 
 ## v0.12.0 — Interop and tooling
 

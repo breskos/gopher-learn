@@ -9,12 +9,48 @@ import (
 	"strings"
 
 	"github.com/breskos/gopher-learn/encoders"
+	"github.com/breskos/gopher-learn/gbdt"
 	"github.com/breskos/gopher-learn/learn"
 	"github.com/breskos/gopher-learn/nn"
 )
 
+// Learner selects what makes the predictions.
+type Learner int
+
+const (
+	// Network trains a neural network (the default).
+	Network Learner = iota
+	// Trees trains gradient-boosted decision trees, usually the stronger
+	// choice for tabular data. Numeric columns are not scaled for them.
+	Trees
+)
+
+var learnerNames = [...]string{"network", "trees"}
+
+// String returns the name of the learner.
+func (l Learner) String() string {
+	if l < 0 || int(l) >= len(learnerNames) {
+		return fmt.Sprintf("Learner(%d)", int(l))
+	}
+	return learnerNames[l]
+}
+
+// ParseLearner returns the learner with the given name ("network" or "trees").
+func ParseLearner(name string) (Learner, error) {
+	i := slices.Index(learnerNames[:], name)
+	if i < 0 {
+		return 0, fmt.Errorf("model: unknown learner %q", name)
+	}
+	return Learner(i), nil
+}
+
 // Config configures Train. Only Target is required.
 type Config struct {
+	// Learner is Network (the default) or Trees.
+	Learner Learner
+	// Trees configures the trees; its Validation is set from
+	// ValidationRatio.
+	Trees gbdt.Config
 	// Target is the column to predict.
 	Target string
 	// Task is Classification (the zero value) or Regression.
@@ -70,6 +106,12 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 	if cfg.Task != nn.Classification && cfg.Task != nn.Regression {
 		return nil, nil, fmt.Errorf("model: invalid task %v", cfg.Task)
 	}
+	if cfg.Learner != Network && cfg.Learner != Trees {
+		return nil, nil, fmt.Errorf("model: invalid learner %v", cfg.Learner)
+	}
+	if cfg.Learner == Trees {
+		cfg.NoScaling = true // splits do not depend on the scale
+	}
 	rng := cfg.Rand
 	if rng == nil {
 		rng = rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))
@@ -122,7 +164,7 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 	if err := m.fitScaler(records, trainIdx, cfg); err != nil {
 		return nil, nil, err
 	}
-	if cfg.Task == nn.Regression {
+	if cfg.Task == nn.Regression && cfg.Learner == Network {
 		ys := make([][]float64, len(trainIdx))
 		for i, idx := range trainIdx {
 			ys[i] = []float64{values[idx]}
@@ -138,6 +180,9 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 	}
 	if width == 0 {
 		return nil, nil, errors.New("model: the columns encode to no features")
+	}
+	if cfg.Learner == Trees {
+		return m, nil, m.fitTrees(records, trainIdx, valIdx, labels, classes, values, cfg)
 	}
 	hidden := cfg.Hidden
 	if hidden == nil {
@@ -195,6 +240,48 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 		return nil, h, err
 	}
 	return m, h, nil
+}
+
+// fitTrees trains gradient-boosted trees; the validation records stop the
+// training early.
+func (m *Model) fitTrees(records []Record, trainIdx, valIdx []int, labels, classes []string, values []float64, cfg Config) error {
+	set := func(idx []int) (*learn.Set, error) {
+		s := learn.NewSet(cfg.Task)
+		for _, l := range labels {
+			if err := s.AddClass(l); err != nil {
+				return nil, err
+			}
+		}
+		for _, i := range idx {
+			x, err := m.Encode(records[i])
+			if err != nil {
+				return nil, fmt.Errorf("model: record %d: %w", i, err)
+			}
+			sample := learn.NewClassificationSample(x, classes[i])
+			if cfg.Task == nn.Regression {
+				sample = learn.NewRegressionSample(x, values[i])
+			}
+			if err := s.Add(sample); err != nil {
+				return nil, fmt.Errorf("model: record %d: %w", i, err)
+			}
+		}
+		return s, nil
+	}
+	train, err := set(trainIdx)
+	if err != nil {
+		return err
+	}
+	tc := cfg.Trees
+	if len(valIdx) > 0 {
+		if tc.Validation, err = set(valIdx); err != nil {
+			return err
+		}
+	}
+	if tc.Seed == 0 && cfg.Rand != nil {
+		tc.Seed = cfg.Rand.Uint64()
+	}
+	m.Trees, err = gbdt.Fit(train, tc)
+	return err
 }
 
 // columns returns the input columns in sorted order with their kinds.

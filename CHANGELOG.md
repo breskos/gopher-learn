@@ -1,6 +1,18 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+Gradient-boosted trees. See [docs/gbdt.md](docs/gbdt.md).
+
+No breaking API changes.
+
+### Added
+- **`gbdt`:** gradient-boosted decision trees for regression (squared error) and classification (logistic loss for two classes, softmax for more). Histogram-based with up to 256 value ranges per feature and histogram subtraction, depth-first trees with `MaxDepth`, `MinLeaf`, `L2`, `MinGain`, row and column subsampling and early stopping on a validation set. Deterministic for any number of workers. `Predict`, `Classify`, `Probabilities`, allocation-free `ProbabilitiesInto` and `ScoresInto`, `Evaluate`, and gain-based `Importance`.
+- **`model`:** `Config.Learner = model.Trees` trains gradient-boosted trees on raw records instead of a network; `model.ParseLearner`.
+- `persist.SaveGBDT`, `LoadGBDT` and their readers, validated and fuzz-tested.
+- Quality tests: 99.8 % on the spirals (logistic regression 31.7 %), R² 0.943 on Friedman #1 (linear 0.718) and 0.965 on unscaled features.
+
 ## [0.10.0] 2026-11-26
 
 Production online learning. See [docs/service.md](docs/service.md).

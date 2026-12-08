@@ -1,0 +1,412 @@
+// Package gbdt trains gradient-boosted decision trees for classification
+// and regression: the strongest classic method for tabular data.
+//
+// Every round adds a small regression tree that corrects the errors of the
+// trees before it (the gradient of the loss). Training is histogram-based
+// like LightGBM and XGBoost's "hist" method: every feature is cut into at
+// most Bins value ranges once, and split search only scans these bins. The
+// trees grow depth-first up to MaxDepth.
+//
+// Training is deterministic: the same data and Seed give the same model on
+// any machine and with any number of Workers.
+package gbdt
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+
+	"github.com/breskos/gopher-learn/evaluation"
+	"github.com/breskos/gopher-learn/learn"
+	"github.com/breskos/gopher-learn/nn"
+)
+
+// Config configures Fit. Zero values select the defaults.
+type Config struct {
+	// Trees is the number of boosting rounds. Default 200. With several
+	// classes, every round adds one tree per class.
+	Trees int
+	// LearningRate shrinks every tree (shrinkage). Default 0.1. Smaller
+	// values need more trees and generalize better.
+	LearningRate float64
+	// MaxDepth bounds the depth of every tree. Default 6.
+	MaxDepth int
+	// MinLeaf is the minimum number of samples in a leaf. Default 20.
+	MinLeaf int
+	// MinHessian is the minimum sum of second derivatives in a leaf, which
+	// stops splits on samples the model is already sure about. Default 1e-3.
+	MinHessian float64
+	// L2 regularizes the leaf values (lambda). Default 1.
+	L2 float64
+	// MinGain is the minimum loss reduction of a split (gamma). Default 0.
+	MinGain float64
+	// Subsample is the share of samples drawn (without replacement) for
+	// every tree. Default 1 (all).
+	Subsample float64
+	// ColSample is the share of features available to every tree. Default 1.
+	ColSample float64
+	// Bins is the maximum number of value ranges per feature, 2 to 256.
+	// Default 256.
+	Bins int
+	// Validation, if set, is evaluated after every round. Training stops
+	// when its loss has not improved for EarlyStopping rounds, and the
+	// model keeps the trees up to the best round.
+	Validation *learn.Set
+	// EarlyStopping is the patience in rounds. Default 20 with a
+	// Validation set.
+	EarlyStopping int
+	// Workers is the number of goroutines. Zero uses GOMAXPROCS. The
+	// result does not depend on it.
+	Workers int
+	// Seed drives Subsample and ColSample.
+	Seed uint64
+}
+
+func (c Config) withDefaults() Config {
+	if c.Trees == 0 {
+		c.Trees = 200
+	}
+	if c.LearningRate == 0 {
+		c.LearningRate = 0.1
+	}
+	if c.MaxDepth == 0 {
+		c.MaxDepth = 6
+	}
+	if c.MinLeaf == 0 {
+		c.MinLeaf = 20
+	}
+	if c.MinHessian == 0 {
+		c.MinHessian = 1e-3
+	}
+	if c.L2 == 0 {
+		c.L2 = 1
+	}
+	if c.Subsample == 0 {
+		c.Subsample = 1
+	}
+	if c.ColSample == 0 {
+		c.ColSample = 1
+	}
+	if c.Bins == 0 {
+		c.Bins = 256
+	}
+	if c.EarlyStopping == 0 && c.Validation != nil {
+		c.EarlyStopping = 20
+	}
+	return c
+}
+
+func (c Config) validate() error {
+	switch {
+	case c.Trees < 1 || c.MaxDepth < 1 || c.MaxDepth > 30 || c.MinLeaf < 1:
+		return errors.New("gbdt: need Trees >= 1, 1 <= MaxDepth <= 30 and MinLeaf >= 1")
+	case !(c.LearningRate > 0 && c.LearningRate <= 1):
+		return errors.New("gbdt: LearningRate must be in (0, 1]")
+	case !(c.L2 >= 0) || !(c.MinGain >= 0) || !(c.MinHessian >= 0):
+		return errors.New("gbdt: L2, MinGain and MinHessian must not be negative")
+	case !(c.Subsample > 0 && c.Subsample <= 1) || !(c.ColSample > 0 && c.ColSample <= 1):
+		return errors.New("gbdt: Subsample and ColSample must be in (0, 1]")
+	case c.Bins < 2 || c.Bins > 256:
+		return errors.New("gbdt: Bins must be in [2, 256]")
+	case c.EarlyStopping < 0 || c.Workers < 0:
+		return errors.New("gbdt: EarlyStopping and Workers must not be negative")
+	}
+	return nil
+}
+
+// Tree is a binary decision tree in flat arrays. Node 0 is the root. A node
+// with Feature < 0 is a leaf with the value Value; otherwise a sample goes
+// to Left if x[Feature] <= Threshold, else to Right.
+type Tree struct {
+	Feature   []int32   `json:"feature"`
+	Threshold []float64 `json:"threshold"`
+	Left      []int32   `json:"left"`
+	Right     []int32   `json:"right"`
+	Value     []float64 `json:"value"`
+	// Gain is the loss reduction of every split (0 for leaves).
+	Gain []float64 `json:"gain,omitempty"`
+}
+
+// leaf returns the value of the leaf x falls into.
+func (t *Tree) leaf(x []float64) float64 {
+	n := int32(0)
+	for {
+		f := t.Feature[n]
+		if f < 0 {
+			return t.Value[n]
+		}
+		if x[f] <= t.Threshold[n] {
+			n = t.Left[n]
+		} else {
+			n = t.Right[n]
+		}
+	}
+}
+
+// Depth returns the depth of the tree (a single leaf has depth 0).
+func (t *Tree) Depth() int {
+	var depth func(n int32) int
+	depth = func(n int32) int {
+		if t.Feature[n] < 0 {
+			return 0
+		}
+		return 1 + max(depth(t.Left[n]), depth(t.Right[n]))
+	}
+	return depth(0)
+}
+
+// Model is a trained ensemble of trees.
+type Model struct {
+	Task nn.Task `json:"task"`
+	// Labels are the classes (classification).
+	Labels []string `json:"labels,omitempty"`
+	// Features names the inputs, if the training set had names.
+	Features []string `json:"features,omitempty"`
+	Inputs   int      `json:"inputs"`
+	// Outputs is the number of raw scores: 1 for regression and two
+	// classes, one per class otherwise.
+	Outputs int `json:"outputs"`
+	// Base is the starting score per output.
+	Base []float64 `json:"base"`
+	// Trees adds up to the scores; tree i belongs to output i % Outputs.
+	// The learning rate is already applied to the leaf values.
+	Trees []Tree `json:"trees"`
+	// Gain is the total loss reduction of the splits on each feature, a
+	// measure of feature importance.
+	Gain []float64 `json:"gain"`
+	// Rounds is the number of boosting rounds kept, BestLoss the
+	// validation loss there (0 without a validation set).
+	Rounds   int     `json:"rounds"`
+	BestLoss float64 `json:"best_loss"`
+}
+
+// Validate checks the model, e.g. after decoding it.
+func (m *Model) Validate() error {
+	switch m.Task {
+	case nn.Regression:
+		if m.Outputs != 1 || len(m.Labels) != 0 {
+			return errors.New("gbdt: regression model needs one output and no labels")
+		}
+	case nn.Classification:
+		want := len(m.Labels)
+		if want == 2 {
+			want = 1
+		}
+		if len(m.Labels) < 2 || m.Outputs != want {
+			return fmt.Errorf("gbdt: %d outputs for %d labels", m.Outputs, len(m.Labels))
+		}
+	default:
+		return fmt.Errorf("gbdt: invalid task %v", m.Task)
+	}
+	if m.Inputs < 1 || len(m.Features) > 0 && len(m.Features) != m.Inputs || len(m.Gain) != m.Inputs {
+		return errors.New("gbdt: invalid inputs, feature names or gain")
+	}
+	if len(m.Base) != m.Outputs || len(m.Trees)%m.Outputs != 0 {
+		return errors.New("gbdt: base scores or tree count do not match the outputs")
+	}
+	for _, v := range m.Base {
+		if !finite(v) {
+			return errors.New("gbdt: non-finite base score")
+		}
+	}
+	for i := range m.Trees {
+		if err := m.Trees[i].validate(m.Inputs); err != nil {
+			return fmt.Errorf("gbdt: tree %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// validate checks that the tree is a proper binary tree: every node except
+// the root has exactly one parent, children come after their parent (so
+// there are no cycles), and all values are finite.
+func (t *Tree) validate(inputs int) error {
+	n := len(t.Feature)
+	if n == 0 || len(t.Threshold) != n || len(t.Left) != n || len(t.Right) != n || len(t.Value) != n || len(t.Gain) != 0 && len(t.Gain) != n {
+		return errors.New("arrays of different length")
+	}
+	parents := make([]int, n)
+	for i := range n {
+		f := t.Feature[i]
+		if f < 0 {
+			if !finite(t.Value[i]) {
+				return errors.New("non-finite leaf value")
+			}
+			continue
+		}
+		if int(f) >= inputs || !finite(t.Threshold[i]) {
+			return fmt.Errorf("node %d has invalid feature %d or threshold", i, f)
+		}
+		for _, c := range []int32{t.Left[i], t.Right[i]} {
+			if int(c) <= i || int(c) >= n {
+				return fmt.Errorf("node %d has invalid child %d", i, c)
+			}
+			parents[c]++
+		}
+	}
+	for i := 1; i < n; i++ {
+		if parents[i] != 1 {
+			return fmt.Errorf("node %d has %d parents", i, parents[i])
+		}
+	}
+	return nil
+}
+
+func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+
+// ScoresInto writes the raw scores of x (before the link function) into
+// dst, which must have Outputs entries, without allocating.
+func (m *Model) ScoresInto(dst, x []float64) error {
+	if len(dst) != m.Outputs {
+		return fmt.Errorf("%w: dst has %d values for %d outputs", nn.ErrDimension, len(dst), m.Outputs)
+	}
+	if len(x) != m.Inputs {
+		return fmt.Errorf("%w: input has %d values, model expects %d", nn.ErrDimension, len(x), m.Inputs)
+	}
+	copy(dst, m.Base)
+	for i := range m.Trees {
+		dst[i%m.Outputs] += m.Trees[i].leaf(x)
+	}
+	return nil
+}
+
+// Predict returns the predicted value of a regression model.
+func (m *Model) Predict(x []float64) (float64, error) {
+	if m.Task != nn.Regression {
+		return 0, errors.New("gbdt: Predict needs a regression model, use Classify or Probabilities")
+	}
+	var v [1]float64
+	err := m.ScoresInto(v[:], x)
+	return v[0], err
+}
+
+// ProbabilitiesInto writes the class probabilities of x into dst, which
+// must have one entry per label, without allocating.
+func (m *Model) ProbabilitiesInto(dst, x []float64) error {
+	if m.Task != nn.Classification {
+		return errors.New("gbdt: probabilities need a classification model")
+	}
+	if len(dst) != len(m.Labels) {
+		return fmt.Errorf("%w: dst has %d values for %d classes", nn.ErrDimension, len(dst), len(m.Labels))
+	}
+	if m.Outputs == 1 {
+		var s [1]float64
+		if err := m.ScoresInto(s[:], x); err != nil {
+			return err
+		}
+		p := sigmoid(s[0])
+		dst[0], dst[1] = 1-p, p
+		return nil
+	}
+	if err := m.ScoresInto(dst, x); err != nil {
+		return err
+	}
+	softmax(dst)
+	return nil
+}
+
+// Probabilities returns the class probabilities of x in the order of Labels.
+func (m *Model) Probabilities(x []float64) ([]float64, error) {
+	p := make([]float64, len(m.Labels))
+	if err := m.ProbabilitiesInto(p, x); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// Classify returns the most probable class of x.
+func (m *Model) Classify(x []float64) (string, error) {
+	p, err := m.Probabilities(x)
+	if err != nil {
+		return "", err
+	}
+	return m.Labels[nn.ArgMax(p)], nil
+}
+
+// Evaluate predicts every sample of a set and records the results. For
+// classification, the set's labels must match the model's; threshold is
+// the maximum error of a correct regression prediction.
+func (m *Model) Evaluate(set *learn.Set, threshold float64) (*evaluation.Evaluation, error) {
+	if set == nil || set.Task != m.Task {
+		return nil, errors.New("gbdt: set has another task")
+	}
+	if m.Task == nn.Classification && !slices.Equal(set.Labels, m.Labels) {
+		return nil, fmt.Errorf("gbdt: set labels %v differ from model labels %v", set.Labels, m.Labels)
+	}
+	e := evaluation.New(m.Task, m.Labels)
+	e.Threshold = threshold
+	p := make([]float64, max(len(m.Labels), 1))
+	for i, s := range set.Samples {
+		if m.Task == nn.Regression {
+			v, err := m.Predict(s.Vector)
+			if err != nil {
+				return nil, fmt.Errorf("gbdt: sample %d: %w", i, err)
+			}
+			e.AddRegression(s.Value, v)
+			continue
+		}
+		if err := m.ProbabilitiesInto(p, s.Vector); err != nil {
+			return nil, fmt.Errorf("gbdt: sample %d: %w", i, err)
+		}
+		e.Add(s.Label, m.Labels[nn.ArgMax(p)])
+		if err := e.AddScores(p, s.Class); err != nil {
+			return nil, err
+		}
+	}
+	return e, nil
+}
+
+// Importance returns the gain of every feature as a share of the total,
+// largest first, with the feature names if the model has them.
+func (m *Model) Importance() []FeatureGain {
+	var total float64
+	for _, g := range m.Gain {
+		total += g
+	}
+	out := make([]FeatureGain, len(m.Gain))
+	for j, g := range m.Gain {
+		out[j] = FeatureGain{Index: j, Gain: g}
+		if total > 0 {
+			out[j].Share = g / total
+		}
+		if len(m.Features) == len(m.Gain) {
+			out[j].Name = m.Features[j]
+		}
+	}
+	slices.SortStableFunc(out, func(a, b FeatureGain) int {
+		switch {
+		case a.Gain > b.Gain:
+			return -1
+		case a.Gain < b.Gain:
+			return 1
+		}
+		return 0
+	})
+	return out
+}
+
+// FeatureGain is the importance of one feature.
+type FeatureGain struct {
+	Index int
+	Name  string
+	// Gain is the total loss reduction of its splits, Share its part of all gain.
+	Gain, Share float64
+}
+
+func sigmoid(x float64) float64 { return 1 / (1 + math.Exp(-x)) }
+
+func softmax(v []float64) {
+	mx := math.Inf(-1)
+	for _, x := range v {
+		mx = max(mx, x)
+	}
+	var sum float64
+	for i, x := range v {
+		v[i] = math.Exp(x - mx)
+		sum += v[i]
+	}
+	for i := range v {
+		v[i] /= sum
+	}
+}
