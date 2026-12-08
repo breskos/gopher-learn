@@ -21,6 +21,7 @@ Neural networks in pure Go, with no dependencies outside the standard library. F
 - Classic models as fast, exact baselines: linear and logistic regression, k-means clustering and PCA
 - Model selection and explainability: grid and random hyperparameter search with cross-validation, permutation feature importance
 - Versioned JSON persistence for models, networks, data sets, online learners, encoders and scalers
+- ONNX export for networks, trees and linear models, and a `gopher-learn` command to train, evaluate, export and serve models from CSV files
 
 ## Performance
 
@@ -67,6 +68,18 @@ u, _ := s.Feedback(p.ID, "bought") // a second call with the same ID corrects th
 ```
 
 Feedback passes an outlier filter, trains a shadow copy together with a replay mini-batch and clipped gradients, and the shadow copy only goes live if it does as well as the live model on the reference set; otherwise it is rolled back. A concept drift raises the learning rate and a warning. The [example](examples/online-service) replays realistic event logs with late, wrong and corrupt feedback and a drift: after the drift the service is at 89.9 % accuracy, the frozen model at 63.7 %.
+
+## Command line and ONNX
+
+Train, evaluate and serve without writing Go, and run the models anywhere ONNX runs ([guide](docs/interop.md)):
+
+```
+go install github.com/breskos/gopher-learn/cmd/gopher-learn@latest
+
+gopher-learn train houses.csv -target price -learner trees   # R², RMSE, MAE on a held-out part
+gopher-learn serve model.json -addr :8080                     # POST /predict {"area": 84, "rooms": 3}
+gopher-learn export model.json -out model.onnx                # for ONNX Runtime in Python, C#, Java, JS
+```
 
 ## Explainability
 
@@ -116,6 +129,8 @@ Requires Go 1.24 or newer.
 | [`explain`](explain) | Permutation feature importance |
 | [`encoders`](encoders) | Feature encoding for strings and float vectors |
 | [`persist`](persist) | Save and load everything as JSON |
+| [`onnx`](onnx) | Export models to ONNX |
+| [`cmd/gopher-learn`](cmd/gopher-learn) | Command line: train, evaluate, predict, export, serve |
 
 ## Quickstart
 
@@ -236,6 +251,7 @@ label, err := net.Classify([]float64{0, 1})
 - [Engine](docs/engine.md)
 - [Online learning](docs/online.md)
 - [Production online learning](docs/service.md)
+- [Interop: ONNX and the command line](docs/interop.md)
 - [Evaluation](docs/evaluation.md)
 - [Encoders](docs/encoders.md)
 - [Examples](examples), with data in [gopher-learn-data](https://github.com/breskos/gopher-learn-data)

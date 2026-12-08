@@ -19,7 +19,7 @@ Until v1.0.0 minor versions may change the API; every breaking change is listed 
 | v0.9.0 | Classic models | released |
 | v0.10.0 | Production online learning | released |
 | v0.11.0 | Gradient-boosted trees | in progress |
-| v0.12.0 | Interop and tooling | planned |
+| v0.12.0 | Interop and tooling | in progress |
 | v0.13.0 | WebAssembly and TinyGo | planned |
 | v0.14.0 | Developer experience | planned, after the technical work |
 | v1.0.0 | Stable API | planned |
@@ -116,9 +116,11 @@ The state of the art for tabular data and usually stronger than neural networks 
 
 ## v0.12.0 — Interop and tooling
 
-- **ONNX export** to serve gopher-learn models anywhere and to exchange models with the Python ecosystem
-- **CLI:** `gopher-learn train data.csv` and `gopher-learn evaluate`
-- **Serving:** `gopher-learn serve model.json` as an HTTP endpoint
+Done, see [docs/interop.md](docs/interop.md):
+
+- **ONNX export** to serve gopher-learn models anywhere and to exchange models with the Python ecosystem: the [`onnx`](onnx) package exports models, networks, trees and linear models; CI checks every export with ONNX Runtime
+- **CLI:** `gopher-learn train data.csv` and `gopher-learn evaluate`, plus `predict` and `export`
+- **Serving:** `gopher-learn serve model.json` as an HTTP endpoint, with `-learn` for online learning through the `service` package
 
 ## v0.13.0 — WebAssembly and TinyGo
 
@@ -136,7 +138,7 @@ Make it easy and fun to explore what gopher-learn can do. This comes after the t
 - **Browser playground:** gopher-learn compiled to WebAssembly; pick a data set, set layers and learning rate and watch the decision boundary form live (builds on v0.13)
 - **Go notebooks:** interactive Jupyter notebooks in Go (GoNB), one per data set folder
 - **Tour of gopher-learn:** a guided step-by-step introduction like the Go tour: load, scale, train, evaluate, learn online, persist
-- **Service example:** a small HTTP service with `/predict` and `/learn` that keeps learning and survives restarts
+- **Service example:** a small HTTP service with `/predict` and `/learn` that keeps learning and survives restarts (largely covered since v0.12 by `gopher-learn serve -learn -save`; pending events and the replay buffer are not saved yet)
 - **Reference results:** the expected quality per synthetic data set in the data catalog, so users know whether their setup does well
 
 ## v1.0.0 — Stable API

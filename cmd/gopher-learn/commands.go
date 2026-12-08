@@ -1,0 +1,309 @@
+package main
+
+import (
+	"context"
+	"encoding/csv"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/breskos/gopher-learn/evaluation"
+	"github.com/breskos/gopher-learn/gbdt"
+	"github.com/breskos/gopher-learn/model"
+	"github.com/breskos/gopher-learn/nn"
+	"github.com/breskos/gopher-learn/onnx"
+	"github.com/breskos/gopher-learn/persist"
+)
+
+// comma parses the -comma flag.
+func comma(s string) ([]model.ReadOption, error) {
+	if s == "" || s == "," {
+		return nil, nil
+	}
+	if s == `\t` || s == "tab" {
+		s = "\t"
+	}
+	r, size := utf8.DecodeRuneInString(s)
+	if size != len(s) {
+		return nil, fmt.Errorf("-comma must be one character, got %q", s)
+	}
+	return []model.ReadOption{model.WithComma(r)}, nil
+}
+
+func load(path, sep string) ([]model.Record, error) {
+	opts, err := comma(sep)
+	if err != nil {
+		return nil, err
+	}
+	records, err := model.LoadRecords(path, opts...)
+	if err != nil {
+		return nil, err
+	}
+	if len(records) == 0 {
+		return nil, fmt.Errorf("%s has no rows", path)
+	}
+	return records, nil
+}
+
+// detectTask guesses the task from the target values: numbers with many
+// distinct values are a regression target, everything else classes.
+func detectTask(records []model.Record, target string) (nn.Task, error) {
+	distinct := map[string]bool{}
+	numeric := true
+	for i, r := range records {
+		v, ok := r[target]
+		if !ok {
+			return 0, fmt.Errorf("row %d has no column %q", i+1, target)
+		}
+		v = strings.TrimSpace(v)
+		distinct[v] = true
+		if _, err := strconv.ParseFloat(v, 64); err != nil {
+			numeric = false
+		}
+	}
+	if numeric && len(distinct) > 20 {
+		return nn.Regression, nil
+	}
+	return nn.Classification, nil
+}
+
+func train(args []string, stdout, stderr io.Writer) error {
+	fs := flags("train", "<data.csv>", stderr)
+	target := fs.String("target", "", "column to predict (required)")
+	task := fs.String("task", "auto", "classification, regression or auto (numbers with more than 20 distinct values are regression)")
+	learner := fs.String("learner", "network", "network or trees (gradient-boosted trees)")
+	ignore := fs.String("ignore", "", "comma-separated columns that are not inputs, e.g. IDs")
+	out := fs.String("out", "model.json", "file to write the model to")
+	test := fs.Float64("test", 0.2, "share of rows held out to report the quality; 0 trains on all rows")
+	seed := fs.Uint64("seed", 1, "random seed; the same seed gives the same model")
+	hidden := fs.String("hidden", "32", "network: comma-separated sizes of the hidden layers")
+	epochs := fs.Int("epochs", 100, "network: maximum number of epochs (training stops early)")
+	trees := fs.Int("trees", 500, "trees: maximum number of boosting rounds (training stops early)")
+	depth := fs.Int("depth", 6, "trees: maximum depth")
+	rate := fs.Float64("rate", 0, "learning rate; 0 uses 0.01 for networks and 0.05 for trees")
+	sep := fs.String("comma", ",", "field delimiter of the CSV file")
+	pos, err := parse(fs, args, 1)
+	if err != nil {
+		return err
+	}
+	if *target == "" {
+		fs.Usage()
+		return errors.New("-target is required")
+	}
+	if !(*test >= 0 && *test < 1) {
+		return errors.New("-test must be in [0, 1)")
+	}
+	records, err := load(pos[0], *sep)
+	if err != nil {
+		return err
+	}
+	cfg := model.Config{Target: *target, Ignore: list(*ignore), Rand: rand.New(rand.NewPCG(*seed, *seed^0x5eed))}
+	switch *task {
+	case "auto":
+		if cfg.Task, err = detectTask(records, *target); err != nil {
+			return err
+		}
+	case "classification":
+		cfg.Task = nn.Classification
+	case "regression":
+		cfg.Task = nn.Regression
+	default:
+		return fmt.Errorf("unknown task %q", *task)
+	}
+	if cfg.Learner, err = model.ParseLearner(*learner); err != nil {
+		return err
+	}
+	if cfg.Learner == model.Trees {
+		cfg.Trees = gbdt.Config{Trees: *trees, MaxDepth: *depth, LearningRate: *rate, Seed: *seed}
+		if *rate == 0 {
+			cfg.Trees.LearningRate = 0.05
+		}
+	} else {
+		cfg.HiddenActivation = nn.Tanh
+		for _, h := range list(*hidden) {
+			n, err := strconv.Atoi(h)
+			if err != nil || n < 1 {
+				return fmt.Errorf("invalid -hidden %q", *hidden)
+			}
+			cfg.Hidden = append(cfg.Hidden, n)
+		}
+		cfg.Fit = nn.FitConfig{Epochs: *epochs, LearningRate: *rate}
+	}
+
+	// hold out a test part
+	rng := rand.New(rand.NewPCG(*seed, *seed))
+	order := rng.Perm(len(records))
+	cut := len(records) - int(*test*float64(len(records)))
+	var trainSet, testSet []model.Record
+	for i, j := range order {
+		if i < cut {
+			trainSet = append(trainSet, records[j])
+		} else {
+			testSet = append(testSet, records[j])
+		}
+	}
+	_, _ = fmt.Fprintf(stderr, "training %v (%v) on %d rows, testing on %d\n", cfg.Task, cfg.Learner, len(trainSet), len(testSet))
+	start := time.Now()
+	m, _, err := model.Train(context.Background(), trainSet, cfg)
+	if err != nil {
+		return err
+	}
+	took := time.Since(start).Round(time.Millisecond)
+	if err := persist.SaveModel(*out, m); err != nil {
+		return err
+	}
+	cols := make([]string, len(m.Columns))
+	for i, c := range m.Columns {
+		cols[i] = fmt.Sprintf("%s (%v)", c.Name, c.Kind)
+	}
+	_, _ = fmt.Fprintf(stdout, "trained in %v, saved %s\ninputs: %s\n", took, *out, strings.Join(cols, ", "))
+	if m.Trees != nil {
+		_, _ = fmt.Fprintf(stdout, "trees: %d rounds\n", m.Trees.Rounds)
+	}
+	if len(testSet) == 0 {
+		return nil
+	}
+	e, err := m.Evaluate(testSet, 0)
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(stdout, "\nquality on the %d test rows:\n", len(testSet))
+	return report(stdout, e)
+}
+
+// report prints the main metrics of an evaluation.
+func report(w io.Writer, e *evaluation.Evaluation) error {
+	if e.Task == nn.Regression {
+		_, err := fmt.Fprintf(w, "  R² %.4f\n  RMSE %.4g\n  MAE %.4g\n", e.R2(), e.RMSE(), e.MAE())
+		return err
+	}
+	if _, err := fmt.Fprintf(w, "  accuracy %.4f\n  balanced accuracy %.4f\n  macro F1 %.4f\n  macro AUC %.4f\n  log loss %.4f\n\n",
+		e.CorrectRatio(), e.OverallBalancedAccuracy(), e.OverallFMeasure(), e.MacroAUC(), e.LogLoss()); err != nil {
+		return err
+	}
+	return e.WriteConfusionMatrix(w)
+}
+
+func evaluate(args []string, stdout, stderr io.Writer) error {
+	fs := flags("evaluate", "<model.json> <data.csv>", stderr)
+	sep := fs.String("comma", ",", "field delimiter of the CSV file")
+	pos, err := parse(fs, args, 2)
+	if err != nil {
+		return err
+	}
+	m, err := persist.LoadModel(pos[0])
+	if err != nil {
+		return err
+	}
+	records, err := load(pos[1], *sep)
+	if err != nil {
+		return err
+	}
+	e, err := m.Evaluate(records, 0)
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(stdout, "%d rows, target %q:\n", len(records), m.Target)
+	return report(stdout, e)
+}
+
+func predict(args []string, stdout, stderr io.Writer) error {
+	fs := flags("predict", "<model.json> <data.csv>", stderr)
+	sep := fs.String("comma", ",", "field delimiter of the CSV file")
+	out := fs.String("out", "", "file to write to; empty writes to standard output")
+	keep := fs.Bool("keep", true, "repeat the input columns in the output")
+	pos, err := parse(fs, args, 2)
+	if err != nil {
+		return err
+	}
+	m, err := persist.LoadModel(pos[0])
+	if err != nil {
+		return err
+	}
+	records, err := load(pos[1], *sep)
+	if err != nil {
+		return err
+	}
+	w := stdout
+	if *out != "" {
+		f, err := os.Create(*out)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		w = f
+	}
+	cw := csv.NewWriter(w)
+	var header []string
+	if *keep {
+		for _, c := range m.Columns {
+			header = append(header, c.Name)
+		}
+	}
+	labels := m.Labels()
+	header = append(header, "prediction")
+	for _, l := range labels {
+		header = append(header, "p_"+l)
+	}
+	if err := cw.Write(header); err != nil {
+		return err
+	}
+	row := make([]string, 0, len(header))
+	for i, r := range records {
+		p, err := m.Predict(r)
+		if err != nil {
+			return fmt.Errorf("row %d: %w", i+1, err)
+		}
+		row = row[:0]
+		if *keep {
+			for _, c := range m.Columns {
+				row = append(row, r[c.Name])
+			}
+		}
+		if m.Task == nn.Regression {
+			row = append(row, strconv.FormatFloat(p.Value, 'g', 8, 64))
+		} else {
+			row = append(row, p.Label)
+			for _, l := range labels {
+				row = append(row, strconv.FormatFloat(p.Scores[l], 'g', 6, 64))
+			}
+		}
+		if err := cw.Write(row); err != nil {
+			return err
+		}
+	}
+	cw.Flush()
+	return cw.Error()
+}
+
+func export(args []string, stdout, stderr io.Writer) error {
+	fs := flags("export", "<model.json>", stderr)
+	out := fs.String("out", "model.onnx", "ONNX file to write")
+	pos, err := parse(fs, args, 1)
+	if err != nil {
+		return err
+	}
+	m, err := persist.LoadModel(pos[0])
+	if err != nil {
+		return err
+	}
+	if err := onnx.SaveModel(*out, m); err != nil {
+		return err
+	}
+	names := make([]string, len(m.Columns))
+	for i, c := range m.Columns {
+		names[i] = c.Name
+	}
+	outputs := "value [N, 1]"
+	if m.Task == nn.Classification {
+		outputs = fmt.Sprintf("probabilities [N, %d] for %v, label [N] (index)", len(m.Labels()), m.Labels())
+	}
+	_, err = fmt.Fprintf(stdout, "wrote %s\ninput: float32 [N, %d] with the columns %s\noutputs: %s\n", *out, len(names), strings.Join(names, ", "), outputs)
+	return err
+}

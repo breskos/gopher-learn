@@ -1,6 +1,17 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
+## [0.12.0] Unreleased
+
+Interop and tooling: ONNX export and the `gopher-learn` command. See [docs/interop.md](docs/interop.md).
+
+No breaking API changes.
+
+### Added
+- **`onnx`:** exports `model.Model` (numeric columns, network or trees, with input and target scaling), `nn.Network`, `gbdt.Model` and the linear models to ONNX (IR 8, opset 17, `ai.onnx.ml` opset 3) without dependencies. Classifiers output `probabilities` and `label`, regressors `value`; class and feature names are stored as metadata. Tree thresholds are rounded so float32 inputs split exactly as in Go.
+- **`cmd/gopher-learn`:** `train` (network or trees on raw CSV, task detection, held-out quality report), `evaluate`, `predict` (CSV with class probabilities), `export` (ONNX) and `serve` (HTTP `/predict` for single records and batches, `/model`, `/health`; with `-learn` online learning with `/feedback` and `/stats` through the `service` package, `-save` writes every new version).
+- CI exports every kind of model and checks it with the ONNX checker and ONNX Runtime.
+
 ## [0.11.0] Unreleased
 
 Gradient-boosted trees. See [docs/gbdt.md](docs/gbdt.md).

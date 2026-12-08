@@ -1,0 +1,104 @@
+# Interop and tooling
+
+gopher-learn models leave Go in two ways: as **ONNX** files, which ONNX Runtime and many other runtimes run in Python, C#, Java, JavaScript, C++ and on mobile devices, and through the **`gopher-learn` command**, which trains, evaluates, exports and serves models from CSV files without writing Go.
+
+## The command line
+
+```
+go install github.com/breskos/gopher-learn/cmd/gopher-learn@latest
+```
+
+| Command | Does |
+| --- | --- |
+| `gopher-learn train data.csv -target price` | trains a model on raw CSV records, reports its quality on a held-out 20 % and writes `model.json` |
+| `gopher-learn evaluate model.json test.csv` | measures a saved model on labeled data |
+| `gopher-learn predict model.json new.csv` | writes the predictions (and class probabilities) as CSV |
+| `gopher-learn export model.json -out model.onnx` | exports a model to ONNX |
+| `gopher-learn serve model.json -addr :8080` | serves the model as an HTTP API; `-learn` keeps learning from feedback |
+
+`train` detects numeric and categorical columns, encodes and scales them and trains a network (`-learner network`, the default) or gradient-boosted trees (`-learner trees`); both stop early on a validation part. The task is detected from the target (numbers with more than 20 distinct values mean regression) or set with `-task`. Other flags: `-ignore id,timestamp`, `-hidden 64,32`, `-epochs`, `-trees`, `-depth`, `-rate`, `-test`, `-seed`, `-comma ';'`. The same seed gives the same model.
+
+With the synthetic data of [gopher-learn-data](https://github.com/breskos/gopher-learn-data/tree/main/synthetic):
+
+```
+$ gopher-learn train synthetic/regression/friedman1.csv -target y -learner trees
+training regression (trees) on 16000 rows, testing on 4000
+trained in 618ms, saved model.json
+inputs: x1 (numeric), x10 (numeric), x2 (numeric), …
+trees: 325 rounds
+
+quality on the 4000 test rows:
+  R² 0.9494
+  RMSE 0.03068
+  MAE 0.02445
+
+$ gopher-learn train synthetic/classification/spirals.csv -target label -hidden 32,16 -epochs 300 -out spirals.json
+quality on the 2000 test rows:
+  accuracy 0.9990
+  …
+  actual \ predicted  spiral_0  spiral_1  spiral_2
+            spiral_0       646         0         0
+            spiral_1         0       680         1
+            spiral_2         0         1       672
+
+$ gopher-learn train synthetic/service/deliveries.csv -target minutes \
+    -ignore event,t,concept,feedback_delay,feedback,correction_delay -out deliveries.json
+$ gopher-learn export deliveries.json -out deliveries.onnx
+wrote deliveries.onnx
+input: float32 [N, 5] with the columns distance_km, hour, items, rain, traffic
+outputs: value [N, 1]
+```
+
+## Serving over HTTP
+
+```
+gopher-learn serve model.json -addr :8080
+```
+
+| Endpoint | Body | Answer |
+| --- | --- | --- |
+| `POST /predict` | one record: `{"area": 84, "city": "leipzig", "rooms": 3}` | `{"label": "yes", "scores": {"no": 0.1, "yes": 0.9}}` or `{"value": 312000}` |
+| `POST /predict` | several: `{"records": [{…}, {…}]}` | `{"predictions": [{…}, {…}]}`; a broken record gets an `error` entry |
+| `GET /model` | | task, target, columns, labels, learner |
+| `GET /health` | | `{"status": "ok"}` |
+
+Values may be JSON strings, numbers or booleans. A record with a missing or invalid numeric column answers 400 with the reason.
+
+**Learning while serving.** With `-learn`, a network model runs inside the [`service`](service.md) package: `/predict` also returns an event `id` (or uses an `"id"` you send), `POST /feedback` with `{"id": "...", "label": "..."}` (or `"value"`) trains on the true outcome later, and `GET /stats` shows the state. Feedback passes the outlier filter, trains a shadow copy with replay and clipped gradients, and a new version only goes live after the guardrail on a rolling holdout set (`-holdout 500`). With `-save live.json`, every new version is written to that file, so a restarted server continues with what it learned. Trees cannot learn online.
+
+## ONNX export
+
+The [`onnx`](../onnx) package exports every kind of predictive model, with no dependency (the protocol buffers are encoded by hand):
+
+| Function | Model | ONNX operators |
+| --- | --- | --- |
+| `onnx.Model` | `model.Model` with numeric columns (network or trees, including the input and target scaling) | Sub, Mul, Gemm, activations, Softmax / TreeEnsembleRegressor, Add |
+| `onnx.Network` | `nn.Network` | Gemm, Sigmoid, Tanh, Relu, Softmax, LayerNormalization |
+| `onnx.GBDT` | `gbdt.Model` | TreeEnsembleRegressor (`ai.onnx.ml`), Sigmoid or Softmax |
+| `onnx.Regression`, `onnx.Logistic` | linear models | Gemm, Softmax |
+
+`SaveModel`, `SaveNetwork`, `SaveGBDT`, `SaveRegression` and `SaveLogistic` write files. The models use ONNX IR version 8, opset 17 and `ai.onnx.ml` opset 3, which every current runtime supports.
+
+**Inputs and outputs.** Every model has one input `input`, float32 of shape `[N, features]`; for `onnx.Model` the features are the numeric columns in the order of `model.Columns` (alphabetical). Regression models output `value` `[N, 1]`, classifiers `probabilities` `[N, classes]` and `label` `[N]`, the index of the most probable class; networks output `output` and, with labels, `label`. The metadata holds the class names (`labels`), feature names (`features`), the target and the kind of model.
+
+**Not exportable:** models with categorical columns, because the string encoders (dictionaries, n-grams, hashing) have no ONNX equivalent. Encode such columns yourself, or export the network on the encoded vector with `onnx.Network`.
+
+**Precision.** ONNX computes in float32, gopher-learn in float64. Tree thresholds are rounded down to the next float32, so for float32 inputs every split decides exactly as in Go. The tests compare all exported models with the Go models (largest relative difference about 2·10⁻⁷), and CI runs every export through the ONNX checker and ONNX Runtime ([check.py](../onnx/testdata/check.py)).
+
+### In Python
+
+```python
+import json
+import numpy as np
+import onnxruntime as ort
+
+session = ort.InferenceSession("model.onnx")
+meta = session.get_modelmeta().custom_metadata_map
+labels = json.loads(meta["labels"])
+
+x = np.array([[84.0, 3.0]], dtype=np.float32)   # columns in the order of meta["features"]
+probabilities, label = session.run(["probabilities", "label"], {"input": x})
+print(labels[label[0]], probabilities[0])
+```
+
+The same file runs in ONNX Runtime for C#, Java, JavaScript (onnxruntime-web, in the browser), C/C++ and on Android and iOS.

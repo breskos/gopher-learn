@@ -48,7 +48,7 @@ m, _, err := model.Train(ctx, records, model.Config{Target: "price", Task: nn.Re
 p, err := m.Predict(model.Record{"area": "84", "city": "leipzig", "rooms": "3"})
 ```
 
-The held-out validation records (`ValidationRatio`, 20 %) stop the training early.
+The held-out validation records (`ValidationRatio`, 20 %) stop the training early. The command line does the same: `gopher-learn train data.csv -target price -learner trees`.
 
 ## Quality
 
@@ -88,7 +88,7 @@ What makes it fast and small:
 
 ## Saving
 
-`persist.SaveGBDT` and `LoadGBDT` store the model as JSON (validated on load: every tree must be a proper binary tree with finite values). A `model.Model` with trees is saved with `persist.SaveModel` like any other model.
+`persist.SaveGBDT` and `LoadGBDT` store the model as JSON (validated on load: every tree must be a proper binary tree with finite values). A `model.Model` with trees is saved with `persist.SaveModel` like any other model. `onnx.GBDT` exports the trees to ONNX with the `TreeEnsembleRegressor` operator of the `ai.onnx.ml` domain; see [interop](interop.md).
 
 ## Limits
 
