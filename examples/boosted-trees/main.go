@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log"
 	"math/rand/v2"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -111,7 +110,7 @@ func run(name string, set *learn.Set, cfg gbdt.Config) error {
 			return err
 		}
 	}
-	fmt.Fprintf(os.Stdout, "%-31s %-9s trees %.3f  linear %.3f  (%d rounds, %v)\n", name, metric.Name,
+	fmt.Printf("%-31s %-9s trees %.3f  linear %.3f  (%d rounds, %v)\n", name, metric.Name,
 		metric.Value(e), metric.Value(base), m.Rounds, took.Round(time.Millisecond))
 	fmt.Print("  most important:")
 	for _, f := range m.Importance()[:min(3, m.Inputs)] {
