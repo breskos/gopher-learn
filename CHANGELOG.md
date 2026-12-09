@@ -12,7 +12,7 @@ No breaking API changes.
 - **`cmd/gopher-learn`:** `train` (network or trees on raw CSV, task detection, held-out quality report), `evaluate`, `predict` (CSV with class probabilities), `export` (ONNX) and `serve` (HTTP `/predict` for single records and batches, `/model`, `/health`; with `-learn` online learning with `/feedback` and `/stats` through the `service` package, `-save` writes every new version).
 - CI exports every kind of model and checks it with the ONNX checker and ONNX Runtime.
 
-## [0.11.0] Unreleased
+## [0.11.0] 2026-12-09
 
 Gradient-boosted trees. See [docs/gbdt.md](docs/gbdt.md).
 
