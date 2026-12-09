@@ -99,13 +99,34 @@ jobs:
         with:
           go-version: stable
       - name: Test on 32-bit
-        run: GOARCH=386 go test -short ./nn/ ./drift/ ./learn/ ./encoders/ ./online/ ./model/ ./persist/
+        run: GOARCH=386 go test -short ./nn/ ./drift/ ./learn/ ./encoders/ ./online/ ./model/ ./persist/ ./gbdt/ ./onnx/ ./service/
       - name: Build for embedded and WebAssembly targets
         run: |
           GOOS=linux GOARCH=arm GOARM=7 go build ./...
           GOOS=linux GOARCH=riscv64 go build ./...
           GOOS=js GOARCH=wasm go build ./...
           GOOS=wasip1 GOARCH=wasm go build ./...
+
+  # Exports every kind of model to ONNX and checks the files with the ONNX
+  # checker and ONNX Runtime against the results of the Go models.
+  onnx:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install onnx onnxruntime numpy
+      - name: Check the exports with ONNX Runtime
+        run: |
+          mkdir -p "$RUNNER_TEMP/onnx"
+          ONNX_FIXTURES="$RUNNER_TEMP/onnx" go test -run '^TestFixtures$' ./onnx/
+          python onnx/testdata/check.py "$RUNNER_TEMP/onnx" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Compares the hot paths with the base branch: prediction, training,
   # online learning and drift detection.

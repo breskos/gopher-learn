@@ -1,0 +1,126 @@
+// Command gopher-learn trains, evaluates, exports and serves models from
+// CSV files.
+//
+//	gopher-learn train data.csv -target price            # writes model.json
+//	gopher-learn train data.csv -target label -learner trees
+//	gopher-learn evaluate model.json test.csv
+//	gopher-learn predict model.json new.csv > predictions.csv
+//	gopher-learn export model.json -out model.onnx
+//	gopher-learn serve model.json -addr :8080 [-learn]
+//
+// Install it with
+//
+//	go install github.com/breskos/gopher-learn/cmd/gopher-learn@latest
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"runtime/debug"
+	"strings"
+)
+
+const usage = `gopher-learn trains, evaluates, exports and serves models from CSV files.
+
+Usage:
+  gopher-learn train <data.csv> -target <column> [flags]   train a model and save it as JSON
+  gopher-learn evaluate <model.json> <data.csv>           measure a model on labeled data
+  gopher-learn predict <model.json> <data.csv>            write predictions as CSV
+  gopher-learn export <model.json> -out <model.onnx>      export a model to ONNX
+  gopher-learn serve <model.json> [-addr :8080] [-learn]  serve a model over HTTP
+  gopher-learn version                                    print the version
+
+Run "gopher-learn <command> -h" for the flags of a command.
+`
+
+func main() {
+	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		if !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(os.Stderr, "gopher-learn:", err)
+		}
+		os.Exit(2)
+	}
+}
+
+// run executes a command; it is separate from main for the tests.
+func run(args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		_, _ = fmt.Fprint(stderr, usage)
+		return flag.ErrHelp
+	}
+	cmd, rest := args[0], args[1:]
+	switch cmd {
+	case "train":
+		return train(rest, stdout, stderr)
+	case "evaluate":
+		return evaluate(rest, stdout, stderr)
+	case "predict":
+		return predict(rest, stdout, stderr)
+	case "export":
+		return export(rest, stdout, stderr)
+	case "serve":
+		return serve(rest, stdout, stderr)
+	case "version":
+		_, err := fmt.Fprintln(stdout, "gopher-learn", version())
+		return err
+	case "help", "-h", "--help":
+		_, _ = fmt.Fprint(stdout, usage)
+		return nil
+	}
+	_, _ = fmt.Fprint(stderr, usage)
+	return fmt.Errorf("unknown command %q", cmd)
+}
+
+func version() string {
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		return info.Main.Version
+	}
+	return "(devel)"
+}
+
+// flags returns a flag set for a command that prints its usage to stderr.
+func flags(name, args string, stderr io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		_, _ = fmt.Fprintf(stderr, "Usage: gopher-learn %s %s [flags]\n\nFlags:\n", name, args)
+		fs.PrintDefaults()
+	}
+	return fs
+}
+
+// parse parses flags that may come before or after the positional
+// arguments and returns the positional ones.
+func parse(fs *flag.FlagSet, args []string, positional int) ([]string, error) {
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			break
+		}
+		pos = append(pos, args[0])
+		args = args[1:]
+	}
+	if len(pos) != positional {
+		fs.Usage()
+		return nil, fmt.Errorf("%s needs %d arguments, got %d", fs.Name(), positional, len(pos))
+	}
+	return pos, nil
+}
+
+// list splits a comma-separated flag value.
+func list(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
