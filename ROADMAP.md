@@ -20,8 +20,9 @@ Until v1.0.0 minor versions may change the API; every breaking change is listed 
 | v0.10.0 | Production online learning | released |
 | v0.11.0 | Gradient-boosted trees | released |
 | v0.12.0 | Interop and tooling | released |
-| v0.13.0 | WebAssembly and TinyGo | planned |
-| v0.14.0 | Developer experience | planned, after the technical work |
+| v0.13.0 | Automatic model choice | planned |
+| v0.14.0 | WebAssembly and TinyGo | planned |
+| v0.15.0 | Developer experience | planned, after the technical work |
 | v1.0.0 | Stable API | planned |
 
 ## v0.4.x — Project hygiene
@@ -122,11 +123,79 @@ Done, see [docs/interop.md](docs/interop.md):
 - **CLI:** `gopher-learn train data.csv` and `gopher-learn evaluate`, plus `predict` and `export`
 - **Serving:** `gopher-learn serve model.json` as an HTTP endpoint, with `-learn` for online learning through the `service` package
 
-## v0.13.0 — WebAssembly and TinyGo
+## v0.13.0 — Automatic model choice
+
+Goal: hand gopher-learn a CSV file or records and a goal — accuracy, speed, size or a balance of them — and it trains several kinds of model, compares them fairly and returns the best fit for that goal, with a report that explains the choice. Users should not need to know whether their data is linear, needs trees or a network.
+
+All building blocks exist: linear and logistic regression (v0.9), networks and `tune` (v0.5, v0.8), gradient-boosted trees (v0.11), `model.Model` for raw records, float32 networks (v0.7) and ONNX export (v0.12). What is missing is the part that lets them compete and decides.
+
+Planned for a new `auto` package and a `gopher-learn auto` command:
+
+```go
+m, report, err := auto.Fit(ctx, records, auto.Config{
+	Target:     "price",
+	Goal:       auto.Balanced,          // Accuracy, Speed, Size or Balanced (default)
+	MaxSize:    64 << 10,               // optional hard limits: bytes of the saved model …
+	MaxLatency: 5 * time.Microsecond,   // … time per prediction …
+	Budget:     time.Minute,            // … and time for the whole search
+})
+fmt.Print(report) // ranking, measurements and why the winner was chosen
+persist.SaveModel("model.json", m)
+```
+
+```
+gopher-learn auto data.csv -target price -goal size -budget 1m
+```
+
+### How it decides
+
+1. **Profile the data:** rows, features, share of categorical columns, missing values, task, class balance. From this it picks the metric (balanced accuracy or macro F1 for imbalanced classes, accuracy otherwise; RMSE for regression, or the metric set in `Config.Metric`) and drops candidates that cannot win (for example large networks on a few hundred rows).
+2. **Candidates:** linear or logistic regression; gradient-boosted trees in several sizes (shallow and few rounds up to deep and many); networks small and large; with the goal Size or Speed also float32 networks. `Config.Learners` restricts the list.
+3. **Fair comparison:** every candidate is scored on the same folds, and all preprocessing (encoders, scaling) is fitted on the training part of each fold only, as `tune` does today.
+4. **Within the budget:** successive halving: all candidates train on a small part of the data first; only the best move on to more data and the full cross-validation. The search stops at `Config.Budget` or when the context is cancelled and returns the best result so far.
+5. **Measure everything:** for every candidate the score (mean and standard deviation over the folds), the size of the saved model in bytes, the time per prediction (measured, not estimated) and the training time.
+6. **Choose by goal:** hard limits (`MaxSize`, `MaxLatency`, `MaxTrainTime`) filter first. Then:
+   - **Accuracy:** the best score.
+   - **Size / Speed:** the smallest / fastest model whose score is within `Config.Tolerance` (default 1 %) of the best.
+   - **Balanced:** the simplest model (linear < small trees < network < large trees, then size) that is within one standard deviation of the best.
+7. **Final fit:** the winner is trained again on all data and returned as a normal `model.Model`, so it can be saved, served (`gopher-learn serve`), exported to ONNX and explained like every other model.
+
+### Report
+
+`auto.Report` lists every candidate with score, size, latency and training time, marks the ones on the Pareto front (no other candidate is better in score and size and speed) and states the decision in one sentence, for example: *"Trees are 0.3 % more accurate but 40× larger; chose logistic regression (goal Size)."* It prints as a table and is available as data for the CLI and later for the HTML report (v0.15).
+
+### Requirements
+
+| ID | Requirement | Description |
+| --- | --- | --- |
+| FR-01 | Linear learner in `model.Model` | `model.Config.Learner = model.Linear` trains linear or logistic regression on raw records, so a linear winner is a `model.Model` too (persistence, serving and ONNX export included). |
+| FR-02 | Search for every learner | `tune` (or `auto`) searches trees and linear models, not only networks, on the same folds. |
+| FR-03 | Goals and limits | `Goal` (Accuracy, Speed, Size, Balanced), `Tolerance`, `MaxSize`, `MaxLatency`, `MaxTrainTime`, `Budget`, `Metric`, `Learners`. |
+| FR-04 | Successive halving | Candidates are pruned on growing subsets so large data sets stay within the budget. |
+| FR-05 | Report | Ranking, measurements, Pareto front and a readable reason for the choice. |
+| FR-06 | CLI | `gopher-learn auto data.csv -target … -goal … -budget …` writes the model and prints the report. |
+| NFR-01 | Deterministic | The same seed gives the same winner on any number of cores (as `tune` and `gbdt` already are). Latency is measured but only used for decisions when it differs clearly, so timing noise cannot flip the choice. |
+| NFR-02 | No leakage | Preprocessing is fitted inside each fold only; the final model never sees the test data of the comparison. |
+| NFR-03 | Bounded memory | Candidates are trained and dropped one after another per worker; the search keeps only scores and the current best models. |
+
+### Data and example
+
+- An example (`examples/auto`) that runs `auto.Fit` on several synthetic data sets and shows that a different model wins each time, and why: linear data → linear model, Friedman #1 → trees, spirals → network, any data with the goal Size → the smallest model within the tolerance. Needs no data files.
+- Tests that assert exactly these choices, so the decision logic cannot silently change.
+- If needed, a new synthetic data set in gopher-learn-data with a purely linear relation (for the "linear wins" case).
+- A guide `docs/auto.md`.
+
+### Not in this release
+
+- Ensembles of several models (stacking, voting).
+- Automatic feature engineering (interactions, polynomial features).
+- Searching hyperparameters of the winner beyond the predefined sizes; `tune` stays available for that.
+
+## v0.14.0 — WebAssembly and TinyGo
 
 - Inference in the browser (WebAssembly) and on edge devices (TinyGo)
 
-## v0.14.0 — Developer experience
+## v0.15.0 — Developer experience
 
 Make it easy and fun to explore what gopher-learn can do. This comes after the technical releases; the training callbacks it builds on (`nn.FitConfig.OnEpoch`) are already part of v0.5.
 
@@ -135,7 +204,7 @@ Make it easy and fun to explore what gopher-learn can do. This comes after the t
 - **HTML report:** one call writes `report.html` with loss curves, confusion matrix, per-class metrics and the network summary (standard library and inline SVG only)
 - **Online learning simulator:** replay a stream such as `online/abrupt-drift.csv`, plot accuracy over time, mark the true drift points from the `concept` column and compare strategies
 - **CLI for exploring:** `gopher-learn datasets list`, `gopher-learn try <data set>` with the synthetic data generated on the fly, plus `train` and `predict` (extends the v0.12 CLI)
-- **Browser playground:** gopher-learn compiled to WebAssembly; pick a data set, set layers and learning rate and watch the decision boundary form live (builds on v0.13)
+- **Browser playground:** gopher-learn compiled to WebAssembly; pick a data set, set layers and learning rate and watch the decision boundary form live (builds on v0.14)
 - **Go notebooks:** interactive Jupyter notebooks in Go (GoNB), one per data set folder
 - **Tour of gopher-learn:** a guided step-by-step introduction like the Go tour: load, scale, train, evaluate, learn online, persist
 - **Service example:** a small HTTP service with `/predict` and `/learn` that keeps learning and survives restarts (largely covered since v0.12 by `gopher-learn serve -learn -save`; pending events and the replay buffer are not saved yet)
