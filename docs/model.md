@@ -6,7 +6,7 @@ A `model.Model` takes you from raw records to predictions. It bundles everything
 - the **encoders** for text columns (categories, tags, short phrases),
 - the **scaler** for numeric columns, fitted on the training data,
 - for regression, the **target scaler** that maps predictions back to the original units,
-- the trained **network**.
+- the trained **network** or, with `Config.Learner: model.Trees`, the [gradient-boosted trees](gbdt.md).
 
 All of it is saved and loaded as one file, so the code that serves predictions never has to repeat the preprocessing.
 
@@ -37,6 +37,18 @@ if err := persist.SaveModel("model.json", m); err != nil {
 2. **Split:** `Config.ValidationRatio` (default 0.2) of the records are held out for validation, stratified by class.
 3. **Fit the preprocessing on the training part only:** an encoder per categorical column (the `encoders` package picks dictionary, split dictionary or n-grams from the data, or use `Config.Encodings`) and a scaler for the numeric columns (`Config.Scale`, default `learn.Standardize`; `Config.NoScaling` turns it off). Regression targets are standardized as well.
 4. **Train** a network with `nn.Fit`: one hidden layer of 32 neurons by default (`Config.Hidden`), Softmax output for classification, Linear output for regression, Adam, and early stopping with a patience of 10 epochs that keeps the weights of the best epoch. `Config.Fit` passes every other `nn.FitConfig` option through.
+
+### Trees instead of a network
+
+`Config.Learner: model.Trees` trains [gradient-boosted trees](gbdt.md) in step 4 instead of a network. Categorical columns are encoded as before, but numeric columns and the target are not scaled, because trees don't need it. `Config.Trees` passes the `gbdt.Config` options through, and the validation records stop the training early. On tabular data, trees are usually the stronger and faster choice; `model.ParseLearner("trees")` reads the choice from a flag or a config file.
+
+```go
+m, _, err := model.Train(ctx, records, model.Config{
+	Target:  "status",
+	Learner: model.Trees,
+	Trees:   gbdt.Config{Trees: 300, MaxDepth: 6},
+})
+```
 
 Set `Config.Task: nn.Regression` to predict a number. `Config.Rand` makes runs reproducible.
 
@@ -79,4 +91,4 @@ fmt.Printf("macro AUC %.3f\n", eval.MacroAUC())
 
 ## File format
 
-Models are stored with `persist.SaveModel` / `persist.WriteModel` as a JSON document of kind `model` in format version 2. Version 1 files (networks, data sets, online learners and encoders written by gopher-learn 0.4) stay readable. `persist.LoadModel` validates that encoders, scaler and network fit together and rejects inconsistent files.
+Models are stored with `persist.SaveModel` / `persist.WriteModel` as a JSON document of kind `model` in format version 2. Version 1 files (networks, data sets, online learners and encoders written by gopher-learn 0.4) stay readable. `persist.LoadModel` validates that encoders, scaler and network or trees fit together and rejects inconsistent files.

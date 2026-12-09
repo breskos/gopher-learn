@@ -1,0 +1,96 @@
+# Gradient-boosted trees
+
+Gradient-boosted decision trees (GBDT) are the strongest general method for tabular data: they need no feature scaling, handle very different feature types and nonlinear interactions, train in seconds and rarely need tuning. The [`gbdt`](../gbdt) package implements them in pure Go, deterministic and on all cores.
+
+```go
+m, err := gbdt.Fit(train, gbdt.Config{})   // classification or regression, from the set's task
+label, err := m.Classify(x)
+p, err := m.Probabilities(x)                // one probability per class
+y, err := m.Predict(x)                      // regression
+e, err := m.Evaluate(test, 0)
+```
+
+## How it works
+
+Each round adds a small regression tree that corrects the errors of all trees before it: the tree is fitted to the gradient of the loss (squared error for regression, cross-entropy for classification), and its leaf values are the Newton steps `-G / (H + L2)`, shrunk by the learning rate.
+
+- **Histograms:** every feature is cut once into at most `Bins` (256) value ranges at quantiles of its values. Split search then only sums gradients per range and scans 256 candidates per feature, independent of the number of distinct values. The histogram of one child is computed, the other one by subtracting it from the parent.
+- **Trees** grow depth-first up to `MaxDepth`. A split needs at least `MinLeaf` samples and `MinHessian` on each side and a gain above `MinGain`.
+- **Classification:** two classes use one tree per round (logistic loss), more classes one tree per class and round (softmax).
+- **Deterministic:** histograms are built in parallel per feature and partitions keep the sample order, so the model is bit for bit the same for any number of `Workers` and on any machine; `Seed` drives `Subsample` and `ColSample`.
+
+## Configuration
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `Trees` | 200 | boosting rounds |
+| `LearningRate` | 0.1 | shrinkage; smaller values need more trees and generalize better |
+| `MaxDepth` | 6 | depth of every tree |
+| `MinLeaf` | 20 | minimum samples per leaf |
+| `L2`, `MinGain`, `MinHessian` | 1, 0, 1e-3 | regularization of leaf values and splits |
+| `Subsample`, `ColSample` | 1, 1 | share of samples and features per tree (stochastic boosting) |
+| `Bins` | 256 | value ranges per feature |
+| `Validation`, `EarlyStopping` | –, 20 | stop when the validation loss has not improved for 20 rounds, keep the best round |
+| `Workers`, `Seed` | all cores, 0 | parallelism, randomness |
+
+A good recipe: set a `Validation` set, a small learning rate (0.05) and many trees (1000); early stopping picks the number of trees.
+
+## Feature importance
+
+`m.Importance()` returns the total gain of the splits on each feature and its share, largest first. On Friedman #1, where only x1–x5 matter, these five features get over 99 % of the gain. The permutation importance of the [`explain`](explain.md) package works too, through `model.Model.Importance` or `explain.Permute` with a score function.
+
+## Raw records
+
+The [`model`](model.md) package trains trees directly on CSV records, with categorical columns encoded and no scaling:
+
+```go
+m, _, err := model.Train(ctx, records, model.Config{Target: "price", Task: nn.Regression, Learner: model.Trees})
+p, err := m.Predict(model.Record{"area": "84", "city": "leipzig", "rooms": "3"})
+```
+
+The held-out validation records (`ValidationRatio`, 20 %) stop the training early.
+
+## Quality
+
+On the synthetic data, compared with the classic baselines on the same split (test part, 30 %):
+
+| Data | Metric | Trees | Linear / logistic | Network |
+| --- | --- | ---: | ---: | ---: |
+| `classification/spirals` | accuracy | **99.8 %** | 31.7 % | 99.5 % |
+| `regression/friedman1` | R² | **0.943** | 0.718 | 0.94 |
+| `regression/unscaled` | R² | **0.965** | 0.874 | – |
+| `classification/blobs` | accuracy | 99.8 % | 100 % | 100 % |
+| `classification/imbalanced` | macro AUC | 0.982 | 0.992 | – |
+| `classification/high-dim` | accuracy | 91.9 % | 94.5 % | 92.7 % |
+
+Trees win where the relation is nonlinear and need no scaling; on (nearly) linear problems the linear models stay slightly ahead. Try both.
+
+## Speed and memory
+
+Apple M1, 8 cores (4 performance, 4 efficiency):
+
+| Operation | Data | Time | Memory per run |
+| --- | --- | ---: | ---: |
+| `gbdt.Fit` | 10,000 samples × 20 features, 100 trees of depth 6 | 0.10 s | 3.7 MB |
+| `gbdt.Fit` | 200,000 × 20, 100 trees of depth 6 | 0.87 s (1.9 s on one core) | 18 MB |
+| `gbdt.Fit` | 4,000 × 200 features (high-dim), 200 trees | 0.62 s | |
+| `Model.Predict` | 200 trees | 0.74 µs | no allocation |
+| `Model.ProbabilitiesInto` | 4 classes × 100 trees | 3.6 µs | no allocation |
+
+What makes it fast and small:
+
+- **One byte per value:** the training data is kept as bin indices (`uint8`), column by column: 200,000 × 20 values take 4 MB instead of 32 MB. The bin edges are computed from at most 50,000 sampled values per feature.
+- **Histograms only where needed:** a node that cannot be split any more (maximum depth, too few samples) gets no histogram, which saves the whole last level. Of two children, only the smaller one is summed; the other one is the parent minus the smaller one.
+- **Histograms as large as the feature:** a binary feature needs 2 bins, not 256, so models with one-hot or few-valued features need a fraction of the memory. Histogram buffers are reused across nodes and trees.
+- **Gradients in node order and as float32:** before a histogram is built, the gradients of the node's samples are gathered into one contiguous array, so the loop over every feature reads them sequentially; float32 halves the memory traffic, the sums stay float64.
+- **All cores, same result:** histograms are built per feature, the features are handed out dynamically so slower cores never hold up the rest; large nodes are partitioned in parallel chunks joined in order, and the left sums come from the histogram. The model is bit for bit the same for any number of workers.
+- **Compact prediction:** for prediction, the trees are stored as one array of 16-byte nodes in preorder (the left child follows its parent), four nodes per cache line.
+
+## Saving
+
+`persist.SaveGBDT` and `LoadGBDT` store the model as JSON (validated on load: every tree must be a proper binary tree with finite values). A `model.Model` with trees is saved with `persist.SaveModel` like any other model.
+
+## Limits
+
+- Missing values are not supported (like in the rest of gopher-learn): impute them before.
+- Trees cannot extrapolate: beyond the range of the training data, the prediction stays constant.

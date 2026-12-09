@@ -37,6 +37,10 @@ It shows you how to apply this functionality.
 
 Using the data from the Sonar example, this example shows you how to use it in online mode.
 
+## Boosted trees
+
+Trains gradient-boosted trees on synthetic data sets (spirals, imbalanced classes, Friedman #1, unscaled features) and compares them with linear and logistic regression. Needs no data files. See [boosted-trees](boosted-trees) and [docs/gbdt.md](../docs/gbdt.md).
+
 ## Online service (production online learning)
 
 Trains a model on the history of an event log, then runs it as a live service with delayed, wrong and corrupt feedback, corrections and a concept drift, and compares it with the frozen model. Also serves the model over HTTP. Needs no data files. See [online-service](online-service) and [docs/service.md](../docs/service.md).

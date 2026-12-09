@@ -25,6 +25,7 @@ import (
 	"github.com/breskos/gopher-learn/encoders"
 	"github.com/breskos/gopher-learn/evaluation"
 	"github.com/breskos/gopher-learn/explain"
+	"github.com/breskos/gopher-learn/gbdt"
 	"github.com/breskos/gopher-learn/learn"
 	"github.com/breskos/gopher-learn/nn"
 )
@@ -112,11 +113,28 @@ type Model struct {
 	// TargetScaler maps regression targets to the range the network
 	// learned; nil for classification.
 	TargetScaler *learn.Scaler `json:"target_scaler,omitempty"`
-	Network      *nn.Network   `json:"network"`
+	// Network or Trees makes the predictions; a model has exactly one.
+	Network *nn.Network `json:"network,omitempty"`
+	Trees   *gbdt.Model `json:"trees,omitempty"`
 }
 
 // Labels returns the classes of a classification model.
-func (m *Model) Labels() []string { return slices.Clone(m.Network.Labels) }
+func (m *Model) Labels() []string { return slices.Clone(m.labels()) }
+
+func (m *Model) labels() []string {
+	if m.Trees != nil {
+		return m.Trees.Labels
+	}
+	return m.Network.Labels
+}
+
+// inputs returns the number of features the learner expects.
+func (m *Model) inputs() int {
+	if m.Trees != nil {
+		return m.Trees.Inputs
+	}
+	return m.Network.InputSize()
+}
 
 func (m *Model) numericCount() int {
 	n := 0
@@ -150,11 +168,20 @@ func (m *Model) width() (int, error) {
 // Validate checks that the parts of the model fit together, e.g. after
 // decoding.
 func (m *Model) Validate() error {
-	if m.Network == nil {
-		return errors.New("model: no network")
-	}
-	if err := m.Network.Validate(); err != nil {
-		return err
+	switch {
+	case (m.Network == nil) == (m.Trees == nil):
+		return errors.New("model: needs either a network or trees")
+	case m.Trees != nil:
+		if err := m.Trees.Validate(); err != nil {
+			return err
+		}
+		if m.Trees.Task != m.Task || m.TargetScaler != nil {
+			return errors.New("model: trees have another task or a target scaler")
+		}
+	default:
+		if err := m.Network.Validate(); err != nil {
+			return err
+		}
 	}
 	if len(m.Columns) == 0 {
 		return errors.New("model: no columns")
@@ -173,8 +200,8 @@ func (m *Model) Validate() error {
 	if err != nil {
 		return err
 	}
-	if w != m.Network.InputSize() {
-		return fmt.Errorf("%w: model encodes %d features, network expects %d", nn.ErrDimension, w, m.Network.InputSize())
+	if w != m.inputs() {
+		return fmt.Errorf("%w: model encodes %d features, the learner expects %d", nn.ErrDimension, w, m.inputs())
 	}
 	if m.Scaler != nil {
 		if err := m.Scaler.Validate(); err != nil {
@@ -183,6 +210,9 @@ func (m *Model) Validate() error {
 		if m.Scaler.Size() != m.numericCount() {
 			return fmt.Errorf("%w: scaler for %d features, model has %d numeric columns", nn.ErrDimension, m.Scaler.Size(), m.numericCount())
 		}
+	}
+	if m.Trees != nil {
+		return nil
 	}
 	switch m.Task {
 	case nn.Classification:
@@ -263,11 +293,14 @@ func (m *Model) Encode(r Record) ([]float64, error) {
 	return v, nil
 }
 
-// Predict encodes a raw record and runs the network.
+// Predict encodes a raw record and runs the network or the trees.
 func (m *Model) Predict(r Record) (Prediction, error) {
 	x, err := m.Encode(r)
 	if err != nil {
 		return Prediction{}, err
+	}
+	if m.Trees != nil {
+		return m.predictTrees(x)
 	}
 	out, err := m.Network.Predict(x)
 	if err != nil {
@@ -291,11 +324,28 @@ func (m *Model) Predict(r Record) (Prediction, error) {
 	return p, nil
 }
 
+func (m *Model) predictTrees(x []float64) (Prediction, error) {
+	if m.Task == nn.Regression {
+		v, err := m.Trees.Predict(x)
+		return Prediction{Value: v}, err
+	}
+	p, err := m.Trees.Probabilities(x)
+	if err != nil {
+		return Prediction{}, err
+	}
+	pred := Prediction{Label: m.Trees.Labels[nn.ArgMax(p)], Scores: make(map[string]float64, len(p))}
+	for i, l := range m.Trees.Labels {
+		pred.Scores[l] = p[i]
+	}
+	return pred, nil
+}
+
 // Evaluate predicts every record and compares the result with its target
 // value. For regression, threshold is the largest error that counts as
 // correct; it is ignored for classification.
 func (m *Model) Evaluate(records []Record, threshold float64) (*evaluation.Evaluation, error) {
-	e := evaluation.New(m.Task, m.Network.Labels)
+	labels := m.labels()
+	e := evaluation.New(m.Task, labels)
 	e.Threshold = threshold
 	for i, r := range records {
 		p, err := m.Predict(r)
@@ -314,15 +364,15 @@ func (m *Model) Evaluate(records []Record, threshold float64) (*evaluation.Evalu
 			e.AddRegression(y, p.Value)
 			continue
 		}
-		c := slices.Index(m.Network.Labels, strings.TrimSpace(actual))
+		c := slices.Index(labels, strings.TrimSpace(actual))
 		if c < 0 {
 			return nil, fmt.Errorf("model: record %d: %w: unknown class %q", i, ErrInvalid, actual)
 		}
-		scores := make([]float64, len(m.Network.Labels))
-		for j, l := range m.Network.Labels {
+		scores := make([]float64, len(labels))
+		for j, l := range labels {
 			scores[j] = p.Scores[l]
 		}
-		e.Add(m.Network.Labels[c], p.Label)
+		e.Add(labels[c], p.Label)
 		if err := e.AddScores(scores, c); err != nil {
 			return nil, err
 		}

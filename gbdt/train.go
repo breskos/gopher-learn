@@ -1,0 +1,687 @@
+package gbdt
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"runtime"
+	"slices"
+	"sort"
+	"sync"
+	"sync/atomic"
+
+	"github.com/breskos/gopher-learn/learn"
+	"github.com/breskos/gopher-learn/nn"
+)
+
+// Fit trains a model on a classification or regression set.
+func Fit(set *learn.Set, cfg Config) (*Model, error) {
+	if set == nil || set.Len() < 2 {
+		return nil, errors.New("gbdt: need at least two samples")
+	}
+	if err := set.Validate(0, 0); err != nil {
+		return nil, fmt.Errorf("gbdt: %w", err)
+	}
+	cfg = cfg.withDefaults()
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
+	d := set.InputSize()
+	m := &Model{Task: set.Task, Inputs: d, Outputs: 1, Gain: make([]float64, d)}
+	if len(set.Features) == d {
+		m.Features = slices.Clone(set.Features)
+	}
+	switch set.Task {
+	case nn.Regression:
+	case nn.Classification:
+		if len(set.Labels) < 2 {
+			return nil, errors.New("gbdt: classification needs at least two classes")
+		}
+		m.Labels = slices.Clone(set.Labels)
+		if len(m.Labels) > 2 {
+			m.Outputs = len(m.Labels)
+		}
+	default:
+		return nil, fmt.Errorf("gbdt: invalid task %v", set.Task)
+	}
+	if v := cfg.Validation; v != nil {
+		if v.Task != set.Task || v.Len() == 0 || v.InputSize() != d {
+			return nil, errors.New("gbdt: validation set must have the task and inputs of the training set")
+		}
+		if set.Task == nn.Classification && !slices.Equal(v.Labels, set.Labels) {
+			return nil, errors.New("gbdt: validation set has other labels")
+		}
+	}
+	workers := cfg.Workers
+	if workers == 0 {
+		workers = runtime.GOMAXPROCS(0)
+	}
+	t := newTrainer(set, cfg, m, workers)
+	t.run()
+	m.compile()
+	return m, nil
+}
+
+// binned holds the training data with every value replaced by the index of
+// its value range, column by column: one byte per value.
+type binned struct {
+	n, d  int
+	bins  []uint8 // d × n, column-major
+	edges [][]float64
+}
+
+// binSample is the number of values the edges of a feature are computed
+// from; larger data is sampled evenly.
+const binSample = 50_000
+
+// binData cuts every feature into at most maxBins ranges at quantiles of
+// its values. A value v falls into bin b if edges[b-1] < v <= edges[b].
+func binData(samples []*learn.Sample, maxBins, workers int) *binned {
+	n, d := len(samples), len(samples[0].Vector)
+	b := &binned{n: n, d: d, bins: make([]uint8, n*d), edges: make([][]float64, d)}
+	stride := max(1, (n+binSample-1)/binSample)
+	buffers := sync.Pool{New: func() any { s := make([]float64, 0, (n+stride-1)/stride); return &s }}
+	parallelEach(d, workers, n*d*8, func(j int) {
+		buf := buffers.Get().(*[]float64)
+		defer buffers.Put(buf)
+		sorted := *buf
+		{
+			for i := 0; i < n; i += stride {
+				sorted = append(sorted, samples[i].Vector[j])
+			}
+			slices.Sort(sorted)
+			m := len(sorted)
+			var edges []float64
+			// cut at quantiles of all values (not only of the distinct ones)
+			for k := 1; k < maxBins; k++ {
+				q := sorted[k*m/maxBins]
+				if len(edges) == 0 || q > edges[len(edges)-1] {
+					edges = append(edges, q)
+				}
+			}
+			if len(edges) > 0 && edges[len(edges)-1] >= sorted[m-1] {
+				edges = edges[:len(edges)-1] // the last bin must not be empty
+			}
+			if distinct := slices.Compact(sorted); len(distinct) <= maxBins {
+				// few values: one bin per value, cut in the middle between neighbors
+				edges = edges[:0]
+				for k := 1; k < len(distinct); k++ {
+					edges = append(edges, distinct[k-1]+(distinct[k]-distinct[k-1])/2)
+				}
+			}
+			b.edges[j] = slices.Clip(edges)
+			out := b.bins[j*n : (j+1)*n]
+			for i, s := range samples {
+				out[i] = uint8(sort.SearchFloat64s(edges, s.Vector[j]))
+			}
+		}
+	})
+	return b
+}
+
+// parallelWork is the amount of work (roughly: values touched) below which
+// a step runs on one goroutine; starting goroutines costs more than it
+// saves for small nodes.
+const parallelWork = 1 << 17
+
+// parallel splits [0, n) into chunks for up to workers goroutines if the
+// work is large enough. Callers only parallelize independent iterations,
+// so the result never depends on the chunks.
+func parallel(n, workers, work int, fn func(lo, hi int)) {
+	if workers <= 1 || n < 2 || work < parallelWork {
+		fn(0, n)
+		return
+	}
+	chunks := min(workers, n)
+	var wg sync.WaitGroup
+	for c := range chunks {
+		lo, hi := c*n/chunks, (c+1)*n/chunks
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fn(lo, hi)
+		}()
+	}
+	wg.Wait()
+}
+
+// parallelEach calls fn for every i in [0, n). With enough work, up to
+// workers goroutines take the next i from a shared counter, so fast and
+// slow cores stay busy until the end. The iterations must be independent.
+func parallelEach(n, workers, work int, fn func(i int)) {
+	if workers <= 1 || n < 2 || work < parallelWork {
+		for i := range n {
+			fn(i)
+		}
+		return
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(workers, n) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= n {
+					return
+				}
+				fn(i)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// bucket sums the gradients and Hessians of the samples in one bin.
+type bucket struct {
+	g, h float64
+	n    int
+}
+
+// trainer holds the state of one training run.
+type trainer struct {
+	cfg     Config
+	m       *Model
+	set     *learn.Set
+	data    *binned
+	workers int
+	rng     *rand.Rand
+
+	k      int         // outputs
+	scores [][]float64 // per output, per sample
+	// gh holds the gradient and Hessian of every sample, interleaved, per
+	// output. float32 halves the memory traffic; the sums are float64.
+	gh      [][]float32
+	vscores [][]float64 // validation scores
+	idx     []int32     // the samples of the tree, partitioned by node
+	scratch []int32
+	ordered []float32 // the gradients of a node's samples, in node order
+	lefts   []int     // per partition chunk
+	off     []int     // start of every feature's bins in a histogram
+	free    [][]bucket
+
+	// the tree being built
+	tree     *Tree
+	g        []float32 // gradients of the current output
+	cur      []float64 // scores of the current output
+	direct   bool      // leaves update cur for their samples
+	cols     []int
+	splitBin []uint8
+}
+
+func newTrainer(set *learn.Set, cfg Config, m *Model, workers int) *trainer {
+	t := &trainer{cfg: cfg, m: m, set: set, workers: workers, k: m.Outputs}
+	t.rng = rand.New(rand.NewPCG(cfg.Seed, cfg.Seed^0x9bd7))
+	t.data = binData(set.Samples, cfg.Bins, workers)
+	// histograms hold only the bins a feature has
+	t.off = make([]int, t.data.d+1)
+	for j, e := range t.data.edges {
+		t.off[j+1] = t.off[j] + len(e) + 1
+	}
+	n := set.Len()
+	t.idx, t.scratch, t.ordered = make([]int32, n), make([]int32, n), make([]float32, 2*n)
+	t.m.Base = t.base()
+	scores := func(rows int) [][]float64 {
+		out := make([][]float64, t.k)
+		for o := range out {
+			out[o] = make([]float64, rows)
+			for i := range out[o] {
+				out[o][i] = t.m.Base[o]
+			}
+		}
+		return out
+	}
+	t.scores = scores(n)
+	t.gh = make([][]float32, t.k)
+	for o := range t.gh {
+		t.gh[o] = make([]float32, 2*n)
+	}
+	if cfg.Validation != nil {
+		t.vscores = scores(cfg.Validation.Len())
+	}
+	return t
+}
+
+// base returns the best constant score: the mean for regression, the log
+// odds or log priors of the classes for classification.
+func (t *trainer) base() []float64 {
+	n := float64(t.set.Len())
+	if t.set.Task == nn.Regression {
+		var sum float64
+		for _, s := range t.set.Samples {
+			sum += s.Value
+		}
+		return []float64{sum / n}
+	}
+	counts := make([]float64, len(t.m.Labels))
+	for _, s := range t.set.Samples {
+		counts[s.Class]++
+	}
+	clamp := func(p float64) float64 { return min(max(p, 1e-6), 1-1e-6) }
+	if t.k == 1 {
+		p := clamp(counts[1] / n)
+		return []float64{math.Log(p / (1 - p))}
+	}
+	base := make([]float64, t.k)
+	for c := range base {
+		base[c] = math.Log(clamp(counts[c] / n))
+	}
+	return base
+}
+
+// gradients computes the first and second derivatives of the loss with
+// respect to the scores: squared error for regression, cross-entropy with
+// the logistic or softmax link for classification.
+func (t *trainer) gradients() {
+	samples := t.set.Samples
+	parallel(len(samples), t.workers, len(samples)*t.k*8, func(lo, hi int) {
+		p := make([]float64, t.k)
+		for i := lo; i < hi; i++ {
+			s := samples[i]
+			switch {
+			case t.set.Task == nn.Regression:
+				t.gh[0][2*i], t.gh[0][2*i+1] = float32(t.scores[0][i]-s.Value), 1
+			case t.k == 1:
+				q := sigmoid(t.scores[0][i])
+				y := 0.0
+				if s.Class == 1 {
+					y = 1
+				}
+				t.gh[0][2*i], t.gh[0][2*i+1] = float32(q-y), float32(max(q*(1-q), 1e-16))
+			default:
+				for c := range p {
+					p[c] = t.scores[c][i]
+				}
+				softmax(p)
+				for c, q := range p {
+					y := 0.0
+					if s.Class == c {
+						y = 1
+					}
+					t.gh[c][2*i], t.gh[c][2*i+1] = float32(q-y), float32(max(q*(1-q), 1e-16))
+				}
+			}
+		}
+	})
+}
+
+// loss returns the mean loss of scores for a set.
+func loss(task nn.Task, k int, set *learn.Set, scores [][]float64) float64 {
+	var sum float64
+	p := make([]float64, k)
+	for i, s := range set.Samples {
+		switch {
+		case task == nn.Regression:
+			d := scores[0][i] - s.Value
+			sum += d * d
+		case k == 1:
+			q := sigmoid(scores[0][i])
+			if s.Class == 1 {
+				sum -= math.Log(max(q, 1e-15))
+			} else {
+				sum -= math.Log(max(1-q, 1e-15))
+			}
+		default:
+			for c := range p {
+				p[c] = scores[c][i]
+			}
+			softmax(p)
+			sum -= math.Log(max(p[s.Class], 1e-15))
+		}
+	}
+	return sum / float64(set.Len())
+}
+
+func (t *trainer) run() {
+	n, d := t.set.Len(), t.data.d
+	best, bestRound := math.Inf(1), 0
+	all := make([]int32, n)
+	for i := range all {
+		all[i] = int32(i)
+	}
+	for round := 1; round <= t.cfg.Trees; round++ {
+		t.gradients()
+		rows := all
+		if t.cfg.Subsample < 1 {
+			rows = t.sampleRows(n)
+		}
+		t.cols = t.sampleCols(d)
+		for o := range t.k {
+			idx := t.idx[:len(rows)]
+			copy(idx, rows)
+			t.g, t.cur, t.direct = t.gh[o], t.scores[o], len(rows) == n
+			tree := t.grow(idx)
+			if !t.direct {
+				t.apply(tree, t.scores[o])
+			}
+			t.m.Trees = append(t.m.Trees, *tree)
+			if t.vscores != nil {
+				for i, s := range t.cfg.Validation.Samples {
+					t.vscores[o][i] += tree.leaf(s.Vector)
+				}
+			}
+		}
+		if t.vscores == nil {
+			continue
+		}
+		l := loss(t.set.Task, t.k, t.cfg.Validation, t.vscores)
+		if l < best {
+			best, bestRound = l, round
+		} else if round-bestRound >= t.cfg.EarlyStopping {
+			break
+		}
+	}
+	t.m.Rounds = len(t.m.Trees) / t.k
+	if t.vscores != nil {
+		t.m.Rounds, t.m.BestLoss = bestRound, best
+		t.m.Trees = slices.Clip(t.m.Trees[:bestRound*t.k])
+		// the gain counts only the kept trees
+		clear(t.m.Gain)
+		for i := range t.m.Trees {
+			t.addGain(&t.m.Trees[i])
+		}
+	}
+}
+
+// sampleRows draws Subsample·n rows without replacement, in index order.
+func (t *trainer) sampleRows(n int) []int32 {
+	k := max(1, int(math.Round(t.cfg.Subsample*float64(n))))
+	perm := t.rng.Perm(n)[:k]
+	rows := make([]int32, k)
+	for i, p := range perm {
+		rows[i] = int32(p)
+	}
+	slices.Sort(rows)
+	return rows
+}
+
+// sampleCols draws ColSample·d features, in index order.
+func (t *trainer) sampleCols(d int) []int {
+	if t.cfg.ColSample >= 1 {
+		if len(t.cols) == d {
+			return t.cols
+		}
+		cols := make([]int, d)
+		for j := range cols {
+			cols[j] = j
+		}
+		return cols
+	}
+	k := max(1, int(math.Round(t.cfg.ColSample*float64(d))))
+	cols := t.rng.Perm(d)[:k]
+	slices.Sort(cols)
+	return cols
+}
+
+// hist returns a histogram buffer for all features.
+func (t *trainer) hist() []bucket {
+	if n := len(t.free); n > 0 {
+		h := t.free[n-1]
+		t.free = t.free[:n-1]
+		return h
+	}
+	return make([]bucket, t.off[len(t.off)-1])
+}
+
+func (t *trainer) release(h []bucket) {
+	if h != nil {
+		t.free = append(t.free, h)
+	}
+}
+
+// buildHist sums the gradients of the samples idx per feature and bin. The
+// gradients are first gathered in node order, so the loop over every
+// feature reads them sequentially.
+func (t *trainer) buildHist(idx []int32) []bucket {
+	h := t.hist()
+	ord := t.ordered[:2*len(idx)]
+	parallel(len(idx), t.workers, len(idx)*4, func(lo, hi int) {
+		for k := lo; k < hi; k++ {
+			i := idx[k]
+			ord[2*k], ord[2*k+1] = t.g[2*i], t.g[2*i+1]
+		}
+	})
+	n := t.data.n
+	parallelEach(len(t.cols), t.workers, len(idx)*len(t.cols), func(c int) {
+		{
+			j := t.cols[c]
+			hj := h[t.off[j]:t.off[j+1]]
+			clear(hj)
+			col := t.data.bins[j*n : (j+1)*n]
+			ord := ord[:2*len(idx)]
+			for k, i := range idx {
+				b := &hj[col[i]]
+				gh := ord[2*k : 2*k+2 : 2*k+2]
+				b.g += float64(gh[0])
+				b.h += float64(gh[1])
+				b.n++
+			}
+		}
+	})
+	return h
+}
+
+// subtract returns parent - child for the sampled features.
+func (t *trainer) subtract(parent, child []bucket) []bucket {
+	dst := t.hist()
+	for _, j := range t.cols {
+		for b := range len(t.data.edges[j]) + 1 {
+			p, c := parent[t.off[j]+b], child[t.off[j]+b]
+			dst[t.off[j]+b] = bucket{p.g - c.g, p.h - c.h, p.n - c.n}
+		}
+	}
+	return dst
+}
+
+type split struct {
+	gain    float64
+	feature int
+	bin     int
+	// gl and hl are the gradient and Hessian sums of the left side
+	gl, hl float64
+}
+
+// best finds the split with the largest gain, or gain 0 if there is none.
+func (t *trainer) best(h []bucket, G, H float64, n int) split {
+	lambda := t.cfg.L2
+	score := func(g, h float64) float64 { return g * g / (h + lambda) }
+	parent := score(G, H)
+	var s split
+	for _, j := range t.cols {
+		var gl, hl float64
+		nl := 0
+		bins := len(t.data.edges[j]) + 1
+		for b := range bins - 1 {
+			x := h[t.off[j]+b]
+			gl, hl, nl = gl+x.g, hl+x.h, nl+x.n
+			if nl < t.cfg.MinLeaf || hl < t.cfg.MinHessian {
+				continue
+			}
+			nr, hr := n-nl, H-hl
+			if nr < t.cfg.MinLeaf {
+				break
+			}
+			if hr < t.cfg.MinHessian {
+				continue
+			}
+			gain := score(gl, hl) + score(G-gl, hr) - parent
+			if gain > s.gain && gain > t.cfg.MinGain {
+				s = split{gain, j, b, gl, hl}
+			}
+		}
+	}
+	return s
+}
+
+// grow builds one tree on the samples idx.
+func (t *trainer) grow(idx []int32) *Tree {
+	t.tree = &Tree{}
+	t.splitBin = t.splitBin[:0]
+	var G, H float64
+	for _, i := range idx {
+		G += float64(t.g[2*i])
+		H += float64(t.g[2*i+1])
+	}
+	var h []bucket
+	if t.splittable(len(idx), 0) {
+		h = t.buildHist(idx)
+	}
+	t.node(idx, h, G, H, 0)
+	return t.tree
+}
+
+// splittable reports whether a node of n samples at a depth may be split;
+// only then is its histogram needed.
+func (t *trainer) splittable(n, depth int) bool {
+	return depth < t.cfg.MaxDepth && n >= 2*t.cfg.MinLeaf
+}
+
+// node adds a node for the samples idx with histogram h (nil if the node
+// cannot be split) and returns its index. It releases h. Nodes are added
+// in preorder, so a left child always follows its parent.
+func (t *trainer) node(idx []int32, h []bucket, G, H float64, depth int) int32 {
+	tr := t.tree
+	id := int32(len(tr.Feature))
+	tr.Feature = append(tr.Feature, -1)
+	tr.Threshold = append(tr.Threshold, 0)
+	tr.Left = append(tr.Left, 0)
+	tr.Right = append(tr.Right, 0)
+	tr.Gain = append(tr.Gain, 0)
+	t.splitBin = append(t.splitBin, 0)
+	value := -G / (H + t.cfg.L2) * t.cfg.LearningRate
+	tr.Value = append(tr.Value, value)
+	var s split
+	if h != nil {
+		s = t.best(h, G, H, len(idx))
+	}
+	if s.gain <= 0 {
+		t.release(h)
+		if t.direct {
+			for _, i := range idx {
+				t.cur[i] += value
+			}
+		}
+		return id
+	}
+
+	nl := t.partition(idx, s.feature, uint8(s.bin))
+	left, rightIdx := idx[:nl], idx[nl:]
+	gl, hl := s.gl, s.hl
+
+	tr.Feature[id] = int32(s.feature)
+	tr.Threshold[id] = t.data.edges[s.feature][s.bin]
+	tr.Value[id] = 0
+	tr.Gain[id] = s.gain
+	t.splitBin[id] = uint8(s.bin)
+	t.m.Gain[s.feature] += s.gain
+
+	// Histograms only for children that can split. The smaller one is
+	// built, the larger one derived by subtraction from the parent.
+	var hLeft, hRight []bucket
+	splitL, splitR := t.splittable(len(left), depth+1), t.splittable(len(rightIdx), depth+1)
+	if splitL || splitR {
+		leftSmaller := len(left) <= len(rightIdx)
+		small := left
+		if !leftSmaller {
+			small = rightIdx
+		}
+		built := t.buildHist(small)
+		var derived []bucket
+		if leftSmaller && splitR || !leftSmaller && splitL {
+			derived = t.subtract(h, built)
+		}
+		if leftSmaller {
+			hLeft, hRight = built, derived
+		} else {
+			hLeft, hRight = derived, built
+		}
+		if !splitL {
+			t.release(hLeft)
+			hLeft = nil
+		}
+		if !splitR {
+			t.release(hRight)
+			hRight = nil
+		}
+	}
+	t.release(h)
+	tr.Left[id] = t.node(left, hLeft, gl, hl, depth+1)
+	tr.Right[id] = t.node(rightIdx, hRight, G-gl, H-hl, depth+1)
+	return id
+}
+
+// partitionChunk is the number of samples one goroutine partitions.
+const partitionChunk = 1 << 14
+
+// partition reorders idx stably so that the samples with a bin <= bin in
+// feature f come first, and returns their number. Large nodes are split
+// into chunks partitioned in parallel and then joined in order, which
+// gives the same result as the sequential loop.
+func (t *trainer) partition(idx []int32, f int, bin uint8) int {
+	col := t.data.bins[f*t.data.n : (f+1)*t.data.n]
+	chunks := (len(idx) + partitionChunk - 1) / partitionChunk
+	if cap(t.lefts) < chunks {
+		t.lefts = make([]int, chunks)
+	}
+	lefts := t.lefts[:chunks]
+	scratch := t.scratch[:len(idx)]
+	parallel(chunks, t.workers, len(idx)*2, func(clo, chi int) {
+		for c := clo; c < chi; c++ {
+			lo, hi := c*partitionChunk, min((c+1)*partitionChunk, len(idx))
+			nl, nr := lo, lo
+			for _, i := range idx[lo:hi] {
+				if col[i] <= bin {
+					idx[nl] = i
+					nl++
+				} else {
+					scratch[nr] = i
+					nr++
+				}
+			}
+			lefts[c] = nl - lo
+		}
+	})
+	// join: all left parts, then all right parts, in chunk order
+	n := 0
+	for c := range chunks {
+		lo := c * partitionChunk
+		n += copy(idx[n:], idx[lo:lo+lefts[c]])
+	}
+	nl := n
+	for c := range chunks {
+		lo, hi := c*partitionChunk, min((c+1)*partitionChunk, len(idx))
+		n += copy(idx[n:], scratch[lo:hi-lefts[c]])
+	}
+	return nl
+}
+
+// apply adds the tree's leaf values to the training scores, using the bins.
+// It is needed only for samples a subsampled tree did not see.
+func (t *trainer) apply(tree *Tree, scores []float64) {
+	n := t.data.n
+	bins, split := t.data.bins, t.splitBin
+	parallel(n, t.workers, n*8, func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			v := int32(0)
+			for tree.Feature[v] >= 0 {
+				if bins[int(tree.Feature[v])*n+i] <= split[v] {
+					v = tree.Left[v]
+				} else {
+					v = tree.Right[v]
+				}
+			}
+			scores[i] += tree.Value[v]
+		}
+	})
+}
+
+// addGain adds the split gains of a tree to the model's feature gain.
+func (t *trainer) addGain(tree *Tree) {
+	for i, f := range tree.Feature {
+		if f >= 0 {
+			t.m.Gain[f] += tree.Gain[i]
+		}
+	}
+}

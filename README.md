@@ -17,6 +17,7 @@ Neural networks in pure Go, with no dependencies outside the standard library. F
 - A production online learning service: delayed feedback and corrections by event ID, experience replay, outlier filter, gradient clipping, guardrail with automatic rollback and lock-free live predictions
 - Encoders that turn strings and float vectors into feature vectors, including the hashing trick and TF-IDF for text streams
 - Rich evaluation: confusion matrix, precision, recall, F1, balanced accuracy, ROC-AUC, log loss, RMSE, R² and more
+- Gradient-boosted decision trees: histogram-based, deterministic, on all cores; usually the strongest model for tabular data
 - Classic models as fast, exact baselines: linear and logistic regression, k-means clustering and PCA
 - Model selection and explainability: grid and random hyperparameter search with cross-validation, permutation feature importance
 - Versioned JSON persistence for models, networks, data sets, online learners, encoders and scalers
@@ -107,6 +108,7 @@ Requires Go 1.24 or newer.
 | [`service`](service) | Production online learning: delayed feedback, replay, guardrails, rollback |
 | [`drift`](drift) | Concept drift detection: ADWIN and Page-Hinkley |
 | [`evaluation`](evaluation) | Metrics and reports |
+| [`gbdt`](gbdt) | Gradient-boosted decision trees |
 | [`linear`](linear) | Linear (ridge) and logistic regression |
 | [`cluster`](cluster) | k-means clustering |
 | [`pca`](pca) | Principal component analysis |
@@ -225,6 +227,7 @@ label, err := net.Classify([]float64{0, 1})
 ## Documentation
 
 - [Models](docs/model.md)
+- [Gradient-boosted trees](docs/gbdt.md)
 - [Classic models](docs/classic.md)
 - [Model selection](docs/selection.md)
 - [Explainability](docs/explain.md)

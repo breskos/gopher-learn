@@ -268,10 +268,8 @@ func (s *Set) Validate(inputs, outputs int) error {
 		if len(sm.Output) != outputs {
 			return fmt.Errorf("learn: sample %d has %d target values, want %d", i, len(sm.Output), outputs)
 		}
-		for _, v := range append(append(sm.Vector[:len(sm.Vector):len(sm.Vector)], sm.Output...), sm.Value) {
-			if math.IsNaN(v) || math.IsInf(v, 0) {
-				return fmt.Errorf("%w: sample %d", ErrNonFinite, i)
-			}
+		if !allFinite(sm.Vector) || !allFinite(sm.Output) || math.IsNaN(sm.Value) || math.IsInf(sm.Value, 0) {
+			return fmt.Errorf("%w: sample %d", ErrNonFinite, i)
 		}
 		if s.Task == nn.Classification {
 			if sm.Class < 0 || sm.Class >= len(s.Labels) || s.Labels[sm.Class] != sm.Label {
@@ -280,4 +278,13 @@ func (s *Set) Validate(inputs, outputs int) error {
 		}
 	}
 	return nil
+}
+
+func allFinite(vs []float64) bool {
+	for _, v := range vs {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return false
+		}
+	}
+	return true
 }
