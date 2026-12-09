@@ -1,7 +1,7 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
-## [0.12.0] Unreleased
+## [0.12.0] 2026-12-09
 
 Interop and tooling: ONNX export and the `gopher-learn` command. See [docs/interop.md](docs/interop.md).
 
