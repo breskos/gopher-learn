@@ -1,7 +1,7 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
-## [0.11.0] Unreleased
+## [0.11.0] 2026-12-09
 
 Gradient-boosted trees. See [docs/gbdt.md](docs/gbdt.md).
 
