@@ -11,12 +11,15 @@ go install github.com/breskos/gopher-learn/cmd/gopher-learn@latest
 | Command | Does |
 | --- | --- |
 | `gopher-learn train data.csv -target price` | trains a model on raw CSV records, reports its quality on a held-out 20 % and writes `model.json` |
+| `gopher-learn auto data.csv -target price -goal size` | lets linear models, trees and networks of several sizes compete, prints the report and writes the best fit to `model.json` |
 | `gopher-learn evaluate model.json test.csv` | measures a saved model on labeled data |
 | `gopher-learn predict model.json new.csv` | writes the predictions (and class probabilities) as CSV |
 | `gopher-learn export model.json -out model.onnx` | exports a model to ONNX |
 | `gopher-learn serve model.json -addr :8080` | serves the model as an HTTP API; `-learn` keeps learning from feedback |
 
-`train` detects numeric and categorical columns, encodes and scales them and trains a network (`-learner network`, the default) or gradient-boosted trees (`-learner trees`); both stop early on a validation part. The task is detected from the target (numbers with more than 20 distinct values mean regression) or set with `-task`. Other flags: `-ignore id,timestamp`, `-hidden 64,32`, `-epochs`, `-trees`, `-depth`, `-rate`, `-test`, `-seed`, `-comma ';'`. The same seed gives the same model.
+`train` detects numeric and categorical columns, encodes and scales them and trains a network (`-learner network`, the default) or gradient-boosted trees (`-learner trees`), which both stop early on a validation part, or a linear or logistic regression (`-learner linear`) on all training rows. The task is detected from the target (numbers with more than 20 distinct values mean regression) or set with `-task`. Other flags: `-ignore id,timestamp`, `-impute` (fill missing numbers with the median plus an indicator), `-hidden 64,32`, `-epochs`, `-trees`, `-depth`, `-rate`, `-test`, `-seed`, `-comma ';'`. The same seed gives the same model.
+
+`auto` chooses the model with [`auto.Fit`](auto.md). Flags: `-goal balanced|accuracy|speed|size`, the limits `-max-size 64KB`, `-max-latency 5us`, `-max-train 30s` and `-budget 1m`, `-tolerance`, `-metric`, `-learners linear,trees`, `-folds`, `-task`, `-ignore`, `-seed`, `-comma` and `-out`. The progress goes to standard error, the report to standard output.
 
 With the synthetic data of [gopher-learn-data](https://github.com/breskos/gopher-learn-data/tree/main/synthetic):
 
@@ -72,7 +75,7 @@ The [`onnx`](../onnx) package exports every kind of predictive model, with no de
 
 | Function | Model | ONNX operators |
 | --- | --- | --- |
-| `onnx.Model` | `model.Model` with numeric columns (network or trees, including the input and target scaling) | Sub, Mul, Gemm, activations, Softmax / TreeEnsembleRegressor, Add |
+| `onnx.Model` | `model.Model` with numeric columns (network, trees, linear or logistic regression, including the input and target scaling) | Sub, Mul, Gemm, activations, Softmax / TreeEnsembleRegressor, Add |
 | `onnx.Network` | `nn.Network` | Gemm, Sigmoid, Tanh, Relu, Softmax, LayerNormalization |
 | `onnx.GBDT` | `gbdt.Model` | TreeEnsembleRegressor (`ai.onnx.ml`), Sigmoid or Softmax |
 | `onnx.Regression`, `onnx.Logistic` | linear models | Gemm, Softmax |
@@ -81,7 +84,7 @@ The [`onnx`](../onnx) package exports every kind of predictive model, with no de
 
 **Inputs and outputs.** Every model has one input `input`, float32 of shape `[N, features]`; for `onnx.Model` the features are the numeric columns in the order of `model.Columns` (alphabetical). Regression models output `value` `[N, 1]`, classifiers `probabilities` `[N, classes]` and `label` `[N]`, the index of the most probable class; networks output `output` and, with labels, `label`. The metadata holds the class names (`labels`), feature names (`features`), the target and the kind of model.
 
-**Not exportable:** models with categorical columns, because the string encoders (dictionaries, n-grams, hashing) have no ONNX equivalent. Encode such columns yourself, or export the network on the encoded vector with `onnx.Network`.
+**Not exportable:** models with categorical columns, because the string encoders (dictionaries, n-grams, hashing) have no ONNX equivalent, and models with missing-value indicators (`model.Config.Impute` on data with gaps). Encode such columns yourself, or export the network on the encoded vector with `onnx.Network`. Fill values of imputation are not part of the graph: an ONNX model needs every input.
 
 **Precision.** ONNX computes in float32, gopher-learn in float64. Tree thresholds are rounded down to the next float32, so for float32 inputs every split decides exactly as in Go. The tests compare all exported models with the Go models (largest relative difference about 2·10⁻⁷), and CI runs every export through the ONNX checker and ONNX Runtime ([check.py](../onnx/testdata/check.py)).
 

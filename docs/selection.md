@@ -1,6 +1,6 @@
 # Model selection and explainability
 
-Two questions come up once a model works: *Which settings work best?* and *Which inputs does the model rely on?* The `tune` package answers the first with a cross-validated hyperparameter search, the `explain` package the second with permutation feature importance.
+Two questions come up once a model works: *Which settings work best?* and *Which inputs does the model rely on?* The `tune` package answers the first with a cross-validated hyperparameter search, the `explain` package the second with permutation feature importance. To choose between linear models, trees and networks in the first place, see [automatic model choice](auto.md).
 
 ## Hyperparameter search
 

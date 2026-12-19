@@ -7,6 +7,8 @@ go install github.com/breskos/gopher-learn/cmd/gopher-learn@latest
 
 gopher-learn train data.csv -target price                 # network, writes model.json
 gopher-learn train data.csv -target label -learner trees  # gradient-boosted trees
+gopher-learn train data.csv -target label -learner linear # linear or logistic regression
+gopher-learn auto data.csv -target price -goal size       # compare all kinds and sizes, keep the best fit
 gopher-learn evaluate model.json test.csv
 gopher-learn predict model.json new.csv > predictions.csv
 gopher-learn export model.json -out model.onnx

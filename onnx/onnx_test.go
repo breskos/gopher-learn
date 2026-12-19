@@ -179,7 +179,7 @@ func cases(t testing.TB) []exported {
 		return out
 	}
 	ctx := context.Background()
-	for _, learner := range []model.Learner{model.Network, model.Trees} {
+	for _, learner := range []model.Learner{model.Network, model.Trees, model.Linear} {
 		for _, task := range []nn.Task{nn.Regression, nn.Classification} {
 			target, ignore := "price", "buys"
 			if task == nn.Classification {
@@ -315,6 +315,27 @@ func TestErrors(t *testing.T) {
 	}
 	if err := Model(&b, m); err == nil || !strings.Contains(err.Error(), "categorical") {
 		t.Fatalf("categorical model: %v", err)
+	}
+	// fill values need no graph, missing-value indicators would
+	for i := range rs {
+		delete(rs[i], "city")
+		if i%4 == 0 {
+			rs[i]["x"] = ""
+		}
+	}
+	m, _, err = model.Train(context.Background(), rs, model.Config{Target: "y", Learner: model.Linear, Impute: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Model(&b, m); err == nil || !strings.Contains(err.Error(), "indicator") {
+		t.Fatalf("indicator: %v", err)
+	}
+	m, _, err = model.Train(context.Background(), rs[1:4], model.Config{Target: "y", Learner: model.Linear, Impute: true})
+	if err != nil || m.Columns[0].Fill == nil {
+		t.Fatal(err)
+	}
+	if err := Model(&b, m); err != nil {
+		t.Fatalf("fill only: %v", err)
 	}
 	dir := t.TempDir()
 	net, _ := nn.New(nn.Config{Inputs: 2, Outputs: 1})

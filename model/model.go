@@ -1,6 +1,7 @@
 // Package model bundles everything needed to go from raw records to a
-// prediction: column encoders, a feature scaler and a trained network, saved
-// and loaded as one artifact.
+// prediction: column encoders, a feature scaler and a trained learner (a
+// network, gradient-boosted trees or a linear model), saved and loaded as one
+// artifact.
 //
 // Train a model from records (for example read from a CSV file with a header
 // row), then call Predict with a raw record in production:
@@ -27,6 +28,7 @@ import (
 	"github.com/breskos/gopher-learn/explain"
 	"github.com/breskos/gopher-learn/gbdt"
 	"github.com/breskos/gopher-learn/learn"
+	"github.com/breskos/gopher-learn/linear"
 	"github.com/breskos/gopher-learn/nn"
 )
 
@@ -86,6 +88,27 @@ func (k *Kind) UnmarshalText(b []byte) error {
 type Column struct {
 	Name string `json:"name"`
 	Kind Kind   `json:"kind"`
+	// Fill replaces a missing value of a numeric column (see IsMissing);
+	// nil means a missing value is an error. Train sets it to the median of
+	// the column with Config.Impute.
+	Fill *float64 `json:"fill,omitempty"`
+	// Indicator adds a feature right after the value of a numeric column
+	// that is 1 if the value was missing and 0 otherwise. Train sets it for
+	// columns with missing values in the training data, so a model can learn
+	// from the fact that a value is missing.
+	Indicator bool `json:"indicator,omitempty"`
+}
+
+// missingTokens are the values IsMissing treats as missing besides an empty
+// string, compared without case.
+var missingTokens = []string{"na", "n/a", "nan", "null", "none", "?"}
+
+// IsMissing reports whether a value counts as missing for imputation: an
+// empty or blank string, or one of NA, N/A, NaN, null, None and ? (in any
+// case).
+func IsMissing(s string) bool {
+	s = strings.TrimSpace(s)
+	return s == "" || slices.Contains(missingTokens, strings.ToLower(s))
 }
 
 // Prediction is the result of Predict.
@@ -99,8 +122,9 @@ type Prediction struct {
 }
 
 // Model turns raw records into predictions. Numeric columns come first in the
-// feature vector, in column order, followed by the encodings of the
-// categorical columns.
+// feature vector, in column order and each followed by its missing-value
+// indicator if it has one, followed by the encodings of the categorical
+// columns.
 type Model struct {
 	Task    nn.Task  `json:"task"`
 	Target  string   `json:"target"`
@@ -113,34 +137,74 @@ type Model struct {
 	// TargetScaler maps regression targets to the range the network
 	// learned; nil for classification.
 	TargetScaler *learn.Scaler `json:"target_scaler,omitempty"`
-	// Network or Trees makes the predictions; a model has exactly one.
-	Network *nn.Network `json:"network,omitempty"`
-	Trees   *gbdt.Model `json:"trees,omitempty"`
+	// Network, Trees, Linear (linear regression) or Logistic (logistic
+	// regression) makes the predictions; a model has exactly one.
+	Network  *nn.Network        `json:"network,omitempty"`
+	Trees    *gbdt.Model        `json:"trees,omitempty"`
+	Linear   *linear.Regression `json:"linear,omitempty"`
+	Logistic *linear.Logistic   `json:"logistic,omitempty"`
+}
+
+// Learner returns the kind of learner that makes the predictions.
+func (m *Model) Learner() Learner {
+	switch {
+	case m.Trees != nil:
+		return Trees
+	case m.Linear != nil || m.Logistic != nil:
+		return Linear
+	}
+	return Network
 }
 
 // Labels returns the classes of a classification model.
 func (m *Model) Labels() []string { return slices.Clone(m.labels()) }
 
 func (m *Model) labels() []string {
-	if m.Trees != nil {
+	switch {
+	case m.Trees != nil:
 		return m.Trees.Labels
+	case m.Logistic != nil:
+		return m.Logistic.Labels
+	case m.Linear != nil:
+		return nil
 	}
 	return m.Network.Labels
 }
 
 // inputs returns the number of features the learner expects.
 func (m *Model) inputs() int {
-	if m.Trees != nil {
+	switch {
+	case m.Trees != nil:
 		return m.Trees.Inputs
+	case m.Logistic != nil:
+		return len(m.Logistic.Weights[0])
+	case m.Linear != nil:
+		return len(m.Linear.Weights)
 	}
 	return m.Network.InputSize()
 }
 
+// learners returns the number of learners the model holds.
+func (m *Model) learners() int {
+	n := 0
+	for _, set := range []bool{m.Network != nil, m.Trees != nil, m.Linear != nil, m.Logistic != nil} {
+		if set {
+			n++
+		}
+	}
+	return n
+}
+
+// numericCount returns the number of numeric features: one per numeric
+// column plus one per missing-value indicator.
 func (m *Model) numericCount() int {
 	n := 0
 	for _, c := range m.Columns {
 		if c.Kind == Numeric {
 			n++
+			if c.Indicator {
+				n++
+			}
 		}
 	}
 	return n
@@ -169,14 +233,28 @@ func (m *Model) width() (int, error) {
 // decoding.
 func (m *Model) Validate() error {
 	switch {
-	case (m.Network == nil) == (m.Trees == nil):
-		return errors.New("model: needs either a network or trees")
+	case m.learners() != 1:
+		return errors.New("model: needs exactly one of network, trees, linear or logistic regression")
 	case m.Trees != nil:
 		if err := m.Trees.Validate(); err != nil {
 			return err
 		}
 		if m.Trees.Task != m.Task || m.TargetScaler != nil {
 			return errors.New("model: trees have another task or a target scaler")
+		}
+	case m.Linear != nil:
+		if err := m.Linear.Validate(); err != nil {
+			return err
+		}
+		if m.Task != nn.Regression || m.TargetScaler != nil {
+			return errors.New("model: linear regression needs the task regression and no target scaler")
+		}
+	case m.Logistic != nil:
+		if err := m.Logistic.Validate(); err != nil {
+			return err
+		}
+		if m.Task != nn.Classification || m.TargetScaler != nil {
+			return errors.New("model: logistic regression needs the task classification and no target scaler")
 		}
 	default:
 		if err := m.Network.Validate(); err != nil {
@@ -193,6 +271,12 @@ func (m *Model) Validate() error {
 		}
 		if seen[c.Name] || c.Name == m.Target {
 			return fmt.Errorf("model: duplicate column %q", c.Name)
+		}
+		if c.Kind != Numeric && (c.Fill != nil || c.Indicator) {
+			return fmt.Errorf("model: categorical column %q has a fill value or indicator", c.Name)
+		}
+		if c.Fill != nil && (math.IsNaN(*c.Fill) || math.IsInf(*c.Fill, 0)) {
+			return fmt.Errorf("model: column %q has an invalid fill value", c.Name)
 		}
 		seen[c.Name] = true
 	}
@@ -211,7 +295,7 @@ func (m *Model) Validate() error {
 			return fmt.Errorf("%w: scaler for %d features, model has %d numeric columns", nn.ErrDimension, m.Scaler.Size(), m.numericCount())
 		}
 	}
-	if m.Trees != nil {
+	if m.Network == nil {
 		return nil
 	}
 	switch m.Task {
@@ -246,22 +330,35 @@ func parseNumber(s string) (float64, bool) {
 	return f, true
 }
 
-// numeric returns the raw values of the numeric columns.
+// numeric returns the raw values of the numeric columns, each followed by
+// its missing-value indicator if it has one.
 func (m *Model) numeric(r Record) ([]float64, error) {
 	out := make([]float64, 0, len(m.Columns))
 	for _, c := range m.Columns {
 		if c.Kind != Numeric {
 			continue
 		}
-		s, ok := r[c.Name]
-		if !ok || strings.TrimSpace(s) == "" {
+		s := r[c.Name]
+		missing := strings.TrimSpace(s) == "" || c.Fill != nil && IsMissing(s)
+		switch {
+		case missing && c.Fill == nil:
 			return nil, fmt.Errorf("%w: column %q", ErrMissing, c.Name)
+		case missing:
+			out = append(out, *c.Fill)
+		default:
+			f, ok := parseNumber(s)
+			if !ok {
+				return nil, fmt.Errorf("%w: column %q: %q is not a number", ErrInvalid, c.Name, s)
+			}
+			out = append(out, f)
 		}
-		f, ok := parseNumber(s)
-		if !ok {
-			return nil, fmt.Errorf("%w: column %q: %q is not a number", ErrInvalid, c.Name, s)
+		if c.Indicator {
+			ind := 0.0
+			if missing {
+				ind = 1
+			}
+			out = append(out, ind)
 		}
-		out = append(out, f)
 	}
 	return out, nil
 }
@@ -293,14 +390,24 @@ func (m *Model) Encode(r Record) ([]float64, error) {
 	return v, nil
 }
 
-// Predict encodes a raw record and runs the network or the trees.
+// Predict encodes a raw record and runs the learner.
 func (m *Model) Predict(r Record) (Prediction, error) {
 	x, err := m.Encode(r)
 	if err != nil {
 		return Prediction{}, err
 	}
-	if m.Trees != nil {
+	switch {
+	case m.Trees != nil:
 		return m.predictTrees(x)
+	case m.Linear != nil:
+		v, err := m.Linear.Predict(x)
+		return Prediction{Value: v}, err
+	case m.Logistic != nil:
+		p, err := m.Logistic.Probabilities(x)
+		if err != nil {
+			return Prediction{}, err
+		}
+		return scores(m.Logistic.Labels, p), nil
 	}
 	out, err := m.Network.Predict(x)
 	if err != nil {
@@ -317,11 +424,7 @@ func (m *Model) Predict(r Record) (Prediction, error) {
 		}
 		return Prediction{Value: v}, nil
 	}
-	p := Prediction{Label: m.Network.Labels[nn.ArgMax(out)], Scores: make(map[string]float64, len(out))}
-	for i, l := range m.Network.Labels {
-		p.Scores[l] = out[i]
-	}
-	return p, nil
+	return scores(m.Network.Labels, out), nil
 }
 
 func (m *Model) predictTrees(x []float64) (Prediction, error) {
@@ -333,11 +436,16 @@ func (m *Model) predictTrees(x []float64) (Prediction, error) {
 	if err != nil {
 		return Prediction{}, err
 	}
-	pred := Prediction{Label: m.Trees.Labels[nn.ArgMax(p)], Scores: make(map[string]float64, len(p))}
-	for i, l := range m.Trees.Labels {
+	return scores(m.Trees.Labels, p), nil
+}
+
+// scores returns the classification prediction for the class scores p.
+func scores(labels []string, p []float64) Prediction {
+	pred := Prediction{Label: labels[nn.ArgMax(p)], Scores: make(map[string]float64, len(p))}
+	for i, l := range labels {
 		pred.Scores[l] = p[i]
 	}
-	return pred, nil
+	return pred
 }
 
 // Evaluate predicts every record and compares the result with its target

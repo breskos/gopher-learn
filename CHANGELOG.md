@@ -1,6 +1,22 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
+## [0.13.0] Unreleased
+
+Automatic model choice and encoding. See [docs/auto.md](docs/auto.md).
+
+No breaking API changes; `model.Column` has two new fields, so unkeyed literals such as `model.Column{"x", model.Numeric}` need field names.
+
+### Added
+- **`auto` encodings:** before the models compete, `auto.Fit` chooses the encoding of every column by cross-validating the suitable ones with two quick probes (linear model and small trees): for text `string-dictionary`, `string-split-dictionary`, `string-tfidf`, `string-hashing` and `string-ngrams`, for whole numbers with 3 to 30 values `numeric` or `categories`. The best one wins, among those within one standard deviation the one with the fewest features. `Report.Encodings` lists every trial, `Config.Encodings` fixes encoders, `Config.OnEncoding` reports progress. On reviews with free text (`synth.ReviewsRecords`), the held-out accuracy rises from 0.69 (heuristic: character n-grams) to 0.86.
+- **`model` imputation:** `Config.Impute` fills missing numbers (empty, `NA`, `N/A`, `NaN`, `null`, `None`, `?`; `model.IsMissing`) with the median of the training data and adds an indicator feature for every column with gaps (`Column.Fill`, `Column.Indicator`); the model applies it when it predicts. `auto.Fit` always imputes, so `loading/missing-values.csv` trains instead of failing. `onnx.Model` refuses models with indicators.
+- **`cmd/gopher-learn`:** `train -impute`; `auto` prints the encodings it compares.
+- **`auto`:** `auto.Fit` chooses the model for raw records. Linear or logistic regression, gradient-boosted trees in three sizes and networks in two sizes are cross-validated on the same stratified folds, with encoders and scalers fitted inside every fold; successive halving trains all candidates on a part of the data first and moves only the best and the close ones on. Every remaining candidate is measured: score (mean and standard deviation), size of the saved model, time per prediction and training time. The goal decides: `Accuracy` (best score), `Size` or `Speed` (smallest or fastest within `Tolerance`, default 1 %), or `Balanced` (simplest within one standard deviation, the default); `MaxSize`, `MaxLatency` and `MaxTrainTime` are hard limits, `Budget` bounds the search. The task and the metric are chosen from the data (balanced accuracy for a rare class). The winner is trained on all records and returned as a `model.Model`; `auto.Report` lists every candidate with the Pareto front and explains the choice in one sentence. The same seed gives the same choice on any number of cores.
+- **`cmd/gopher-learn`:** `auto` with `-goal`, `-budget`, `-max-size`, `-max-latency`, `-max-train`, `-tolerance`, `-metric` and `-learners`.
+- **Example [auto](examples/auto):** a linear relation goes to linear regression, loan rules to small trees, spirals to a network and clusters with the goal Size to logistic regression; free text next to numbers gets TF-IDF, missing numbers are filled. Quality tests assert these choices.
+- **`model`:** `Config.Learner = model.Linear` trains linear regression (task Regression) or logistic regression (Classification) on raw records; `Config.Linear` and `Config.Logistic` pass the `linear` options through. The models standardize internally, so numeric columns are not scaled and the coefficients are in raw units; they train on all records in their order, independent of `ValidationRatio` and `Rand`. `Model.Linear` and `Model.Logistic` hold them, `Model.Learner` tells which learner a model uses, and `persist.SaveModel`, `LoadModel` and `onnx.Model` handle them like networks and trees.
+- **`cmd/gopher-learn`:** `train -learner linear`; `GET /model` of `serve` reports the learner `linear`.
+
 ## [0.12.0] 2026-12-09
 
 Interop and tooling: ONNX export and the `gopher-learn` command. See [docs/interop.md](docs/interop.md).

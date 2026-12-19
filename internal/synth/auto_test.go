@@ -1,0 +1,127 @@
+package synth_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/breskos/gopher-learn/auto"
+	"github.com/breskos/gopher-learn/internal/synth"
+	"github.com/breskos/gopher-learn/model"
+	"github.com/breskos/gopher-learn/nn"
+)
+
+func catalog(t *testing.T, path string, n int) []model.Record {
+	t.Helper()
+	d, err := synth.ByPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, err := d.Records(n, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rs
+}
+
+// TestAutoChoice checks that auto.Fit chooses a different kind of model for
+// differently structured data, so the decision logic cannot change
+// silently.
+func TestAutoChoice(t *testing.T) {
+	if testing.Short() {
+		t.Skip("quality tests train real models")
+	}
+	cases := []struct {
+		name    string
+		records []model.Record
+		cfg     auto.Config
+		want    string // candidate name, or a learner prefix ending in "-"
+		metric  string
+	}{
+		// a linear relation: nothing beats the linear model
+		{"linear", synth.LinearRecords(3000, 1), auto.Config{Target: "y"}, "linear", "rmse"},
+		// rules on numbers and categories: small trees are as good as large ones
+		{"rules", synth.RulesRecords(3000, 1), auto.Config{Target: "decision"}, "trees-", "accuracy"},
+		// smooth spirals: a network is clearly the best
+		{"spirals", catalog(t, "classification/spirals.csv", 3000), auto.Config{Target: "label"}, "network-l", "accuracy"},
+		// separable clusters with the goal Size: the smallest model within 1 %
+		{"blobs size", catalog(t, "classification/blobs.csv", 3000), auto.Config{Target: "label", Goal: auto.Size}, "linear", "accuracy"},
+		// a rare class: balanced accuracy instead of accuracy
+		{"imbalanced", catalog(t, "classification/imbalanced.csv", 3000), auto.Config{Target: "label", Ignore: []string{"id"}}, "", "balanced-accuracy"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m, rep, err := auto.Fit(context.Background(), c.records, c.cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("\n%s", rep)
+			w, ok := rep.Chosen()
+			if !ok || m == nil {
+				t.Fatal("no winner")
+			}
+			if rep.Metric != c.metric {
+				t.Fatalf("metric %s, want %s", rep.Metric, c.metric)
+			}
+			switch {
+			case c.want == "":
+			case c.want[len(c.want)-1] == '-':
+				if len(w.Name) < len(c.want) || w.Name[:len(c.want)] != c.want {
+					t.Fatalf("chose %s, want %s…", w.Name, c.want)
+				}
+			case w.Name != c.want:
+				t.Fatalf("chose %s, want %s", w.Name, c.want)
+			}
+			if m.Learner().String() != w.Learner {
+				t.Fatalf("model learner %v, report %s", m.Learner(), w.Learner)
+			}
+			if c.name == "linear" && m.Task != nn.Regression {
+				t.Fatal("regression not detected")
+			}
+		})
+	}
+}
+
+// TestAutoEncoding checks that auto.Fit finds a good encoding on its own:
+// whole words for free text and the median for missing numbers.
+func TestAutoEncoding(t *testing.T) {
+	if testing.Short() {
+		t.Skip("quality tests train real models")
+	}
+	t.Run("reviews", func(t *testing.T) {
+		records := synth.ReviewsRecords(5000, 1)
+		train, test := records[:4000], records[4000:]
+		m, rep, err := auto.Fit(context.Background(), train, auto.Config{Target: "label"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("\n%s", rep)
+		enc := m.Encoder.Dimensions["text"].Type.String()
+		if enc != "string-tfidf" && enc != "string-split-dictionary" {
+			t.Fatalf("text encoded with %s", enc)
+		}
+		e, err := m.Evaluate(test, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("held-out accuracy %.3f", e.CorrectRatio())
+		// with the heuristic of the encoders package (character n-grams) about 0.69
+		if e.CorrectRatio() < 0.82 {
+			t.Fatalf("held-out accuracy %.3f", e.CorrectRatio())
+		}
+	})
+	t.Run("missing values", func(t *testing.T) {
+		records := catalog(t, "loading/missing-values.csv", 1000)
+		m, rep, err := auto.Fit(context.Background(), records, auto.Config{Target: "label"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("\n%s", rep)
+		w, _ := rep.Chosen()
+		if rep.Profile.Missing == 0 || w.Mean < 0.9 {
+			t.Fatalf("%d missing, accuracy %.3f", rep.Profile.Missing, w.Mean)
+		}
+		if _, err := m.Predict(model.Record{"x1": "", "x2": "2", "x3": "NA", "x4": "1.5"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

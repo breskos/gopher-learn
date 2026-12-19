@@ -3,6 +3,7 @@
 //
 //	gopher-learn train data.csv -target price            # writes model.json
 //	gopher-learn train data.csv -target label -learner trees
+//	gopher-learn auto data.csv -target price -goal size -budget 1m
 //	gopher-learn evaluate model.json test.csv
 //	gopher-learn predict model.json new.csv > predictions.csv
 //	gopher-learn export model.json -out model.onnx
@@ -27,6 +28,7 @@ const usage = `gopher-learn trains, evaluates, exports and serves models from CS
 
 Usage:
   gopher-learn train <data.csv> -target <column> [flags]   train a model and save it as JSON
+  gopher-learn auto <data.csv> -target <column> [flags]    choose the best model for a goal and save it
   gopher-learn evaluate <model.json> <data.csv>           measure a model on labeled data
   gopher-learn predict <model.json> <data.csv>            write predictions as CSV
   gopher-learn export <model.json> -out <model.onnx>      export a model to ONNX
@@ -55,6 +57,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 	switch cmd {
 	case "train":
 		return train(rest, stdout, stderr)
+	case "auto":
+		return autoCmd(rest, stdout, stderr)
 	case "evaluate":
 		return evaluate(rest, stdout, stderr)
 	case "predict":

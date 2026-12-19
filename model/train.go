@@ -11,6 +11,7 @@ import (
 	"github.com/breskos/gopher-learn/encoders"
 	"github.com/breskos/gopher-learn/gbdt"
 	"github.com/breskos/gopher-learn/learn"
+	"github.com/breskos/gopher-learn/linear"
 	"github.com/breskos/gopher-learn/nn"
 )
 
@@ -23,9 +24,14 @@ const (
 	// Trees trains gradient-boosted decision trees, usually the stronger
 	// choice for tabular data. Numeric columns are not scaled for them.
 	Trees
+	// Linear trains linear regression for the task Regression and logistic
+	// regression for Classification: exact or convex, fast, small and
+	// interpretable baselines. They standardize internally, so numeric
+	// columns are not scaled, and they train on all records.
+	Linear
 )
 
-var learnerNames = [...]string{"network", "trees"}
+var learnerNames = [...]string{"network", "trees", "linear"}
 
 // String returns the name of the learner.
 func (l Learner) String() string {
@@ -35,7 +41,8 @@ func (l Learner) String() string {
 	return learnerNames[l]
 }
 
-// ParseLearner returns the learner with the given name ("network" or "trees").
+// ParseLearner returns the learner with the given name ("network", "trees"
+// or "linear").
 func ParseLearner(name string) (Learner, error) {
 	i := slices.Index(learnerNames[:], name)
 	if i < 0 {
@@ -46,11 +53,17 @@ func ParseLearner(name string) (Learner, error) {
 
 // Config configures Train. Only Target is required.
 type Config struct {
-	// Learner is Network (the default) or Trees.
+	// Learner is Network (the default), Trees or Linear.
 	Learner Learner
 	// Trees configures the trees; its Validation is set from
 	// ValidationRatio.
 	Trees gbdt.Config
+	// Linear configures the linear regression of the learner Linear
+	// (task Regression).
+	Linear linear.RegressionConfig
+	// Logistic configures the logistic regression of the learner Linear
+	// (task Classification).
+	Logistic linear.LogisticConfig
 	// Target is the column to predict.
 	Target string
 	// Task is Classification (the zero value) or Regression.
@@ -65,6 +78,13 @@ type Config struct {
 	Encodings map[string]encoders.Type
 	// Encoder configures the encoders. Nil uses encoders.DefaultConfig.
 	Encoder *encoders.Config
+	// Impute fills missing values of numeric columns instead of rejecting
+	// them: with the median of the column in the training data, plus an
+	// indicator feature for every column that has missing values there (see
+	// Column.Fill and Column.Indicator). Values such as NA or ? count as
+	// missing too (see IsMissing), also when the kinds are detected. Missing
+	// values of categorical columns are always allowed and encode to zeros.
+	Impute bool
 	// Scale is the method used to scale numeric columns. Default Standardize.
 	Scale learn.ScaleMethod
 	// NoScaling feeds numeric columns to the network unscaled.
@@ -82,6 +102,7 @@ type Config struct {
 	Init      nn.Init
 	// ValidationRatio is the share of records held out to select the best
 	// epoch, stratified by class. Default 0.2; negative disables validation.
+	// The learner Linear has nothing to stop early and ignores it.
 	ValidationRatio float64
 	// Fit configures training. If Fit.Patience is zero, it is set to 10 when
 	// there is validation data; a negative value disables early stopping.
@@ -94,8 +115,9 @@ type Config struct {
 
 // Train builds and trains a model from raw records. It detects the kind of
 // every column, fits the encoders and the scaler on the training part only
-// and trains a network with nn.Fit. It returns the model and the training
-// history.
+// and trains the learner chosen in Config.Learner: a network with nn.Fit,
+// gradient-boosted trees or a linear model. It returns the model and, for a
+// network, the training history (nil for the other learners).
 func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.History, error) {
 	if len(records) == 0 {
 		return nil, nil, errors.New("model: no records")
@@ -106,11 +128,14 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 	if cfg.Task != nn.Classification && cfg.Task != nn.Regression {
 		return nil, nil, fmt.Errorf("model: invalid task %v", cfg.Task)
 	}
-	if cfg.Learner != Network && cfg.Learner != Trees {
-		return nil, nil, fmt.Errorf("model: invalid learner %v", cfg.Learner)
-	}
-	if cfg.Learner == Trees {
+	switch cfg.Learner {
+	case Network:
+	case Trees:
 		cfg.NoScaling = true // splits do not depend on the scale
+	case Linear:
+		cfg.NoScaling = true // the linear models standardize internally
+	default:
+		return nil, nil, fmt.Errorf("model: invalid learner %v", cfg.Learner)
 	}
 	rng := cfg.Rand
 	if rng == nil {
@@ -153,11 +178,23 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 	if ratio == 0 {
 		ratio = 0.2
 	}
-	trainIdx, valIdx := split(classes, ratio, rng)
+	var trainIdx, valIdx []int
+	if cfg.Learner == Linear {
+		// all records in their order: the result does not depend on Rand
+		trainIdx = make([]int, len(records))
+		for i := range trainIdx {
+			trainIdx[i] = i
+		}
+	} else {
+		trainIdx, valIdx = split(classes, ratio, rng)
+	}
 	if len(trainIdx) == 0 {
 		return nil, nil, errors.New("model: no records left for training")
 	}
 
+	if cfg.Impute {
+		m.fitImpute(records, trainIdx)
+	}
 	if err := m.fitEncoders(records, trainIdx, cfg); err != nil {
 		return nil, nil, err
 	}
@@ -181,8 +218,11 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 	if width == 0 {
 		return nil, nil, errors.New("model: the columns encode to no features")
 	}
-	if cfg.Learner == Trees {
+	switch cfg.Learner {
+	case Trees:
 		return m, nil, m.fitTrees(records, trainIdx, valIdx, labels, classes, values, cfg)
+	case Linear:
+		return m, nil, m.fitLinear(records, trainIdx, labels, classes, values, cfg)
 	}
 	hidden := cfg.Hidden
 	if hidden == nil {
@@ -245,35 +285,13 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 // fitTrees trains gradient-boosted trees; the validation records stop the
 // training early.
 func (m *Model) fitTrees(records []Record, trainIdx, valIdx []int, labels, classes []string, values []float64, cfg Config) error {
-	set := func(idx []int) (*learn.Set, error) {
-		s := learn.NewSet(cfg.Task)
-		for _, l := range labels {
-			if err := s.AddClass(l); err != nil {
-				return nil, err
-			}
-		}
-		for _, i := range idx {
-			x, err := m.Encode(records[i])
-			if err != nil {
-				return nil, fmt.Errorf("model: record %d: %w", i, err)
-			}
-			sample := learn.NewClassificationSample(x, classes[i])
-			if cfg.Task == nn.Regression {
-				sample = learn.NewRegressionSample(x, values[i])
-			}
-			if err := s.Add(sample); err != nil {
-				return nil, fmt.Errorf("model: record %d: %w", i, err)
-			}
-		}
-		return s, nil
-	}
-	train, err := set(trainIdx)
+	train, err := m.set(records, trainIdx, labels, classes, values)
 	if err != nil {
 		return err
 	}
 	tc := cfg.Trees
 	if len(valIdx) > 0 {
-		if tc.Validation, err = set(valIdx); err != nil {
+		if tc.Validation, err = m.set(records, valIdx, labels, classes, values); err != nil {
 			return err
 		}
 	}
@@ -282,6 +300,46 @@ func (m *Model) fitTrees(records []Record, trainIdx, valIdx []int, labels, class
 	}
 	m.Trees, err = gbdt.Fit(train, tc)
 	return err
+}
+
+// fitLinear trains linear regression or logistic regression on the encoded
+// records.
+func (m *Model) fitLinear(records []Record, idx []int, labels, classes []string, values []float64, cfg Config) error {
+	train, err := m.set(records, idx, labels, classes, values)
+	if err != nil {
+		return err
+	}
+	if m.Task == nn.Regression {
+		m.Linear, err = linear.FitRegression(train, cfg.Linear)
+		return err
+	}
+	m.Logistic, err = linear.FitLogistic(train, cfg.Logistic)
+	return err
+}
+
+// set encodes the records with the given indices as a data set with the
+// model's task and, for classification, the given labels in their order.
+func (m *Model) set(records []Record, idx []int, labels, classes []string, values []float64) (*learn.Set, error) {
+	s := learn.NewSet(m.Task)
+	for _, l := range labels {
+		if err := s.AddClass(l); err != nil {
+			return nil, err
+		}
+	}
+	for _, i := range idx {
+		x, err := m.Encode(records[i])
+		if err != nil {
+			return nil, fmt.Errorf("model: record %d: %w", i, err)
+		}
+		sample := learn.NewClassificationSample(x, classes[i])
+		if m.Task == nn.Regression {
+			sample = learn.NewRegressionSample(x, values[i])
+		}
+		if err := s.Add(sample); err != nil {
+			return nil, fmt.Errorf("model: record %d: %w", i, err)
+		}
+	}
+	return s, nil
 }
 
 // columns returns the input columns in sorted order with their kinds.
@@ -312,7 +370,7 @@ func columns(records []Record, cfg Config) ([]Column, error) {
 		}
 		kind, ok := cfg.Kinds[n]
 		if !ok {
-			kind = detect(records, n)
+			kind = detect(records, n, cfg.Impute)
 		}
 		if kind != Numeric && kind != Categorical {
 			return nil, fmt.Errorf("model: column %q has invalid kind %v", n, kind)
@@ -330,12 +388,13 @@ func columns(records []Record, cfg Config) ([]Column, error) {
 }
 
 // detect returns Numeric if every non-empty value of the column is a number
-// and there is at least one, otherwise Categorical.
-func detect(records []Record, name string) Kind {
+// and there is at least one, otherwise Categorical. With impute, values that
+// IsMissing are skipped as well.
+func detect(records []Record, name string, impute bool) Kind {
 	found := false
 	for _, r := range records {
 		s := strings.TrimSpace(r[name])
-		if s == "" {
+		if s == "" || impute && IsMissing(s) {
 			continue
 		}
 		if _, ok := parseNumber(s); !ok {
@@ -372,6 +431,38 @@ func split(classes []string, ratio float64, rng *rand.Rand) (train, val []int) {
 		train = append(train, g[n:]...)
 	}
 	return train, val
+}
+
+// fitImpute sets the fill value of every numeric column to its median on
+// the records idx (0 if it has no value there) and an indicator for the
+// columns with missing values.
+func (m *Model) fitImpute(records []Record, idx []int) {
+	for k := range m.Columns {
+		c := &m.Columns[k]
+		if c.Kind != Numeric {
+			continue
+		}
+		var vals []float64
+		for _, i := range idx {
+			s := records[i][c.Name]
+			if IsMissing(s) {
+				c.Indicator = true
+				continue
+			}
+			if f, ok := parseNumber(s); ok {
+				vals = append(vals, f)
+			}
+		}
+		fill := 0.0
+		if n := len(vals); n > 0 {
+			slices.Sort(vals)
+			fill = vals[n/2]
+			if n%2 == 0 {
+				fill = (vals[n/2-1] + vals[n/2]) / 2
+			}
+		}
+		c.Fill = &fill
+	}
 }
 
 func (m *Model) fitEncoders(records []Record, idx []int, cfg Config) error {

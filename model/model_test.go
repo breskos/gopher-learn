@@ -73,7 +73,7 @@ func TestTrainClassification(t *testing.T) {
 	if h.Stop != nn.StopPatience && h.Stop != nn.StopEpochs {
 		t.Fatalf("unexpected stop %q", h.Stop)
 	}
-	want := []Column{{"color", Categorical}, {"income", Numeric}, {"x", Numeric}}
+	want := []Column{{Name: "color", Kind: Categorical}, {Name: "income", Kind: Numeric}, {Name: "x", Kind: Numeric}}
 	if fmt.Sprint(m.Columns) != fmt.Sprint(want) {
 		t.Fatalf("columns %v, want %v", m.Columns, want)
 	}
@@ -151,7 +151,7 @@ func TestTrainOptions(t *testing.T) {
 	if m.Scaler != nil || len(m.Network.Layers) != 1 || len(h.Epochs) != 3 || h.Epochs[0].HasVal {
 		t.Fatalf("options not applied: scaler %v, %d layers, %d epochs", m.Scaler, len(m.Network.Layers), len(h.Epochs))
 	}
-	if m.Columns[2] != (Column{"x", Categorical}) || m.Encoder.Dimensions["color"].Type != encoders.StringDictionary {
+	if m.Columns[2] != (Column{Name: "x", Kind: Categorical}) || m.Encoder.Dimensions["color"].Type != encoders.StringDictionary {
 		t.Fatalf("kinds or encodings not applied: %v", m.Columns)
 	}
 

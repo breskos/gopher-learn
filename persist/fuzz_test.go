@@ -8,6 +8,7 @@ import (
 
 	"github.com/breskos/gopher-learn/encoders"
 	"github.com/breskos/gopher-learn/learn"
+	"github.com/breskos/gopher-learn/linear"
 	"github.com/breskos/gopher-learn/model"
 	"github.com/breskos/gopher-learn/nn"
 	"github.com/breskos/gopher-learn/online"
@@ -29,7 +30,20 @@ func FuzzRead(f *testing.F) {
 	_ = enc.Fit("t", in)
 	sc, _ := learn.FitScalerVectors([][]float64{{1}, {2}}, learn.MinMax)
 	m := testModel(f)
+	// the same model with linear learners
+	lm, rm := *m, *m
+	lm.Network, rm.Network = nil, nil
+	w := m.Network.InputSize()
+	lm.Logistic = &linear.Logistic{Labels: []string{"a", "b"}, Weights: [][]float64{make([]float64, w), make([]float64, w)}, Biases: []float64{0, 1}}
+	rm.Task, rm.Linear = nn.Regression, &linear.Regression{Weights: make([]float64, w), Bias: 2}
+	for _, c := range []*model.Model{&lm, &rm} {
+		if err := c.Validate(); err != nil {
+			f.Fatal(err)
+		}
+	}
 	for _, write := range []func(*bytes.Buffer) error{
+		func(b *bytes.Buffer) error { return WriteModel(b, &lm) },
+		func(b *bytes.Buffer) error { return WriteModel(b, &rm) },
 		func(b *bytes.Buffer) error { return WriteNetwork(b, n) },
 		func(b *bytes.Buffer) error { return WriteSet(b, set) },
 		func(b *bytes.Buffer) error { return WriteOnline(b, o) },

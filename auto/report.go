@@ -1,0 +1,231 @@
+package auto
+
+import (
+	"fmt"
+	"math"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/breskos/gopher-learn/nn"
+)
+
+// Result describes one candidate.
+type Result struct {
+	// Name identifies the candidate, e.g. "trees-m"; Description says what
+	// it is and Learner which model.Learner trains it.
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Learner     string `json:"learner"`
+	// Rank orders the candidates from simple (0) to complex.
+	Rank int `json:"rank"`
+	// Rows is the number of records of the last cross-validation the
+	// candidate finished; Scores holds its metric per fold, Mean and Std
+	// (sample standard deviation) summarize them.
+	Rows   int       `json:"rows,omitempty"`
+	Scores []float64 `json:"scores,omitempty"`
+	Mean   float64   `json:"mean"`
+	Std    float64   `json:"std"`
+	// Size is the size of the saved model in bytes and Latency the time per
+	// prediction of a raw record, both measured on the model of the first
+	// fold. TrainTime estimates the time to train on all records.
+	Size      int           `json:"size,omitempty"`
+	Latency   time.Duration `json:"latency,omitempty"`
+	TrainTime time.Duration `json:"train_time,omitempty"`
+	// Pareto marks a candidate that no other beats in score, size and
+	// latency at once.
+	Pareto bool `json:"pareto,omitempty"`
+	// Status is "chosen" for the winner, empty for a candidate that was
+	// compared but not chosen and otherwise tells why it was left out.
+	Status string `json:"status,omitempty"`
+}
+
+// Rung describes one round of successive halving.
+type Rung struct {
+	Rows       int `json:"rows"`
+	Candidates int `json:"candidates"`
+	Finished   int `json:"finished"`
+}
+
+// EncodingTrial is one encoding tried for a column.
+type EncodingTrial struct {
+	// Encoding is Numeric, Categories or the name of a string encoder of
+	// the encoders package, e.g. "string-tfidf".
+	Encoding string `json:"encoding"`
+	// Dimensions is the number of features the column is encoded to.
+	Dimensions int `json:"dimensions"`
+	// Mean and Std summarize the score over the folds of the probe (see
+	// Probe) that did better with this encoding.
+	Mean  float64 `json:"mean"`
+	Std   float64 `json:"std"`
+	Probe string  `json:"probe,omitempty"`
+	// Status is "chosen", empty or tells why the trial has no score.
+	Status string `json:"status,omitempty"`
+}
+
+// ColumnEncoding describes how the encoding of a column was chosen.
+type ColumnEncoding struct {
+	Column string `json:"column"`
+	// Rows is the number of records the encodings were compared on.
+	Rows   int             `json:"rows"`
+	Trials []EncodingTrial `json:"trials"`
+	// Chosen is the index of the chosen trial, -1 if none could be chosen
+	// (Status tells why) and the default encoding is used.
+	Chosen int    `json:"chosen"`
+	Status string `json:"status,omitempty"`
+}
+
+// Report is the outcome of Fit.
+type Report struct {
+	Profile Profile `json:"profile"`
+	Metric  string  `json:"metric"`
+	Higher  bool    `json:"higher"`
+	Goal    Goal    `json:"goal"`
+	Folds   int     `json:"folds"`
+	// Encodings lists the columns with more than one possible encoding and
+	// how it was chosen; the other columns use their only encoding.
+	Encodings []ColumnEncoding `json:"encodings,omitempty"`
+	Rungs     []Rung           `json:"rungs"`
+	// Stopped reports that the budget ended the search early.
+	Stopped bool `json:"stopped,omitempty"`
+	// Results lists every candidate from simple to complex.
+	Results []Result `json:"results"`
+	// Winner and Best are indices into Results: the chosen candidate and
+	// the one with the best score (-1 without a winner).
+	Winner int `json:"winner"`
+	Best   int `json:"best"`
+	// Reason explains the choice in one sentence.
+	Reason   string        `json:"reason"`
+	Duration time.Duration `json:"duration"`
+}
+
+// Chosen returns the result of the winner; ok is false without one.
+func (r *Report) Chosen() (Result, bool) {
+	if r.Winner < 0 || r.Winner >= len(r.Results) {
+		return Result{}, false
+	}
+	return r.Results[r.Winner], true
+}
+
+// String prints the profile, a table of all candidates and the reason.
+func (r *Report) String() string {
+	var b strings.Builder
+	p := r.Profile
+	task := "regression"
+	if p.Task == nn.Classification {
+		balance := "balanced"
+		if p.Imbalanced() {
+			balance = fmt.Sprintf("imbalanced, rarest class at %.0f %% of an even share", 100*p.Balance)
+		}
+		task = fmt.Sprintf("classification with %d classes (%s)", p.Classes, balance)
+	}
+	fmt.Fprintf(&b, "data:   %d rows, %d numeric and %d categorical columns, %d missing values, %s\n", p.Rows, p.Numeric, p.Categorical, p.Missing, task)
+	if p.MissingNumbers > 0 {
+		fmt.Fprintf(&b, "        %d missing numbers are filled with the median of their column, plus an indicator feature\n", p.MissingNumbers)
+	}
+	if len(r.Encodings) > 0 {
+		r.writeEncodings(&b)
+	}
+	rows := make([]string, len(r.Rungs))
+	for i, g := range r.Rungs {
+		rows[i] = fmt.Sprint(g.Rows)
+	}
+	fmt.Fprintf(&b, "search: metric %s, goal %v, %d folds, rows per round %s, %v", r.Metric, r.Goal, r.Folds, strings.Join(rows, " → "), r.Duration.Round(time.Millisecond))
+	if r.Stopped {
+		b.WriteString(", stopped by the budget")
+	}
+	b.WriteString("\n\n")
+	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
+	fmt.Fprintf(tw, "\tcandidate\tmodel\t%s\tsize\tlatency\ttraining\tpareto\tstatus\n", r.Metric)
+	for i, x := range r.Results {
+		mark := " "
+		if i == r.Winner {
+			mark = "*"
+		}
+		score, size, lat, train, pareto := "-", "-", "-", "-", ""
+		if x.Rows > 0 {
+			score = fmt.Sprintf("%s ± %.2g", formatScore(x.Mean), x.Std)
+			train = formatDuration(x.TrainTime)
+			if x.Rows < p.Rows {
+				score += fmt.Sprintf(" (%d rows)", x.Rows)
+			}
+		}
+		if x.Size > 0 {
+			size, lat = formatBytes(x.Size), formatDuration(x.Latency)
+		}
+		if x.Pareto {
+			pareto = "yes"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", mark, x.Name, x.Description, score, size, lat, train, pareto, x.Status)
+	}
+	_ = tw.Flush()
+	b.WriteString("\n" + r.Reason + "\n")
+	return b.String()
+}
+
+// writeEncodings prints a table of the encodings tried per column.
+func (r *Report) writeEncodings(b *strings.Builder) {
+	fmt.Fprintf(b, "encode: compared with linear and trees-s on %d rows\n\n", r.Encodings[0].Rows)
+	tw := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
+	fmt.Fprintf(tw, "\tcolumn\tencoding\tfeatures\t%s\tprobe\tstatus\n", r.Metric)
+	for _, ce := range r.Encodings {
+		if len(ce.Trials) == 0 {
+			fmt.Fprintf(tw, " \t%s\t-\t-\t-\t-\t%s\n", ce.Column, ce.Status)
+		}
+		for i, t := range ce.Trials {
+			mark, score, dims := " ", "-", "-"
+			if i == ce.Chosen {
+				mark = "*"
+			}
+			if t.Probe != "" {
+				score = fmt.Sprintf("%s ± %.2g", formatScore(t.Mean), t.Std)
+			}
+			if t.Dimensions > 0 {
+				dims = fmt.Sprint(t.Dimensions)
+			}
+			status := t.Status
+			if i == len(ce.Trials)-1 && ce.Status != "" {
+				status = ce.Status
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", mark, ce.Column, t.Encoding, dims, score, t.Probe, status)
+		}
+	}
+	_ = tw.Flush()
+	b.WriteString("\n")
+}
+
+func formatScore(x float64) string {
+	if math.IsNaN(x) {
+		return "NaN"
+	}
+	return fmt.Sprintf("%.4g", x)
+}
+
+func formatPercent(x float64) string {
+	if x < 0.001 {
+		return fmt.Sprintf("%.2f %%", 100*x)
+	}
+	return fmt.Sprintf("%.2g %%", 100*x)
+}
+
+func formatBytes(n int) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	}
+	return fmt.Sprintf("%d B", n)
+}
+
+func formatDuration(d time.Duration) string {
+	switch {
+	case d >= time.Second:
+		return d.Round(10 * time.Millisecond).String()
+	case d >= time.Millisecond:
+		return d.Round(10 * time.Microsecond).String()
+	case d >= time.Microsecond:
+		return d.Round(10 * time.Nanosecond).String()
+	}
+	return d.String()
+}
