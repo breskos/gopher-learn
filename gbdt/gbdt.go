@@ -1,14 +1,3 @@
-// Package gbdt trains gradient-boosted decision trees for classification
-// and regression: the strongest classic method for tabular data.
-//
-// Every round adds a small regression tree that corrects the errors of the
-// trees before it (the gradient of the loss). Training is histogram-based
-// like LightGBM and XGBoost's "hist" method: every feature is cut into at
-// most Bins value ranges once, and split search only scans these bins. The
-// trees grow depth-first up to MaxDepth.
-//
-// Training is deterministic: the same data and Seed give the same model on
-// any machine and with any number of Workers.
 package gbdt
 
 import (
@@ -119,11 +108,15 @@ func (c Config) validate() error {
 // with Feature < 0 is a leaf with the value Value; otherwise a sample goes
 // to Left if x[Feature] <= Threshold, else to Right.
 type Tree struct {
-	Feature   []int32   `json:"feature"`
+	// Feature is the split feature of every node, or -1 for a leaf.
+	Feature []int32 `json:"feature"`
+	// Threshold is the split value of every node.
 	Threshold []float64 `json:"threshold"`
-	Left      []int32   `json:"left"`
-	Right     []int32   `json:"right"`
-	Value     []float64 `json:"value"`
+	// Left and Right are the child nodes of every split.
+	Left  []int32 `json:"left"`
+	Right []int32 `json:"right"`
+	// Value is the score of every leaf.
+	Value []float64 `json:"value"`
 	// Gain is the loss reduction of every split (0 for leaves).
 	Gain []float64 `json:"gain,omitempty"`
 }
@@ -158,12 +151,14 @@ func (t *Tree) Depth() int {
 
 // Model is a trained ensemble of trees.
 type Model struct {
+	// Task is classification or regression.
 	Task nn.Task `json:"task"`
 	// Labels are the classes (classification).
 	Labels []string `json:"labels,omitempty"`
 	// Features names the inputs, if the training set had names.
 	Features []string `json:"features,omitempty"`
-	Inputs   int      `json:"inputs"`
+	// Inputs is the length of the feature vectors.
+	Inputs int `json:"inputs"`
 	// Outputs is the number of raw scores: 1 for regression and two
 	// classes, one per class otherwise.
 	Outputs int `json:"outputs"`
@@ -449,8 +444,10 @@ func (m *Model) Importance() []FeatureGain {
 
 // FeatureGain is the importance of one feature.
 type FeatureGain struct {
+	// Index is the position of the feature in the input vector.
 	Index int
-	Name  string
+	// Name is the feature name, if the training set had names.
+	Name string
 	// Gain is the total loss reduction of its splits, Share its part of all gain.
 	Gain, Share float64
 }

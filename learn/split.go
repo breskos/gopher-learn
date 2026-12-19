@@ -11,8 +11,10 @@ import (
 
 // Fold is one train/test partition of a cross-validation.
 type Fold struct {
+	// Train holds the samples to train on.
 	Train *Set
-	Test  *Set
+	// Test holds the held-out samples to score on.
+	Test *Set
 }
 
 func randOrNew(rng *rand.Rand) *rand.Rand {

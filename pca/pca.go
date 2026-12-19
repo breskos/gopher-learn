@@ -1,12 +1,3 @@
-// Package pca reduces the number of features with principal component
-// analysis: it finds the orthogonal directions along which the data varies
-// most and describes every point by its coordinates along the first few.
-//
-//	p, err := pca.Fit(points, pca.Config{MinExplained: 0.95})
-//	z, err := p.Transform(x) // fewer values, same information
-//
-// Use it to compress correlated features before training, to speed up
-// models on small devices, or to plot high-dimensional data in 2D.
 package pca
 
 import (

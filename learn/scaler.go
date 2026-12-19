@@ -52,9 +52,13 @@ func (m *ScaleMethod) UnmarshalText(b []byte) error {
 // Fit a scaler on the training data only and apply the same scaler to
 // validation, test and production data. Scalers serialize to JSON.
 type Scaler struct {
+	// Method is the method the scaler was fitted with.
 	Method ScaleMethod `json:"method"`
-	Offset []float64   `json:"offset"`
-	Factor []float64   `json:"factor"`
+	// Offset is subtracted from every feature: the mean or the minimum.
+	Offset []float64 `json:"offset"`
+	// Factor multiplies every shifted feature: 1/standard deviation or
+	// 1/range, and 1 for constant features.
+	Factor []float64 `json:"factor"`
 }
 
 // FitScaler computes a scaler from the feature vectors of a set. Features

@@ -269,7 +269,9 @@ func (n *Network) TrainBatch(xs, targets [][]float64, learningRate float64) (flo
 
 // Step configures a single update of TrainBatchWith.
 type Step struct {
-	Optimizer    Optimizer
+	// Optimizer updates the weights, for example SGD() or DefaultAdam(); required.
+	Optimizer Optimizer
+	// LearningRate is the step size.
 	LearningRate float64
 	// WeightDecay shrinks the weights (not the biases) by
 	// LearningRate * WeightDecay * w on every step (decoupled L2 regularization).

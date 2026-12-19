@@ -1,13 +1,3 @@
-// Package online trains a network continuously from a stream of samples.
-//
-// Learn handles one sample of a stream with the test-then-train protocol: it
-// predicts the sample, records the result in a prequential evaluation and a
-// drift detector, then stores the sample and applies a few quick training
-// steps. Iterate retrains on the stored samples. The memory of stored
-// samples is bounded by a sliding window or a reservoir, and a detected
-// concept drift makes the learner forget the samples from before the change.
-//
-// Inject stores and trains on a sample without evaluating it first.
 package online
 
 import (
@@ -139,10 +129,15 @@ func (c Config) Validate() error {
 
 // Online is a continuously learning network.
 type Online struct {
-	Config         Config                 `json:"config"`
-	Hidden         []int                  `json:"hidden"`
-	Data           *learn.Set             `json:"data"`
-	Network        *nn.Network            `json:"network"`
+	// Config holds the settings the learner was created with.
+	Config Config `json:"config"`
+	// Hidden holds the sizes of the hidden layers.
+	Hidden []int `json:"hidden"`
+	// Data is the memory of stored samples that Iterate trains on.
+	Data *learn.Set `json:"data"`
+	// Network is the current network; Predict and Learn use it.
+	Network *nn.Network `json:"network"`
+	// LastEvaluation is the result of the last Iterate on the stored samples.
 	LastEvaluation *evaluation.Evaluation `json:"last_evaluation,omitempty"`
 	// Prequential holds the test-then-train results of Learn.
 	Prequential *evaluation.Prequential `json:"prequential,omitempty"`

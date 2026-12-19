@@ -1,0 +1,106 @@
+/*
+Package model takes you from raw records to predictions: it reads what every
+column holds, encodes and scales it, trains a network, gradient-boosted trees
+or a linear model, and bundles all of it into one [Model] that predicts raw
+records and is saved as one file.
+
+	records, err := model.LoadRecords("machines.csv") // the first row names the columns
+	if err != nil {
+		return err
+	}
+	m, _, err := model.Train(ctx, records, model.Config{
+		Target:  "status",
+		Ignore:  []string{"machine_id"},
+		Learner: model.Trees, // or model.Network (the default) or model.Linear
+		Impute:  true,        // fill gaps with the median plus an indicator
+	})
+	if err != nil {
+		return err
+	}
+	p, err := m.Predict(model.Record{"temperature": "91,5 °C", "installed": "14.03.2024", "vendor": "acme"})
+	fmt.Println(p.Label, p.Scores)
+
+The serving code never repeats the preprocessing: persist.SaveModel writes the
+columns, encoders, scalers and learner together, and persist.LoadModel gives
+back a model that predicts raw records the same way
+([github.com/breskos/gopher-learn/persist]). To let gopher-learn also choose
+the learner, its size and the encodings, use
+[github.com/breskos/gopher-learn/auto], which returns a Model too.
+
+# Records
+
+A [Record] maps column names to raw text values, as in a CSV file or a JSON
+request. [LoadRecords] and [ReadRecords] read CSV with a header row
+([WithComma] for other delimiters). Columns a model does not use, including
+the target, are ignored when it predicts.
+
+# Columns and formats
+
+[Train] makes every column except the target and [Config.Ignore] an input and
+reads it as the first [Kind] that fits all of its values that are not missing:
+
+  - [Numeric]: numbers, also formatted: 1.234,56, 1,200.50, 12 %, € 9,99,
+    2,5 kg (the decimal separator and unit are kept in [Column.Decimal] and
+    [Column.Unit])
+  - [Boolean]: yes/no, true/false, ja/nein, on/off, …
+  - [Date]: dates and times in common layouts (2026-03-14, RFC 3339,
+    14.03.2026 08:30, 03/14/2026, Mar 14, 2026, 08:30); they become the
+    days since the earliest training date, month, day, weekday, weekend and
+    hour, the cyclic ones also as sine and cosine
+  - [Duration]: 1:30:00, PT1H30M, 1h30m, 45 min, 2 days, as seconds
+  - [Vector]: lists of numbers of equal length such as embeddings,
+    [0.12, -0.5, 0.33], one feature per position
+  - [Ordinal]: levels of a known order (low/medium/high, S/M/L/XL,
+    never … always, strongly disagree … strongly agree, beginner … expert,
+    German scales), as their position; [Config.Levels] sets other orders
+  - [Categorical]: everything else, encoded by
+    [github.com/breskos/gopher-learn/encoders] (tags, dictionary, words or
+    n-grams, or [Config.Encodings])
+
+[Config.Kinds] overrides the detection, for example to read a postal code as
+a category. [DetectColumn] shows what Train would read, and [Column.Format]
+describes its format in words ("DD.MM.YYYY hh:mm", "decimal comma, unit €",
+"low < medium < high").
+
+# Learners
+
+  - [Network] (the default): one hidden layer of 32 ([Config.Hidden]),
+    Adam and early stopping on a validation part ([Config.ValidationRatio]);
+    [Config.Fit] passes [nn.FitConfig] options through.
+  - [Trees]: gradient-boosted trees ([Config.Trees], see
+    [github.com/breskos/gopher-learn/gbdt]), with early stopping on the
+    validation part.
+  - [Linear]: linear regression or logistic regression on all records
+    ([Config.Linear], [Config.Logistic]); the coefficients are in raw units.
+
+Numeric features are standardized for networks ([Config.Scale],
+[Config.NoScaling]); regression targets too. Trees and linear models need no
+scaling.
+
+# Missing values
+
+A missing value (empty, NA, N/A, NaN, null, None, ?; see [IsMissing]) in a
+column that is not text is an error by default ([ErrMissing]). With
+[Config.Impute], it is filled with the median of the training data, and every
+column with gaps gets an indicator feature, so the model can learn from the
+gap itself. The model stores the fill values and applies them when it
+predicts. Without Impute, a column whose values have gaps stays text, so data
+that trained before still trains. Missing text is always allowed.
+
+# Predictions
+
+[Model.Predict] returns a [Prediction]: the label and the score of every
+class, or the value in the units of the target. A value that does not fit
+its column (another date layout or unit, an unknown level, a list of another
+length) is an error that wraps [ErrInvalid] and names the column and the
+expected format; an unknown category or tag encodes to zeros. Predict is
+safe for concurrent use. [Model.Evaluate] scores labeled records,
+[Model.Importance] measures which columns the model relies on (see
+[github.com/breskos/gopher-learn/explain]) and [Model.Encode] shows the
+feature vector the learner sees.
+
+See the [guide] for every option and the file format.
+
+[guide]: https://github.com/breskos/gopher-learn/blob/master/docs/model.md
+*/
+package model

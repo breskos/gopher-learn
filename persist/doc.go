@@ -1,0 +1,40 @@
+/*
+Package persist saves and loads everything gopher-learn trains: models,
+networks, gradient-boosted trees, linear and logistic regression, k-means,
+PCA, online learners, encoders, scalers and data sets, as versioned JSON
+documents.
+
+	if err := persist.SaveModel("model.json", m); err != nil {
+		return err
+	}
+	m, err := persist.LoadModel("model.json") // validated: a broken file is an error, never a broken model
+
+Every kind has four functions: Save and Load for files, Write and Read for an
+[io.Writer] or [io.Reader] (for example an HTTP body or an embedded file).
+Save writes to a temporary file and renames it, so an interrupted save never
+leaves a half-written file.
+
+# Format
+
+Every document is wrapped in an envelope that records its kind and format
+version, so a file of another kind or an incompatible version is rejected
+with [ErrFormat] instead of silently producing a broken model. Format version
+2 ([Version]) adds models, scalers, the classic models (linear and logistic
+regression, k-means, PCA) and gradient-boosted trees. Files written with
+version 1 stay readable; new files are always written with the current
+version.
+
+# Safety
+
+Every reader validates what it decodes (shapes, finite numbers, references
+between parts) and is fuzz-tested, so a corrupt or hostile file returns an
+error and never panics. [MaxDocumentSize] (1 GiB by default) bounds the size
+of a document, which protects services that load files from untrusted
+sources; reading a larger one returns [ErrTooLarge]. Lower it on small
+devices.
+
+For small devices, nn.Network32 has its own compact binary format
+(MarshalBinary, 4 bytes per parameter); for other runtimes, export to ONNX
+with [github.com/breskos/gopher-learn/onnx].
+*/
+package persist

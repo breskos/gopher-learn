@@ -1,23 +1,3 @@
-// Package onnx exports gopher-learn models to ONNX, so they can be served by
-// ONNX Runtime, loaded in Python, C#, Java or JavaScript, or converted for
-// mobile and edge runtimes.
-//
-// The exporters write ONNX IR version 8 with opset 17 (and opset 3 of the
-// ai.onnx.ml domain for trees) and have no dependencies: the protocol
-// buffers are encoded by hand.
-//
-// All models take one float tensor "input" of shape [N, features] and
-// compute in float32, so results agree with gopher-learn (float64) up to
-// float32 rounding. The outputs:
-//
-//   - regression: "value", shape [N, 1]
-//   - classification: "probabilities", shape [N, classes], and "label",
-//     shape [N], the index of the most probable class (int64)
-//   - networks: "output", shape [N, outputs], plus "label" if the
-//     network has labels
-//
-// The class names, feature names and the kind of model are stored in the
-// model's metadata ("labels", "features", "gopher-learn").
 package onnx
 
 import (

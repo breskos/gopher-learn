@@ -67,6 +67,8 @@ func requireStrings(in *Input) error {
 // DictionaryModel one-hot encodes whole normalized strings.
 // Unknown strings encode to the zero vector.
 type DictionaryModel struct {
+	// Entries holds the distinct normalized strings; a string encodes to a
+	// one at its position.
 	Entries []string `json:"entries"`
 
 	lookup map[string]int
@@ -105,6 +107,7 @@ func (m *DictionaryModel) Dimensions() int { return len(m.Entries) }
 // SplitDictionaryModel multi-hot encodes the tokens of a string.
 // Unknown tokens are ignored.
 type SplitDictionaryModel struct {
+	// Tokens holds the distinct normalized words, one feature each.
 	Tokens []string `json:"tokens"`
 
 	lookup map[string]int
@@ -145,7 +148,9 @@ func (m *SplitDictionaryModel) Dimensions() int { return len(m.Tokens) }
 
 // NGramModel multi-hot encodes the character n-grams of a string.
 type NGramModel struct {
-	Size  int      `json:"size"`
+	// Size is the number of characters per n-gram.
+	Size int `json:"size"`
+	// Grams holds the kept n-grams, one feature each.
 	Grams []string `json:"grams"`
 
 	lookup map[string]int

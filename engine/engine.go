@@ -1,8 +1,3 @@
-// Package engine trains networks on a fixed data set and keeps the best one.
-//
-// Training runs on nn.Fit and starts with a high learning rate which decays
-// linearly. After each round the network is evaluated on a held-out
-// validation split and the best network according to a Criterion is kept.
 package engine
 
 import (
@@ -85,8 +80,10 @@ type Config struct {
 	Optimizer func() nn.Optimizer `json:"-"`
 	// WeightDecay is decoupled L2 regularization, e.g. 1e-4.
 	WeightDecay float64 `json:"weight_decay,omitempty"`
-	// HiddenActivation and OutputActivation configure the network. Both default to Sigmoid.
+	// HiddenActivation is the activation of the hidden layers. Default Sigmoid.
 	HiddenActivation nn.Activation `json:"hidden_activation"`
+	// OutputActivation is the activation of the output layer. Default
+	// Sigmoid; use nn.Linear for regression targets outside [0, 1].
 	OutputActivation nn.Activation `json:"output_activation"`
 	// Seed makes training reproducible. Zero uses a random seed.
 	Seed uint64 `json:"seed"`

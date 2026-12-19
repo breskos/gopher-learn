@@ -27,6 +27,7 @@ func requireFloats(in *Input) (int, error) {
 
 // FloatExactModel passes float slices through unchanged.
 type FloatExactModel struct {
+	// Size is the length of the float slices.
 	Size int `json:"size"`
 }
 

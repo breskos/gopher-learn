@@ -4,9 +4,12 @@ import "math"
 
 // Bucket summarizes Count consecutive values of an ADWIN window.
 type Bucket struct {
-	Count    int     `json:"count"`
-	Total    float64 `json:"total"`
-	Variance float64 `json:"variance"` // sum of squared deviations from the bucket mean
+	// Count is the number of values in the bucket.
+	Count int `json:"count"`
+	// Total is their sum.
+	Total float64 `json:"total"`
+	// Variance is the sum of squared deviations from the bucket mean.
+	Variance float64 `json:"variance"`
 }
 
 // ADWIN is the adaptive windowing detector by Bifet and Gavaldà (2007). It
@@ -32,11 +35,15 @@ type ADWIN struct {
 
 	// Levels holds the buckets; level i contains buckets of 2^i values,
 	// oldest first.
-	Levels   [][]Bucket `json:"levels"`
-	Width    int        `json:"width"`
-	Total    float64    `json:"total"`
-	Variance float64    `json:"variance"` // sum of squared deviations from the mean
-	Ticks    int        `json:"ticks"`
+	Levels [][]Bucket `json:"levels"`
+	// Width is the number of values in the window.
+	Width int `json:"width"`
+	// Total is the sum of the values in the window.
+	Total float64 `json:"total"`
+	// Variance is the sum of squared deviations from the window mean.
+	Variance float64 `json:"variance"`
+	// Ticks counts the values since the last check (see Clock).
+	Ticks int `json:"ticks"`
 	// Change is the difference between the mean of the newer and the older
 	// part at the last detected drift: positive if the values rose.
 	Change float64 `json:"change"`

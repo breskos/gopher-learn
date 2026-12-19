@@ -1,17 +1,3 @@
-// Package model bundles everything needed to go from raw records to a
-// prediction: column encoders, a feature scaler and a trained learner (a
-// network, gradient-boosted trees or a linear model), saved and loaded as one
-// artifact.
-//
-// Train a model from records (for example read from a CSV file with a header
-// row), then call Predict with a raw record in production:
-//
-//	records, _ := model.LoadRecords("houses.csv")
-//	m, _, _ := model.Train(ctx, records, model.Config{Target: "price", Task: nn.Regression})
-//	p, _ := m.Predict(model.Record{"rooms": "4", "city": "Berlin"})
-//	fmt.Println(p.Value)
-//
-// Use persist.SaveModel and persist.LoadModel to store the model.
 package model
 
 import (
@@ -106,8 +92,10 @@ func (k *Kind) UnmarshalText(b []byte) error {
 
 // Column is an input column of a model.
 type Column struct {
+	// Name is the column name in the records.
 	Name string `json:"name"`
-	Kind Kind   `json:"kind"`
+	// Kind is what the values are read as.
+	Kind Kind `json:"kind"`
 	// Layout is the format of a Date column, as for time.Parse.
 	Layout string `json:"layout,omitempty"`
 	// Origin is the earliest date of a Date column in the training data,
@@ -168,8 +156,12 @@ type Prediction struct {
 // column order and each followed by its missing-value indicator if it has
 // one, followed by the encodings of the categorical columns.
 type Model struct {
-	Task    nn.Task  `json:"task"`
-	Target  string   `json:"target"`
+	// Task is classification or regression.
+	Task nn.Task `json:"task"`
+	// Target is the name of the predicted column.
+	Target string `json:"target"`
+	// Columns lists the input columns in alphabetical order, with how
+	// each one is read.
 	Columns []Column `json:"columns"`
 	// Encoder encodes the categorical columns; nil without any.
 	Encoder *encoders.Encoder `json:"encoder,omitempty"`

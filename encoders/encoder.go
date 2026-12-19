@@ -1,9 +1,3 @@
-// Package encoders turns raw inputs (strings and float slices) into feature
-// vectors for neural networks.
-//
-// An Encoder holds one fitted Model per named input dimension. Scan decides
-// which model to use (automatically or explicitly), Fit learns the model from
-// sample data and Encode converts new values.
 package encoders
 
 import (
@@ -123,8 +117,10 @@ func NewModel(t Type) (Model, error) {
 
 // Dimension is the encoding of one named input.
 type Dimension struct {
+	// InputType is the kind of value the dimension takes: strings or floats.
 	InputType InputType `json:"input_type"`
-	Type      Type      `json:"type"`
+	// Type is the chosen encoding model.
+	Type Type `json:"type"`
 	// Model is nil until the dimension is fitted.
 	Model Model `json:"model,omitempty"`
 }
@@ -156,8 +152,11 @@ func (d *Dimension) UnmarshalJSON(b []byte) error {
 
 // Encoder encodes several named inputs.
 type Encoder struct {
-	Name       string                `json:"name"`
-	Config     Config                `json:"config"`
+	// Name identifies the encoder, for example in Explain.
+	Name string `json:"name"`
+	// Config holds the heuristics and sizes used by Scan and Fit.
+	Config Config `json:"config"`
+	// Dimensions holds one encoding per named input.
 	Dimensions map[string]*Dimension `json:"dimensions"`
 }
 

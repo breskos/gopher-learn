@@ -1,12 +1,3 @@
-// Package nn implements a fully connected feed-forward neural network
-// (multi-layer perceptron) backed by dense weight matrices.
-//
-// A Network is created with New, trained with Train or TrainBatch and used
-// with Predict, Classify or Scores. Networks serialize to JSON directly.
-//
-// Predict, Classify and Scores are safe for concurrent use as long as no
-// training happens at the same time. Train and TrainBatch are not safe for
-// concurrent use.
 package nn
 
 import (
@@ -74,22 +65,32 @@ const (
 
 // Layer is a dense layer: out = activation(norm(Weights · in + Biases)).
 type Layer struct {
-	Inputs     int        `json:"inputs"`
-	Outputs    int        `json:"outputs"`
-	Weights    []float64  `json:"weights"` // Outputs × Inputs, row-major
-	Biases     []float64  `json:"biases"`
+	// Inputs is the size of the layer's input.
+	Inputs int `json:"inputs"`
+	// Outputs is the number of neurons.
+	Outputs int `json:"outputs"`
+	// Weights holds Outputs × Inputs weights, row-major: the weights of
+	// neuron i are Weights[i*Inputs : (i+1)*Inputs].
+	Weights []float64 `json:"weights"`
+	// Biases holds one bias per neuron.
+	Biases []float64 `json:"biases"`
+	// Activation is applied to every neuron's output.
 	Activation Activation `json:"activation"`
 	// Dropout is the share of outputs dropped during training.
 	Dropout float64 `json:"dropout,omitempty"`
 	// Norm enables layer normalization with the learned Gain and Shift.
-	Norm  bool      `json:"norm,omitempty"`
-	Gain  []float64 `json:"gain,omitempty"`
+	Norm bool `json:"norm,omitempty"`
+	// Gain scales the normalized values, one per neuron.
+	Gain []float64 `json:"gain,omitempty"`
+	// Shift is added to the scaled values, one per neuron.
 	Shift []float64 `json:"shift,omitempty"`
 }
 
 // Network is a feed-forward neural network.
 type Network struct {
+	// Layers holds the hidden layers and the output layer, in order.
 	Layers []*Layer `json:"layers"`
+	// Labels names the outputs of a classifier; Classify and Scores need them.
 	Labels []string `json:"labels,omitempty"`
 
 	state *trainState

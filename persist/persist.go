@@ -1,13 +1,3 @@
-// Package persist saves and loads models, networks, data sets, online
-// learners, encoders and scalers as versioned JSON documents.
-//
-// Every document is wrapped in an envelope that records its kind and format
-// version, so incompatible files are rejected with a clear error instead of
-// silently producing a broken model.
-//
-// Format version 2 adds models, scalers, the classic models (linear and
-// logistic regression, k-means, PCA) and gradient-boosted trees. Files written with version 1
-// stay readable; new files are always written with the current version.
 package persist
 
 import (

@@ -45,13 +45,17 @@ func (t *InputType) UnmarshalText(b []byte) error {
 
 // Value is a single raw input value.
 type Value struct {
+	// String is the value of a String input.
 	String string
+	// Floats is the value of a Floats input.
 	Floats []float64
 }
 
 // Input is a collection of sample values of one type used for fitting.
 type Input struct {
-	Type   InputType
+	// Type is the kind of the values.
+	Type InputType
+	// Values holds the sample values.
 	Values []Value
 }
 
