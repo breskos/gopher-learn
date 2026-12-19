@@ -54,9 +54,21 @@ const (
 	// phrases. They are encoded by the encoders package; unknown values are
 	// allowed and encode to zeros.
 	Categorical
+	// Date columns hold dates, times of day or both, in the format
+	// Column.Layout. A date becomes the days since the earliest training
+	// date, the month, day, weekday and weekend, with month and weekday
+	// also as points on a circle; a time of day becomes the hour, also on a
+	// circle.
+	Date
+	// Duration columns hold durations such as 1:30:00, PT1H30M, 1h30m or
+	// 2 days; they become seconds.
+	Duration
+	// Boolean columns hold yes or no in words such as true/false, yes/no,
+	// y/n or ja/nein; they become 1 or 0.
+	Boolean
 )
 
-var kindNames = [...]string{"numeric", "categorical"}
+var kindNames = [...]string{"numeric", "categorical", "date", "duration", "boolean"}
 
 // String returns the name of the kind.
 func (k Kind) String() string {
@@ -88,12 +100,24 @@ func (k *Kind) UnmarshalText(b []byte) error {
 type Column struct {
 	Name string `json:"name"`
 	Kind Kind   `json:"kind"`
-	// Fill replaces a missing value of a numeric column (see IsMissing);
+	// Layout is the format of a Date column, as for time.Parse.
+	Layout string `json:"layout,omitempty"`
+	// Origin is the earliest date of a Date column in the training data,
+	// in seconds since 1970; the first feature counts the days since then.
+	Origin float64 `json:"origin,omitempty"`
+	// Decimal and Unit describe a formatted Numeric column: Decimal is the
+	// decimal separator ("." or ","; the other one and spaces separate
+	// thousands), Unit a unit such as %, € or kg before or after the number.
+	// Both are empty for plain numbers.
+	Decimal string `json:"decimal,omitempty"`
+	Unit    string `json:"unit,omitempty"`
+	// Fill replaces a missing value of a column that is not categorical
+	// (see IsMissing), as a value of Column.Parse;
 	// nil means a missing value is an error. Train sets it to the median of
 	// the column with Config.Impute.
 	Fill *float64 `json:"fill,omitempty"`
-	// Indicator adds a feature right after the value of a numeric column
-	// that is 1 if the value was missing and 0 otherwise. Train sets it for
+	// Indicator adds a feature right after the features of a column that
+	// is not categorical, 1 if the value was missing and 0 otherwise. Train sets it for
 	// columns with missing values in the training data, so a model can learn
 	// from the fact that a value is missing.
 	Indicator bool `json:"indicator,omitempty"`
@@ -121,10 +145,10 @@ type Prediction struct {
 	Value float64 `json:"value,omitempty"`
 }
 
-// Model turns raw records into predictions. Numeric columns come first in the
-// feature vector, in column order and each followed by its missing-value
-// indicator if it has one, followed by the encodings of the categorical
-// columns.
+// Model turns raw records into predictions. The features of the numeric,
+// date, duration and boolean columns come first in the feature vector, in
+// column order and each followed by its missing-value indicator if it has
+// one, followed by the encodings of the categorical columns.
 type Model struct {
 	Task    nn.Task  `json:"task"`
 	Target  string   `json:"target"`
@@ -195,16 +219,13 @@ func (m *Model) learners() int {
 	return n
 }
 
-// numericCount returns the number of numeric features: one per numeric
-// column plus one per missing-value indicator.
+// numericCount returns the number of features of the columns that are not
+// categorical, missing-value indicators included.
 func (m *Model) numericCount() int {
 	n := 0
 	for _, c := range m.Columns {
-		if c.Kind == Numeric {
-			n++
-			if c.Indicator {
-				n++
-			}
+		if c.Kind != Categorical {
+			n += c.width()
 		}
 	}
 	return n
@@ -266,13 +287,23 @@ func (m *Model) Validate() error {
 	}
 	seen := make(map[string]bool, len(m.Columns))
 	for _, c := range m.Columns {
-		if c.Kind != Numeric && c.Kind != Categorical {
+		if c.Kind < Numeric || c.Kind > Boolean {
 			return fmt.Errorf("model: column %q has invalid kind %v", c.Name, c.Kind)
+		}
+		switch {
+		case c.Kind == Date && c.Layout == "":
+			return fmt.Errorf("model: date column %q has no layout", c.Name)
+		case c.Kind != Date && (c.Layout != "" || c.Origin != 0):
+			return fmt.Errorf("model: column %q has a date layout but is %v", c.Name, c.Kind)
+		case c.Decimal != "" && c.Decimal != "." && c.Decimal != ",":
+			return fmt.Errorf("model: column %q has invalid decimal separator %q", c.Name, c.Decimal)
+		case c.Kind != Numeric && (c.Decimal != "" || c.Unit != ""):
+			return fmt.Errorf("model: column %q has a number format but is %v", c.Name, c.Kind)
 		}
 		if seen[c.Name] || c.Name == m.Target {
 			return fmt.Errorf("model: duplicate column %q", c.Name)
 		}
-		if c.Kind != Numeric && (c.Fill != nil || c.Indicator) {
+		if c.Kind == Categorical && (c.Fill != nil || c.Indicator) {
 			return fmt.Errorf("model: categorical column %q has a fill value or indicator", c.Name)
 		}
 		if c.Fill != nil && (math.IsNaN(*c.Fill) || math.IsInf(*c.Fill, 0)) {
@@ -292,7 +323,7 @@ func (m *Model) Validate() error {
 			return err
 		}
 		if m.Scaler.Size() != m.numericCount() {
-			return fmt.Errorf("%w: scaler for %d features, model has %d numeric columns", nn.ErrDimension, m.Scaler.Size(), m.numericCount())
+			return fmt.Errorf("%w: scaler for %d features, model has %d numeric features", nn.ErrDimension, m.Scaler.Size(), m.numericCount())
 		}
 	}
 	if m.Network == nil {
@@ -330,28 +361,19 @@ func parseNumber(s string) (float64, bool) {
 	return f, true
 }
 
-// numeric returns the raw values of the numeric columns, each followed by
-// its missing-value indicator if it has one.
+// numeric returns the features of the columns that are not categorical, in
+// column order, each followed by its missing-value indicator if it has one.
 func (m *Model) numeric(r Record) ([]float64, error) {
-	out := make([]float64, 0, len(m.Columns))
+	out := make([]float64, 0, m.numericCount())
 	for _, c := range m.Columns {
-		if c.Kind != Numeric {
+		if c.Kind == Categorical {
 			continue
 		}
-		s := r[c.Name]
-		missing := strings.TrimSpace(s) == "" || c.Fill != nil && IsMissing(s)
-		switch {
-		case missing && c.Fill == nil:
-			return nil, fmt.Errorf("%w: column %q", ErrMissing, c.Name)
-		case missing:
-			out = append(out, *c.Fill)
-		default:
-			f, ok := parseNumber(s)
-			if !ok {
-				return nil, fmt.Errorf("%w: column %q: %q is not a number", ErrInvalid, c.Name, s)
-			}
-			out = append(out, f)
+		v, t, missing, err := c.value(r[c.Name])
+		if err != nil {
+			return nil, err
 		}
+		out = c.appendFeatures(out, v, t)
 		if c.Indicator {
 			ind := 0.0
 			if missing {

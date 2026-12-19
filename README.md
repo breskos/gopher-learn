@@ -20,7 +20,7 @@ Neural networks in pure Go, with no dependencies outside the standard library. F
 - Gradient-boosted decision trees: histogram-based, deterministic, on all cores; usually the strongest model for tabular data
 - Classic models as fast, exact baselines: linear and logistic regression, k-means clustering and PCA
 - Model selection and explainability: grid and random hyperparameter search with cross-validation, permutation feature importance
-- Automatic model choice and encoding: raw records in, a finished model out. Every column gets the encoding that separates the data best (dictionary, words, TF-IDF, hashing or n-grams for text, numbers or codes for integers, missing numbers filled), then linear models, trees and networks of several sizes compete on the same folds, and the best fit for accuracy, size, speed or simplicity wins, with a report that explains why
+- Automatic model choice and encoding: raw records in, a finished model out. Dates, durations, yes/no and formatted numbers hidden in text (14.03.2026 08:30, 35 min, ja/nein, € 1.234,50, 12 %, 2,5 kg) are read as such, IDs and constant columns left out, and every other column gets the encoding that separates the data best (dictionary, words, TF-IDF, hashing or n-grams for text, numbers or codes for integers, missing numbers filled), then linear models, trees and networks of several sizes compete on the same folds, and the best fit for accuracy, size, speed or simplicity wins, with a report that explains why
 - Versioned JSON persistence for models, networks, data sets, online learners, encoders and scalers
 - ONNX export for networks, trees and linear models, and a `gopher-learn` command to train, evaluate, export and serve models from CSV files
 

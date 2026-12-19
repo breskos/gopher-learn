@@ -2,6 +2,7 @@ package synth_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/breskos/gopher-learn/auto"
@@ -124,4 +125,51 @@ func TestAutoEncoding(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// TestAutoFormats checks that auto.Fit reads numbers, dates, durations and
+// flags hidden in text and leaves out IDs and constant columns.
+func TestAutoFormats(t *testing.T) {
+	if testing.Short() {
+		t.Skip("quality tests train real models")
+	}
+	records := synth.OrdersRecords(5000, 1)
+	train, test := records[:4000], records[4000:]
+	m, rep, err := auto.Fit(context.Background(), train, auto.Config{Target: "late"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("\n%s", rep)
+	kinds := map[string]string{}
+	for _, c := range m.Columns {
+		kinds[c.Name] = c.Kind.String()
+	}
+	want := map[string]string{"discount": "numeric", "express": "boolean", "ordered": "date", "packing": "duration", "price": "numeric", "weight": "numeric"}
+	if fmt.Sprint(kinds) != fmt.Sprint(want) {
+		t.Fatalf("columns %v, want %v", kinds, want)
+	}
+	if len(rep.Profile.Ignored) != 3 {
+		t.Fatalf("ignored %v", rep.Profile.Ignored)
+	}
+	e, err := m.Evaluate(test, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// read as text, as before, the same data reaches much less
+	text := map[string]model.Kind{}
+	for _, c := range []string{"ordered", "packing", "price", "discount", "express", "weight"} {
+		text[c] = model.Categorical
+	}
+	mt, _, err := auto.Fit(context.Background(), train, auto.Config{Target: "late", Kinds: text, Ignore: []string{"order", "nr", "shop"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	et, err := mt.Evaluate(test, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("held-out accuracy %.3f, read as text %.3f", e.CorrectRatio(), et.CorrectRatio())
+	if e.CorrectRatio() < 0.93 || e.CorrectRatio() < et.CorrectRatio()+0.05 {
+		t.Fatalf("held-out accuracy %.3f, as text %.3f", e.CorrectRatio(), et.CorrectRatio())
+	}
 }

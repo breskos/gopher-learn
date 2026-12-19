@@ -316,6 +316,17 @@ func TestErrors(t *testing.T) {
 	if err := Model(&b, m); err == nil || !strings.Contains(err.Error(), "categorical") {
 		t.Fatalf("categorical model: %v", err)
 	}
+	dates := make([]model.Record, len(rs))
+	for i := range rs {
+		dates[i] = model.Record{"day": fmt.Sprintf("2026-03-%02d", 1+i%28), "y": rs[i]["y"]}
+	}
+	m, _, err = model.Train(context.Background(), dates, model.Config{Target: "y", Learner: model.Linear})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Model(&b, m); err == nil || !strings.Contains(err.Error(), "is date") {
+		t.Fatalf("date column: %v", err)
+	}
 	// fill values need no graph, missing-value indicators would
 	for i := range rs {
 		delete(rs[i], "city")

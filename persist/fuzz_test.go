@@ -3,6 +3,7 @@ package persist
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -36,7 +37,18 @@ func FuzzRead(f *testing.F) {
 	w := m.Network.InputSize()
 	lm.Logistic = &linear.Logistic{Labels: []string{"a", "b"}, Weights: [][]float64{make([]float64, w), make([]float64, w)}, Biases: []float64{0, 1}}
 	rm.Task, rm.Linear = nn.Regression, &linear.Regression{Weights: make([]float64, w), Bias: 2}
-	for _, c := range []*model.Model{&lm, &rm} {
+	// a model with every kind of column and imputation
+	var rows []model.Record
+	for i := range 40 {
+		rows = append(rows, model.Record{"d": fmt.Sprintf("2026-03-%02d 08:%02d", 1+i%28, i), "t": fmt.Sprintf("%d min", i), "b": []string{"ja", "nein"}[i%2],
+			"p": fmt.Sprintf("%d,5 %%", i), "c": []string{"x", "y"}[i%3%2], "y": []string{"a", "b"}[i%2]})
+	}
+	rows[3]["p"] = "NA"
+	fm, _, err := model.Train(context.Background(), rows, model.Config{Target: "y", Learner: model.Linear, Impute: true})
+	if err != nil {
+		f.Fatal(err)
+	}
+	for _, c := range []*model.Model{&lm, &rm, fm} {
 		if err := c.Validate(); err != nil {
 			f.Fatal(err)
 		}
@@ -44,6 +56,7 @@ func FuzzRead(f *testing.F) {
 	for _, write := range []func(*bytes.Buffer) error{
 		func(b *bytes.Buffer) error { return WriteModel(b, &lm) },
 		func(b *bytes.Buffer) error { return WriteModel(b, &rm) },
+		func(b *bytes.Buffer) error { return WriteModel(b, fm) },
 		func(b *bytes.Buffer) error { return WriteNetwork(b, n) },
 		func(b *bytes.Buffer) error { return WriteSet(b, set) },
 		func(b *bytes.Buffer) error { return WriteOnline(b, o) },

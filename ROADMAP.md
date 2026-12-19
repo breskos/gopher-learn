@@ -176,6 +176,7 @@ gopher-learn auto data.csv -target price -goal size -budget 1m
 | FR-06 | CLI | `gopher-learn auto data.csv -target … -goal … -budget …` writes the model and prints the report. | done |
 | FR-07 | Encoding per column | For every column, the suitable encodings are compared on the same folds (text: dictionary, words, TF-IDF, hashing, character n-grams; whole numbers with few values: number or category codes) and the one that separates the data best is kept; `Config.Encodings` fixes encoders. | done: two probes (linear, small trees) on up to 3,000 rows; best score, among those within one standard deviation the fewest features; `Report.Encodings` |
 | FR-08 | Missing values | Missing numbers (empty, NA, ?) do not stop the search: they are filled from the training part of each fold, and the gap itself becomes a feature. | done: `model.Config.Impute` (median plus indicator), always on in `auto`; `gopher-learn train -impute` |
+| FR-09 | Formats in text | Dates, times, durations, yes/no and formatted numbers (decimal comma, thousands separators, percent, currency, units) hidden in text columns are recognized and turned into features; IDs and constant columns are left out. | done: `model.Date`, `Duration`, `Boolean`, `Column.Decimal`/`Unit`, detected when every value fits; `auto` leaves out IDs, running numbers and constant columns |
 | NFR-01 | Deterministic | The same seed gives the same winner on any number of cores (as `tune` and `gbdt` already are). Latency is measured but only used for decisions when it differs clearly, so timing noise cannot flip the choice. | done: scores and choice do not depend on the workers; latencies within 1.5× count as equal |
 | NFR-02 | No leakage | Preprocessing is fitted inside each fold only; the final model never sees the test data of the comparison. | done: `model.Train` per fold |
 | NFR-03 | Bounded memory | Candidates are trained and dropped one after another per worker; the search keeps only scores and the current best models. | done: one model per candidate (first fold) for size and latency |
@@ -192,12 +193,13 @@ Status: implemented in the [`auto`](auto) package and `gopher-learn auto`, see [
 - Friedman #1 goes to trees only with the full 20,000 rows of the catalog; on a few thousand rows the small network wins, because the function is smooth. The example and the tests use loan decisions from rules on numbers and categories for "trees win" instead.
 - The data for "linear wins" and "trees win" is generated in memory (`synth.LinearRecords`, `synth.RulesRecords`) and is not part of the data catalog, so gopher-learn-data needs no new files.
 - No float32 networks among the candidates: `model.Model` holds float64 networks; the guide shows how to convert the chosen network.
-- Added during the release: the encoding of every column is chosen like the model (FR-07), and missing numbers are imputed (FR-08), so the whole of gopher-learn-data runs through `auto.Fit`. The quality tests check that free text gets a word encoding (`synth.ReviewsRecords`) and that `loading/missing-values.csv` trains.
+- Added during the release: the encoding of every column is chosen like the model (FR-07), missing numbers are imputed (FR-08) and formats hidden in text are read (FR-09), so the whole of gopher-learn-data runs through `auto.Fit`. The quality tests check that free text gets a word encoding (`synth.ReviewsRecords`) and that `loading/missing-values.csv` trains.
 
 ### Not in this release
 
 - Ensembles of several models (stacking, voting).
-- Automatic feature engineering (interactions, polynomial features) and date and time columns (hour, weekday, month as features).
+- Automatic feature engineering (interactions, polynomial features).
+- Further formats (planned as stage 2 and 3): ordered categories (low/medium/high, S/M/L), multi-value tags (a;b;c), number lists (embeddings), e-mail addresses, URLs, IP addresses, phone numbers, postal codes and coordinates split into their parts, Unix timestamps and mixed units in one column.
 - Pretrained text embeddings; the text encoders count words or character n-grams.
 - Searching hyperparameters of the winner beyond the predefined sizes; `tune` stays available for that.
 

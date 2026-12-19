@@ -365,8 +365,10 @@ func (g *graph) link(scores string, outputs int) string {
 // Model writes a model as ONNX. The input holds the numeric columns in the
 // order of m.Columns; the scaling of inputs and regression targets is part
 // of the graph, so the ONNX model takes and returns raw values. Models with
-// categorical columns or missing-value indicators cannot be exported,
-// because their encoders have no ONNX equivalent. The fill values of
+// categorical, date, duration or boolean columns or missing-value
+// indicators cannot be exported, because their encoders have no ONNX
+// equivalent; the input of a formatted numeric column (12 %, € 9,99) is the
+// plain number. The fill values of
 // imputation are not part of the graph: it needs every input.
 func Model(w io.Writer, m *model.Model) error {
 	if m == nil {
@@ -378,7 +380,7 @@ func Model(w io.Writer, m *model.Model) error {
 	var names []string
 	for _, c := range m.Columns {
 		if c.Kind != model.Numeric {
-			return fmt.Errorf("onnx: column %q is categorical; only models with numeric columns can be exported", c.Name)
+			return fmt.Errorf("onnx: column %q is %v; only models with numeric columns can be exported", c.Name, c.Kind)
 		}
 		if c.Indicator {
 			return fmt.Errorf("onnx: column %q has a missing-value indicator, which the ONNX graph cannot compute", c.Name)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -70,8 +71,12 @@ type Config struct {
 	Task nn.Task
 	// Ignore lists columns that are not used as input, such as IDs.
 	Ignore []string
-	// Kinds overrides the detected kind of columns. Without an entry, a
-	// column whose values are all numbers is Numeric, otherwise Categorical.
+	// Kinds overrides the detected kind of columns. Without an entry, the
+	// kind is the first that fits every value that is not missing: Numeric
+	// for plain numbers, Boolean for yes/no words, Date for dates and times
+	// in one of the common formats, Duration for durations and Numeric for
+	// formatted numbers (1.234,56, 12 %, € 9,99, 5 kg), otherwise
+	// Categorical. For a kind set here, the format is still detected.
 	Kinds map[string]Kind
 	// Encodings chooses the encoder of categorical columns. Without an
 	// entry, the encoders package picks one from the data.
@@ -192,6 +197,7 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 		return nil, nil, errors.New("model: no records left for training")
 	}
 
+	m.fitFormats(records, trainIdx)
 	if cfg.Impute {
 		m.fitImpute(records, trainIdx)
 	}
@@ -368,44 +374,20 @@ func columns(records []Record, cfg Config) ([]Column, error) {
 		if n == cfg.Target || slices.Contains(cfg.Ignore, n) {
 			continue
 		}
-		kind, ok := cfg.Kinds[n]
-		if !ok {
-			kind = detect(records, n, cfg.Impute)
+		c, err := DetectColumn(records, n, cfg)
+		if err != nil {
+			return nil, err
 		}
-		if kind != Numeric && kind != Categorical {
-			return nil, fmt.Errorf("model: column %q has invalid kind %v", n, kind)
+		if _, ok := cfg.Encodings[n]; ok && c.Kind != Categorical {
+			return nil, fmt.Errorf("model: encoding set for %v column %q", c.Kind, n)
 		}
-		if _, ok := cfg.Encodings[n]; ok && kind != Categorical {
-			return nil, fmt.Errorf("model: encoding set for numeric column %q", n)
-		}
-		cols = append(cols, Column{Name: n, Kind: kind})
+		cols = append(cols, c)
 	}
 	if len(cols) == 0 {
 		return nil, errors.New("model: no input columns")
 	}
 	slices.SortFunc(cols, func(a, b Column) int { return strings.Compare(a.Name, b.Name) })
 	return cols, nil
-}
-
-// detect returns Numeric if every non-empty value of the column is a number
-// and there is at least one, otherwise Categorical. With impute, values that
-// IsMissing are skipped as well.
-func detect(records []Record, name string, impute bool) Kind {
-	found := false
-	for _, r := range records {
-		s := strings.TrimSpace(r[name])
-		if s == "" || impute && IsMissing(s) {
-			continue
-		}
-		if _, ok := parseNumber(s); !ok {
-			return Categorical
-		}
-		found = true
-	}
-	if found {
-		return Numeric
-	}
-	return Categorical
 }
 
 // split divides record indices into training and validation, stratified by
@@ -433,13 +415,48 @@ func split(classes []string, ratio float64, rng *rand.Rand) (train, val []int) {
 	return train, val
 }
 
-// fitImpute sets the fill value of every numeric column to its median on
-// the records idx (0 if it has no value there) and an indicator for the
-// columns with missing values.
+// DetectColumn returns the input column name as Train sets it up: its
+// kind from cfg.Kinds or detected from the records (see Config.Kinds) and
+// its format, before any fitting. cfg.Impute decides whether values such as
+// NA count as missing.
+func DetectColumn(records []Record, name string, cfg Config) (Column, error) {
+	kind, ok := cfg.Kinds[name]
+	if !ok {
+		return detectColumn(records, name, cfg.Impute), nil
+	}
+	if kind < Numeric || kind > Boolean {
+		return Column{}, fmt.Errorf("model: column %q has invalid kind %v", name, kind)
+	}
+	return fitFormat(records, name, kind, cfg.Impute)
+}
+
+// fitFormats sets the origin of every date column to its earliest date on
+// the records idx.
+func (m *Model) fitFormats(records []Record, idx []int) {
+	for k := range m.Columns {
+		c := &m.Columns[k]
+		if c.Kind != Date || !hasDate(c.Layout) {
+			continue
+		}
+		first := math.Inf(1)
+		for _, i := range idx {
+			if _, v, ok := c.parseTime(records[i][c.Name]); ok {
+				first = min(first, v)
+			}
+		}
+		if !math.IsInf(first, 1) {
+			c.Origin = first
+		}
+	}
+}
+
+// fitImpute sets the fill value of every column that is not categorical to
+// the median of its values on the records idx (0 if it has none there) and
+// an indicator for the columns with missing values.
 func (m *Model) fitImpute(records []Record, idx []int) {
 	for k := range m.Columns {
 		c := &m.Columns[k]
-		if c.Kind != Numeric {
+		if c.Kind == Categorical {
 			continue
 		}
 		var vals []float64
@@ -449,8 +466,8 @@ func (m *Model) fitImpute(records []Record, idx []int) {
 				c.Indicator = true
 				continue
 			}
-			if f, ok := parseNumber(s); ok {
-				vals = append(vals, f)
+			if v, err := c.Parse(s); err == nil {
+				vals = append(vals, v)
 			}
 		}
 		fill := 0.0

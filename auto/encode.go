@@ -37,7 +37,10 @@ type option struct {
 // options returns the encodings worth trying for a column, the cheaper ones
 // first; with fewer than two there is nothing to choose.
 func options(c ColumnProfile) []option {
-	if c.Kind == model.Numeric {
+	switch c.Kind {
+	case model.Date, model.Duration, model.Boolean:
+		return nil // a format was recognized: its features are the encoding
+	case model.Numeric:
 		if c.Integers && c.Distinct >= 3 && c.Distinct <= maxCodes {
 			return []option{{Numeric, model.Numeric, 0}, {Categories, model.Categorical, encoders.StringDictionary}}
 		}

@@ -163,7 +163,11 @@ func train(args []string, stdout, stderr io.Writer) error {
 	}
 	cols := make([]string, len(m.Columns))
 	for i, c := range m.Columns {
-		cols[i] = fmt.Sprintf("%s (%v)", c.Name, c.Kind)
+		if f := c.Format(); f != "" {
+			cols[i] = fmt.Sprintf("%s (%v, %s)", c.Name, c.Kind, f)
+		} else {
+			cols[i] = fmt.Sprintf("%s (%v)", c.Name, c.Kind)
+		}
 	}
 	_, _ = fmt.Fprintf(stdout, "trained in %v, saved %s\ninputs: %s\n", took, *out, strings.Join(cols, ", "))
 	switch {

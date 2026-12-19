@@ -40,6 +40,21 @@ gopher-learn auto houses.csv -target price -goal size -budget 1m -max-size 64KB
 
 The rank orders the candidates from simple to complex; the goal Balanced prefers a lower rank. Trees and networks stop early on a validation part of their training data. `Config.Learners` restricts the competition, for example to `[]model.Learner{model.Linear, model.Trees}`.
 
+## Formats and IDs
+
+Text columns often hide something else. `auto.Fit` reads them like [`model.Train`](model.md#formats-in-text): dates and times (`14.03.2026 08:30`, `2026-03-14T08:30:00Z`, `08:30`) become the days since the first date, month, day, weekday, weekend and hour, also as points on a circle; durations (`35 min`, `1:30:00`, `PT1H30M`) seconds; yes/no words (`ja`/`nein`, `true`/`false`) 1 or 0; formatted numbers (`1.234,56`, `12 %`, `€ 9,99`, `2,5 kg`) numbers. A format is taken only when every value that is not missing fits it.
+
+Columns that cannot help are left out: a column with a single value or none, text without spaces whose values are almost all different (order numbers, UUIDs, user names), and running numbers (whole numbers, all different, without gaps). Set the kind of such a column in `Config.Kinds`, or its encoder in `Config.Encodings`, to keep it. The report says what it read and what it left out:
+
+```
+data:   4000 rows, 3 numeric, 1 date, 1 duration and 1 boolean columns, 204 missing values, classification with 2 classes (balanced)
+        read as: discount (numeric, decimal comma, unit %), express (boolean), ordered (date, D.M.YYYY hh:mm), packing (duration), price (numeric, decimal comma, unit €), weight (numeric, decimal comma, unit kg)
+        left out: nr (a running number, like an ID), order (every value is different, like an ID), shop (a single value)
+        204 missing numbers are filled with the median of their column, plus an indicator feature
+```
+
+On these orders of an online shop (`synth.OrdersRecords`: late on weekends, at night or when heavy and not express, 3 % of the labels flipped), the chosen model reaches 0.969 on 1,000 held-out orders; with the same columns read as text it reaches 0.900.
+
 ## Encoding
 
 Before the models compete, `auto.Fit` decides how every column becomes features. It tries the encodings that suit the column and keeps the one that separates the data best:
@@ -53,7 +68,7 @@ Before the models compete, `auto.Fit` decides how every column becomes features.
 | any text | `string-ngrams` (character trigrams, at most 100; robust to typos) |
 | whole numbers with 3 to 30 distinct values | `numeric` or `categories` (one feature per code, like 1 = red, 2 = green) |
 
-Other numeric columns stay numbers, and a column with only one suitable encoding gets it without a comparison. The encodings are compared like the models: cross-validated on the same folds, with up to 3,000 rows, by two quick probes, logistic or linear regression and small trees (`trees-s`). An encoding scores as well as the better probe does with it. The encoding with the best score wins; among those within one standard deviation of it, the one with the fewest features. Columns are decided one after another, text columns first, each with the choices made so far.
+Other numeric columns stay numbers, dates, durations and yes/no have their features, and a column with only one suitable encoding gets it without a comparison. The encodings are compared like the models: cross-validated on the same folds, with up to 3,000 rows, by two quick probes, logistic or linear regression and small trees (`trees-s`). An encoding scores as well as the better probe does with it. The encoding with the best score wins; among those within one standard deviation of it, the one with the fewest features. Columns are decided one after another, text columns first, each with the choices made so far.
 
 **Missing values:** empty fields and the values `NA`, `N/A`, `NaN`, `null`, `None` and `?` (any case) count as missing (`model.IsMissing`). A missing number is filled with the median of the column in the training part of each fold; a column with missing values gets an indicator feature (1 if the value was missing), so a model can learn from the gap itself. The final model does the same when it predicts, for every numeric column (`model.Config.Impute`). Missing text encodes to zeros.
 
@@ -79,7 +94,7 @@ The chosen model reaches 0.86 on 1,000 held-out reviews; with the heuristic of t
 ## How it decides
 
 1. **Profile the data:** rows, numeric and categorical columns, missing values, the task (a target whose values are all numbers with more than 20 distinct values is regression; set `Config.Task` to override) and the class balance. The metric is balanced accuracy when the rarest class has less than half of an even share, accuracy for other classification and RMSE for regression; `Config.Metric` overrides it. Candidates that cannot win on so few rows are dropped.
-2. **Encode:** choose the encoding of every column and fill missing numbers, as described [above](#encoding).
+2. **Encode:** read formats, leave out IDs, choose the encoding of every column and fill missing values, as described in [Formats and IDs](#formats-and-ids) and [Encoding](#encoding).
 3. **Fair comparison:** every candidate is cross-validated on the same stratified folds (`Config.Folds`, default 5). Each fold trains with `model.Train` on the training part only, so encoders and scalers never see the test part.
 4. **Successive halving:** with enough rows, all candidates first train on a third or a ninth of the data (at least 500 rows). After each round, the best third and every candidate close to the best (within twice the tolerance plus the standard deviations) move on; the last round uses all rows. Cheap models that are about as good survive for the goals that prefer them.
 5. **Measure:** for every candidate of the last round, the score (mean and standard deviation over the folds), the size of the saved model in bytes, the time to predict one raw record (measured, the fastest of three runs) and the estimated training time on all rows.

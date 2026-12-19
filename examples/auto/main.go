@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/breskos/gopher-learn/auto"
 	"github.com/breskos/gopher-learn/internal/synth"
@@ -44,6 +45,7 @@ func main() {
 		{"rare class", catalog("classification/imbalanced.csv", 3000), auto.Config{Target: "label", Ignore: []string{"id"}}},
 		{"text and numbers", synth.ReviewsRecords(3000, 1), auto.Config{Target: "label"}},
 		{"missing values", catalog("loading/missing-values.csv", 1000), auto.Config{Target: "label"}},
+		{"formats in text", synth.OrdersRecords(3000, 1), auto.Config{Target: "late"}},
 	} {
 		m, report, err := auto.Fit(context.Background(), c.records, c.cfg)
 		if err != nil {
@@ -60,6 +62,14 @@ func main() {
 				t := e.Trials[e.Chosen]
 				fmt.Printf("  column %s: %s (best of %d encodings), %d feature(s)\n", e.Column, t.Encoding, len(e.Trials), t.Dimensions)
 			}
+		}
+		for _, col := range report.Profile.Columns {
+			if col.Kind != model.Numeric && col.Kind != model.Categorical || col.Format != "" {
+				fmt.Printf("  column %s: read as %s\n", col.Name, strings.TrimSuffix(col.Kind.String()+", "+col.Format, ", "))
+			}
+		}
+		for _, col := range report.Profile.Ignored {
+			fmt.Printf("  column %s: left out, %s\n", col.Name, col.Reason)
 		}
 		if n := report.Profile.MissingNumbers; n > 0 {
 			fmt.Printf("  %d missing numbers filled with the median of their column\n", n)

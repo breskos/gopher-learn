@@ -43,7 +43,7 @@ Trains gradient-boosted trees on synthetic data sets (spirals, imbalanced classe
 
 ## Automatic model choice
 
-Lets `auto.Fit` choose the encoding and between linear models, trees and networks of several sizes for seven differently structured data sets, free text and missing values included: a different kind of model wins each time, and the report says why. Needs no data files. See [auto](auto) and [docs/auto.md](../docs/auto.md).
+Lets `auto.Fit` choose the encoding and between linear models, trees and networks of several sizes for eight differently structured data sets, free text, missing values and formats hidden in text included: a different kind of model wins each time, and the report says why. Needs no data files. See [auto](auto) and [docs/auto.md](../docs/auto.md).
 
 ## Online service (production online learning)
 

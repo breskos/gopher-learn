@@ -240,3 +240,63 @@ func TestProfileMissing(t *testing.T) {
 		t.Fatal(rep.String())
 	}
 }
+
+func TestIgnoredAndFormats(t *testing.T) {
+	var records []model.Record
+	rng := rand.New(rand.NewPCG(5, 5))
+	for i := range 200 {
+		x := rng.Float64()
+		y := "a"
+		if x > 0.5 {
+			y = "b"
+		}
+		records = append(records, model.Record{
+			"uid": fmt.Sprintf("u-%x", 4096+i*7), "nr": fmt.Sprint(1000 + i), "const": "same", "empty": "",
+			"day": fmt.Sprintf("2026-03-%02d", 1+i%28), "flag": []string{"yes", "no"}[i%2], "wait": fmt.Sprintf("%d min", i%9),
+			"x": strings.Replace(fmt.Sprintf("%.3f %%", 100*x), ".", ",", 1), "y": y,
+		})
+	}
+	_, rep, err := Fit(context.Background(), records, Config{Target: "y", Folds: 3, Learners: quick})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := rep.Profile
+	if fmt.Sprint(p.Ignored) != "[{const a single value} {empty no values} {nr a running number, like an ID} {uid every value is different, like an ID}]" {
+		t.Fatalf("ignored %v", p.Ignored)
+	}
+	if p.Numeric != 1 || p.Dates != 1 || p.Durations != 1 || p.Booleans != 1 || p.Categorical != 0 {
+		t.Fatalf("profile %+v", p)
+	}
+	s := rep.String()
+	for _, want := range []string{"1 numeric, 1 date, 1 duration and 1 boolean columns", "day (date, YYYY-M-D)", "x (numeric, decimal comma, unit %)", "left out: const (a single value)"} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("missing %q in\n%s", want, s)
+		}
+	}
+	if w, _ := rep.Chosen(); w.Mean < 0.95 {
+		t.Fatalf("accuracy %v", w.Mean)
+	}
+	// a kind or an encoding keeps a column
+	_, rep, err = Fit(context.Background(), records, Config{Target: "y", Folds: 3, Learners: quick,
+		Kinds: map[string]model.Kind{"nr": model.Numeric}, Encodings: map[string]encoders.Type{"uid": encoders.StringNGrams}})
+	if err != nil || len(rep.Profile.Ignored) != 2 {
+		t.Fatalf("kept: %v %v", err, rep.Profile.Ignored)
+	}
+	// nothing left
+	only := make([]model.Record, len(records))
+	for i, r := range records {
+		only[i] = model.Record{"uid": r["uid"], "y": r["y"]}
+	}
+	if _, _, err := Fit(context.Background(), only, Config{Target: "y"}); err == nil || !strings.Contains(err.Error(), "no input columns left") {
+		t.Fatalf("only an ID: %v", err)
+	}
+	if _, _, err := Fit(context.Background(), records, Config{Target: "y", Kinds: map[string]model.Kind{"flag": model.Date}}); err == nil {
+		t.Fatal("yes/no as a date accepted")
+	}
+	if got := (Profile{Numeric: 2}).kinds(); got != "2 numeric" {
+		t.Fatal(got)
+	}
+	if got := (Profile{Categorical: 2}).kinds(); got != "2 categorical" {
+		t.Fatal(got)
+	}
+}

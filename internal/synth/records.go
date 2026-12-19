@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/breskos/gopher-learn/model"
 )
@@ -108,6 +109,49 @@ func ReviewsRecords(n int, seed uint64) []model.Record {
 		}
 		out[i] = model.Record{"text": strings.Join(toks, " "), "price": strconv.FormatFloat(price, 'f', 2, 64),
 			"days": strconv.Itoa(days), "label": label}
+	}
+	return out
+}
+
+// OrdersRecords returns orders of an online shop whose columns hide numbers,
+// dates and flags in text: an order number (an ID), a running number, a
+// constant shop column, the order time (14.03.2026 08:30), the packing time
+// (35 min), the price (€ 12,50), the discount (12 %), express (ja/nein) and
+// the weight (2,5 kg, sometimes n/a). An order is late ("late" or
+// "on time") on weekends, at night, or when it is heavy and not express,
+// with 3 % of the labels flipped. They are generated in memory and not part
+// of the data catalog.
+func OrdersRecords(n int, seed uint64) []model.Record {
+	rng := rand.New(rand.NewPCG(seed, seed^0x44))
+	start := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+	comma := func(f float64, digits int) string {
+		return strings.Replace(strconv.FormatFloat(f, 'f', digits, 64), ".", ",", 1)
+	}
+	out := make([]model.Record, n)
+	for i := range out {
+		at := start.Add(time.Duration(rng.IntN(120*24*60)) * time.Minute)
+		weight := 0.5 + rng.Float64()*20
+		express := rng.IntN(2) == 0
+		late := at.Weekday() == time.Saturday || at.Weekday() == time.Sunday || at.Hour() < 6 || weight > 14 && !express
+		if rng.Float64() < 0.03 {
+			late = !late
+		}
+		r := model.Record{
+			"order":    fmt.Sprintf("ORD-%06d", 100000+rng.IntN(900000)),
+			"nr":       strconv.Itoa(i + 1),
+			"shop":     "web",
+			"ordered":  at.Format("02.01.2006 15:04"),
+			"packing":  strconv.Itoa(5+rng.IntN(55)) + " min",
+			"price":    "€ " + comma(5+rng.Float64()*200, 2),
+			"discount": strconv.Itoa(rng.IntN(30)) + " %",
+			"express":  map[bool]string{true: "ja", false: "nein"}[express],
+			"weight":   comma(weight, 1) + " kg",
+			"late":     map[bool]string{true: "late", false: "on time"}[late],
+		}
+		if rng.IntN(20) == 0 {
+			r["weight"] = "n/a"
+		}
+		out[i] = r
 	}
 	return out
 }

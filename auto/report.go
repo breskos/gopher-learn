@@ -7,6 +7,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/breskos/gopher-learn/model"
 	"github.com/breskos/gopher-learn/nn"
 )
 
@@ -119,7 +120,27 @@ func (r *Report) String() string {
 		}
 		task = fmt.Sprintf("classification with %d classes (%s)", p.Classes, balance)
 	}
-	fmt.Fprintf(&b, "data:   %d rows, %d numeric and %d categorical columns, %d missing values, %s\n", p.Rows, p.Numeric, p.Categorical, p.Missing, task)
+	fmt.Fprintf(&b, "data:   %d rows, %s columns, %d missing values, %s\n", p.Rows, p.kinds(), p.Missing, task)
+	var formats []string
+	for _, c := range p.Columns {
+		if c.Kind != model.Numeric && c.Kind != model.Categorical || c.Format != "" {
+			f := c.Kind.String()
+			if c.Format != "" {
+				f += ", " + c.Format
+			}
+			formats = append(formats, fmt.Sprintf("%s (%s)", c.Name, f))
+		}
+	}
+	if len(formats) > 0 {
+		fmt.Fprintf(&b, "        read as: %s\n", strings.Join(formats, ", "))
+	}
+	if len(p.Ignored) > 0 {
+		ignored := make([]string, len(p.Ignored))
+		for i, c := range p.Ignored {
+			ignored[i] = fmt.Sprintf("%s (%s)", c.Name, c.Reason)
+		}
+		fmt.Fprintf(&b, "        left out: %s\n", strings.Join(ignored, ", "))
+	}
 	if p.MissingNumbers > 0 {
 		fmt.Fprintf(&b, "        %d missing numbers are filled with the median of their column, plus an indicator feature\n", p.MissingNumbers)
 	}
@@ -161,6 +182,24 @@ func (r *Report) String() string {
 	_ = tw.Flush()
 	b.WriteString("\n" + r.Reason + "\n")
 	return b.String()
+}
+
+// kinds lists the number of columns per kind, e.g. "2 numeric, 1 date and
+// 1 categorical".
+func (p Profile) kinds() string {
+	var parts []string
+	for _, k := range []struct {
+		n    int
+		name string
+	}{{p.Numeric, "numeric"}, {p.Dates, "date"}, {p.Durations, "duration"}, {p.Booleans, "boolean"}, {p.Categorical, "categorical"}} {
+		if k.n > 0 || k.name == "numeric" && p.Categorical == 0 && len(parts) == 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", k.n, k.name))
+		}
+	}
+	if len(parts) == 1 {
+		return parts[0]
+	}
+	return strings.Join(parts[:len(parts)-1], ", ") + " and " + parts[len(parts)-1]
 }
 
 // writeEncodings prints a table of the encodings tried per column.

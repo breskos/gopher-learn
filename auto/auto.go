@@ -14,9 +14,11 @@
 //
 // Fit works in six steps:
 //
-//  1. Profile the data (rows, columns, task, class balance), pick the metric
-//     and drop candidates that cannot win, such as large networks on a few
-//     hundred rows.
+//  1. Profile the data (rows, columns, task, class balance), recognize
+//     dates, times, durations, yes/no and formatted numbers (1.234,56,
+//     12 %, € 9,99, 5 kg) in text, leave out IDs and columns with a single
+//     value, pick the metric and drop candidates that cannot win, such as
+//     large networks on a few hundred rows.
 //  2. Choose the encoding of every column: for text, the encoder of the
 //     encoders package that separates the data best (dictionary, words,
 //     TF-IDF, hashing or character n-grams), for whole numbers with few
@@ -105,7 +107,10 @@ type Config struct {
 	Target string
 	// Task is detected from the target unless it is set.
 	Task Task
-	// Ignore lists columns that are not inputs, such as IDs.
+	// Ignore lists columns that are not inputs. IDs (text without spaces
+	// whose values are almost all different, or running numbers) and
+	// columns with a single value are left out without an entry, unless
+	// they are in Kinds or Encodings; Report.Profile.Ignored says which.
 	Ignore []string
 	// Kinds overrides the detected kind of columns; see model.Config. A
 	// numeric column set here is not tried as categories.
@@ -220,6 +225,10 @@ func Fit(ctx context.Context, records []model.Record, cfg Config) (*model.Model,
 	p, groups, err := profile(records, cfg)
 	if err != nil {
 		return nil, nil, err
+	}
+	cfg.Ignore = slices.Clone(cfg.Ignore)
+	for _, c := range p.Ignored {
+		cfg.Ignore = append(cfg.Ignore, c.Name)
 	}
 	metric := cfg.Metric
 	if metric.Value == nil {

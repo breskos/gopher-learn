@@ -18,12 +18,17 @@ import (
 
 // Profile describes the data.
 type Profile struct {
-	Rows        int `json:"rows"`
+	Rows int `json:"rows"`
+	// Numeric, Categorical, Dates, Durations and Booleans count the input
+	// columns by kind (see model.Kind).
 	Numeric     int `json:"numeric"`
 	Categorical int `json:"categorical"`
+	Dates       int `json:"dates,omitempty"`
+	Durations   int `json:"durations,omitempty"`
+	Booleans    int `json:"booleans,omitempty"`
 	Missing     int `json:"missing"` // missing values in the input columns
-	// MissingNumbers is the number of missing values in numeric columns,
-	// which are filled with the median of the column.
+	// MissingNumbers is the number of missing values in the columns that
+	// are not categorical, which are filled with the median of the column.
 	MissingNumbers int     `json:"missing_numbers,omitempty"`
 	Task           nn.Task `json:"task"`
 	// Classes is the number of classes (classification only).
@@ -35,12 +40,25 @@ type Profile struct {
 	Balance float64 `json:"balance,omitempty"`
 	// Columns describes every input column, in name order.
 	Columns []ColumnProfile `json:"columns"`
+	// Ignored lists the columns left out because they cannot help: IDs and
+	// columns with a single value.
+	Ignored []IgnoredColumn `json:"ignored,omitempty"`
+}
+
+// IgnoredColumn is a column Fit leaves out, and why.
+type IgnoredColumn struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
 }
 
 // ColumnProfile describes one input column.
 type ColumnProfile struct {
 	Name string     `json:"name"`
 	Kind model.Kind `json:"kind"`
+	// Format is the detected format, as model.Column.Format writes it:
+	// the layout of a date ("DD.MM.YYYY hh:mm"), or the decimal separator
+	// and unit of a formatted number ("decimal comma, unit €").
+	Format string `json:"format,omitempty"`
 	// Missing is the number of missing values: for numeric columns the
 	// values model.IsMissing reports, for text the blank ones.
 	Missing int `json:"missing"`
@@ -55,61 +73,79 @@ type ColumnProfile struct {
 	// number of distinct words (text only).
 	MaxTokens int `json:"max_tokens,omitempty"`
 	Tokens    int `json:"tokens,omitempty"`
+	// spaces reports whether a text value contains white space; min and max
+	// are the smallest and largest value of a numeric column.
+	spaces   bool
+	min, max float64
 }
 
-// describe profiles one input column.
-func describe(records []model.Record, name string, cfg Config) ColumnProfile {
-	cp := ColumnProfile{Name: name, Kind: model.Numeric, Integers: true}
-	seen := false
-	for _, r := range records {
-		v := r[name]
-		if model.IsMissing(v) {
-			cp.Missing++
-			continue
-		}
-		seen = true
-		if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
-			cp.Kind = model.Categorical
-		} else if f != math.Trunc(f) {
-			cp.Integers = false
-		}
+// describe profiles one input column, with the kind and format model.Train
+// gives it.
+func describe(records []model.Record, name string, cfg Config) (ColumnProfile, error) {
+	c, err := model.DetectColumn(records, name, model.Config{Kinds: cfg.Kinds, Impute: true})
+	if err != nil {
+		return ColumnProfile{}, fmt.Errorf("auto: %w", err)
 	}
-	if !seen {
-		cp.Kind = model.Categorical
-	}
-	if kind, ok := cfg.Kinds[name]; ok {
-		cp.Kind = kind
-	}
-	if cp.Kind != model.Numeric {
-		// only blank text is missing: NA or None may be a category
-		cp.Missing = 0
-		for _, r := range records {
-			if strings.TrimSpace(r[name]) == "" {
-				cp.Missing++
-			}
-		}
-	}
+	cp := ColumnProfile{Name: name, Kind: c.Kind, Format: c.Format(), min: math.Inf(1), max: math.Inf(-1)}
 	values, tokens := map[string]bool{}, map[string]bool{}
+	cp.Integers = c.Kind == model.Numeric
 	for _, r := range records {
 		v := r[name]
-		if cp.Kind == model.Numeric {
-			if !model.IsMissing(v) {
-				values[strings.TrimSpace(v)] = true
+		if c.Kind != model.Categorical {
+			if model.IsMissing(v) {
+				cp.Missing++
+				continue
+			}
+			values[strings.TrimSpace(v)] = true
+			f, err := c.Parse(v)
+			if err != nil {
+				continue
+			}
+			cp.min, cp.max = min(cp.min, f), max(cp.max, f)
+			if f != math.Trunc(f) {
+				cp.Integers = false
 			}
 			continue
+		}
+		// only blank text is missing: NA or None may be a category
+		if strings.TrimSpace(v) == "" {
+			cp.Missing++
 		}
 		words := strings.FieldsFunc(strings.ToLower(v), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 		values[strings.Join(words, " ")] = true
 		cp.MaxTokens = max(cp.MaxTokens, len(words))
+		cp.spaces = cp.spaces || strings.ContainsFunc(strings.TrimSpace(v), unicode.IsSpace)
 		for _, w := range words {
 			tokens[w] = true
 		}
 	}
+	delete(values, "")
 	cp.Distinct, cp.Tokens = len(values), len(tokens)
-	if cp.Kind != model.Numeric {
-		cp.Integers = false
+	return cp, nil
+}
+
+// minIDRows is the number of values from which a column whose values are
+// all different counts as an ID.
+const minIDRows = 20
+
+// useless returns why a column cannot help a model, or "": it has a single
+// value, or it is an ID (text without spaces, almost every value
+// different) or a running number.
+func useless(c ColumnProfile, rows int) string {
+	n := rows - c.Missing
+	switch {
+	case c.Distinct == 0:
+		return "no values"
+	case c.Distinct == 1:
+		return "a single value"
+	case n < minIDRows:
+		return ""
+	case c.Kind == model.Categorical && !c.spaces && float64(c.Distinct) >= 0.99*float64(n):
+		return "every value is different, like an ID"
+	case c.Kind == model.Numeric && c.Integers && c.Distinct == n && c.max-c.min+1 <= 1.1*float64(n):
+		return "a running number, like an ID"
 	}
-	return cp
+	return ""
 }
 
 // Imbalanced reports whether the rarest class has less than half the share
@@ -170,15 +206,37 @@ func profile(records []model.Record, cfg Config) (Profile, [][]int, error) {
 		return p, nil, errors.New("auto: no input columns")
 	}
 	for _, c := range cols {
-		cp := describe(records, c, cfg)
+		cp, err := describe(records, c, cfg)
+		if err != nil {
+			return p, nil, err
+		}
+		_, kept := cfg.Kinds[c]
+		if _, ok := cfg.Encodings[c]; !kept && !ok {
+			if why := useless(cp, len(records)); why != "" {
+				p.Ignored = append(p.Ignored, IgnoredColumn{c, why})
+				continue
+			}
+		}
 		p.Missing += cp.Missing
-		if cp.Kind == model.Numeric {
-			p.Numeric++
+		if cp.Kind != model.Categorical {
 			p.MissingNumbers += cp.Missing
-		} else {
+		}
+		switch cp.Kind {
+		case model.Numeric:
+			p.Numeric++
+		case model.Date:
+			p.Dates++
+		case model.Duration:
+			p.Durations++
+		case model.Boolean:
+			p.Booleans++
+		default:
 			p.Categorical++
 		}
 		p.Columns = append(p.Columns, cp)
+	}
+	if len(p.Columns) == 0 {
+		return p, nil, errors.New("auto: no input columns left: " + fmt.Sprint(p.Ignored))
 	}
 
 	// groups by class, shuffled
