@@ -153,7 +153,8 @@ func (s Space) Random(n int, rng *rand.Rand) []Candidate {
 	return out
 }
 
-// Config configures Search and Fit. The zero value is usable.
+// Config configures Search, SearchTrees, SearchLinear and Fit. The zero
+// value is usable.
 type Config struct {
 	// Folds is the number of cross-validation folds. Default 5.
 	Folds int
@@ -186,8 +187,8 @@ type Config struct {
 	// Seed makes the folds and the trainings reproducible. Zero picks a
 	// random seed.
 	Seed uint64
-	// OnTrial is called after every finished trial, from one goroutine at a
-	// time but in no particular order.
+	// OnTrial is called by Search after every finished trial, from one
+	// goroutine at a time but in no particular order.
 	OnTrial func(Trial)
 }
 

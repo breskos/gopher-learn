@@ -55,9 +55,9 @@ var layouts = []string{
 }
 
 // hasDate and hasTime report whether a layout holds a date and a time of day.
-func hasDate(layout string) bool { return strings.Contains(layout, "06") }
+func hasDate(layout string) bool { return isUnixLayout(layout) || strings.Contains(layout, "06") }
 func hasTime(layout string) bool {
-	return strings.Contains(layout, "15") || strings.Contains(layout, "3:04")
+	return isUnixLayout(layout) || strings.Contains(layout, "15") || strings.Contains(layout, "3:04")
 }
 
 // Bool values, compared without case.
@@ -306,6 +306,13 @@ func parseBool(s string) (float64, bool) {
 // parseTime parses a value with the column's layout. For a layout without a
 // date, the value is the second of the day.
 func (c Column) parseTime(s string) (time.Time, float64, bool) {
+	if isUnixLayout(c.Layout) {
+		v, ok := parseUnix(s, c.Layout)
+		if !ok {
+			return time.Time{}, 0, false
+		}
+		return unixTime(s, c.Layout), v, true
+	}
 	t, err := time.Parse(c.Layout, strings.TrimSpace(s))
 	if err != nil {
 		return time.Time{}, 0, false
@@ -360,6 +367,21 @@ func (c Column) describe() string {
 		return "one of " + strings.Join(c.Levels, ", ")
 	case Vector:
 		return fmt.Sprintf("a list of %d numbers", c.Size)
+	case Coordinates:
+		return "a latitude and a longitude"
+	case Email:
+		return "an e-mail address"
+	case URL:
+		return "a web address"
+	case IP:
+		return "an IP address"
+	case Phone:
+		return "a phone number"
+	case PostalCode:
+		return "a postal code"
+	}
+	if c.Family != "" {
+		return fmt.Sprintf("a number with decimal separator %q and a unit of %s", c.decimal(), c.Family)
 	}
 	if c.Unit != "" || c.Decimal != "" {
 		return fmt.Sprintf("a number with decimal separator %q and unit %q", c.decimal(), c.Unit)
@@ -380,22 +402,65 @@ func (c Column) parseNumber(s string) (float64, bool) {
 		return parseNumber(s)
 	}
 	num, unit, ok := splitUnit(s)
+	if c.Family != "" {
+		f := familyOf(c.Family)
+		factor, known := 0.0, false
+		if f >= 0 {
+			factor, known = unitFamilies[f].factors[unit]
+		}
+		if !ok || !known {
+			return 0, false
+		}
+		v, ok := parseDecimal(num, c.decimal())
+		return v * factor, ok
+	}
 	if !ok || unit != "" && unit != c.Unit {
 		return 0, false
 	}
 	return parseDecimal(num, c.decimal())
 }
 
-// Width returns the number of features of a column that is not
-// categorical, its missing-value indicator included; categorical columns
-// get theirs from the encoder.
+// Width returns the number of number features of a column, its
+// missing-value indicator included; categorical columns and the text parts
+// of e-mail addresses, URLs and the other kinds with parts get theirs from
+// the encoder (see Model.Features).
 func (c Column) Width() int { return c.width() }
+
+// Features returns the number of features the model encodes a column to,
+// its number features and its encodings, or 0 for a column it does not
+// have.
+func (m *Model) Features(column string) int {
+	for _, c := range m.Columns {
+		if c.Name != column {
+			continue
+		}
+		n := 0
+		if c.Kind != Categorical {
+			n = c.width()
+		}
+		for _, key := range c.encoded() {
+			if m.Encoder == nil {
+				continue
+			}
+			if d, ok := m.Encoder.Dimensions[key]; ok && d.Model != nil {
+				n += d.Model.Dimensions()
+			}
+		}
+		return n
+	}
+	return 0
+}
 
 // width returns the number of features of a column that is not categorical.
 func (c Column) width() int {
 	n := 1
-	if c.Kind == Vector {
+	switch {
+	case c.Kind == Vector:
 		n = c.Size
+	case c.Kind == Coordinates:
+		n = coordinatesFeatures
+	case splitKind(c.Kind):
+		return len(numberParts(c.Kind))
 	}
 	if c.Kind == Date {
 		n = 0
@@ -483,7 +548,31 @@ func (c Column) value(s string) (v float64, t time.Time, missing bool, err error
 // categorical, followed by its missing-value indicator if it has one.
 func (c Column) features(out []float64, s string) ([]float64, error) {
 	var missing bool
-	if c.Kind == Vector {
+	if splitKind(c.Kind) {
+		nums, _, ok := c.splitValue(s)
+		if !ok {
+			return nil, fmt.Errorf("%w: column %q: %q is not %s", ErrInvalid, c.Name, s, c.describe())
+		}
+		return append(out, nums...), nil
+	}
+	switch c.Kind {
+	case Coordinates:
+		missing = strings.TrimSpace(s) == "" || c.Fills != nil && IsMissing(s)
+		var lat, lon float64
+		switch {
+		case missing && c.Fills == nil:
+			return nil, fmt.Errorf("%w: column %q", ErrMissing, c.Name)
+		case missing:
+			lat, lon = c.Fills[0], c.Fills[1]
+		default:
+			var ok bool
+			if lat, lon, _, ok = parseCoordinates(s); !ok {
+				return nil, fmt.Errorf("%w: column %q: %q is not %s", ErrInvalid, c.Name, s, c.describe())
+			}
+		}
+		x, y, z := sphere(lat, lon)
+		out = append(out, lat, lon, x, y, z)
+	case Vector:
 		missing = strings.TrimSpace(s) == "" || c.Fills != nil && IsMissing(s)
 		v := c.Fills
 		switch {
@@ -496,7 +585,7 @@ func (c Column) features(out []float64, s string) ([]float64, error) {
 			}
 		}
 		out = append(out, v...)
-	} else {
+	default:
 		v, t, m, err := c.value(s)
 		if err != nil {
 			return nil, err
@@ -651,9 +740,39 @@ func detectColumn(records []Record, name string, impute bool) Column {
 		}
 		return true
 	}
+	present := slices.DeleteFunc(slices.Clone(values), IsMissing)
+	allPresent := func(f func(string) bool) bool {
+		return len(present) > 0 && !slices.ContainsFunc(present, func(s string) bool { return !f(s) })
+	}
 	switch {
 	case all(func(s string) bool { _, ok := parseNumber(s); return ok }):
+		// numbers that are times, postal codes or phone numbers by name
+		switch {
+		case unixName(name) && unixLayout(values) != "":
+			return Column{Name: name, Kind: Date, Layout: unixLayout(values)}
+		case postalName(name) && plainPostalCodes(values):
+			return Column{Name: name, Kind: PostalCode}
+		case phoneName(name) && all(func(s string) bool { _, ok := parsePhone(s, true); return ok && digits(s) && len(s) >= 6 }):
+			return Column{Name: name, Kind: Phone}
+		}
+		// whole numbers written with a leading zero (01067, 00042,
+		// 0301234567) are codes, not amounts: as numbers they would lose
+		// the zero and get an order they do not have
+		if slices.ContainsFunc(values, leadingZero) {
+			return c
+		}
 		c.Kind = Numeric
+	// text formats that allow missing values like text does
+	case allPresent(func(s string) bool { _, ok := parseEmail(s); return ok }):
+		return Column{Name: name, Kind: Email}
+	case allPresent(func(s string) bool { _, ok := parseURL(s); return ok }):
+		return Column{Name: name, Kind: URL}
+	case allPresent(func(s string) bool { _, ok := parseIP(s); return ok }):
+		return Column{Name: name, Kind: IP}
+	case allPresent(func(s string) bool { _, ok := parsePhone(s, phoneName(name)); return ok }):
+		return Column{Name: name, Kind: Phone}
+	case allPresent(func(s string) bool { _, ok := parsePostalCode(s, postalName(name)); return ok }):
+		return Column{Name: name, Kind: PostalCode}
 	case gaps && !impute:
 		// without imputation a gap would make the column unusable: keep
 		// the column as text, as it was before formats were recognized
@@ -664,6 +783,9 @@ func detectColumn(records []Record, name string, impute bool) Column {
 			if f, ok := formatOf(values, name, kind); ok {
 				return f
 			}
+		}
+		if coordinatesOf(values, name) {
+			return Column{Name: name, Kind: Coordinates}
 		}
 		if n := vectorSize(values); n > 0 {
 			return Column{Name: name, Kind: Vector, Size: n}
@@ -700,25 +822,39 @@ func formatOf(values []string, name string, kind Kind) (Column, bool) {
 				return c, true
 			}
 		}
+		if l := unixLayout(values); l != "" {
+			c.Layout = l
+			return c, true
+		}
 	case Duration:
 		// at least one value with a unit, so plain numbers stay numbers
 		if all(func(s string) bool { _, ok := parseDuration(s); return ok }) {
 			return c, true
 		}
 	case Numeric:
-		unit := ""
+		unit, mixed := "", []string{}
 		for _, v := range values {
 			_, u, ok := splitUnit(v)
 			switch {
 			case !ok || u != "" && !slices.Contains(units, u):
 				return c, false
 			case u != "" && unit != "" && u != unit:
-				return c, false
+				if !slices.Contains(mixed, u) {
+					mixed = append(mixed, u)
+				}
 			case u != "":
 				unit = u
 			}
 		}
 		c.Unit = unit
+		if len(mixed) > 0 {
+			// different units of one quantity, every value with its unit
+			f := unitFamily(append(mixed, unit))
+			if f < 0 || slices.ContainsFunc(values, func(s string) bool { _, u, _ := splitUnit(s); return u == "" }) {
+				return c, false
+			}
+			c.Unit, c.Family = unitFamilies[f].base, unitFamilies[f].name
+		}
 		fits := map[string]bool{}
 		for _, dec := range []string{".", ","} {
 			c.Decimal = dec
@@ -756,6 +892,9 @@ func fitFormat(records []Record, name string, kind Kind, impute bool) (Column, e
 	c := Column{Name: name, Kind: kind}
 	if kind == Categorical || kind == Boolean {
 		return c, nil
+	}
+	if splitKind(kind) || kind == Coordinates {
+		return c, checkValues(records, c)
 	}
 	var values []string
 	seen := map[string]bool{}
@@ -804,6 +943,12 @@ func fitFormat(records []Record, name string, kind Kind, impute bool) (Column, e
 // readableLayout writes a time layout in the letters people know from
 // spreadsheets: "02.01.2006 15:04" becomes "DD.MM.YYYY hh:mm".
 func readableLayout(layout string) string {
+	switch layout {
+	case unixSeconds:
+		return "Unix seconds"
+	case unixMillis:
+		return "Unix milliseconds"
+	}
 	return strings.NewReplacer(
 		"January", "Month", "Monday", "Weekday", "Jan", "Mmm", "Mon", "Ddd",
 		"2006", "YYYY", "Z07:00", "Z", "-0700", "±hhmm", "MST", "zone",
@@ -823,6 +968,14 @@ func (c Column) Format() string {
 		return strings.Join(c.Levels, " < ")
 	case c.Kind == Vector:
 		return fmt.Sprintf("%d numbers", c.Size)
+	case splitKind(c.Kind):
+		names := make([]string, len(kindParts[c.Kind]))
+		for i, p := range kindParts[c.Kind] {
+			names[i] = p.name
+		}
+		return strings.Join(names, ", ")
+	case c.Kind == Coordinates:
+		return "latitude, longitude"
 	}
 	var parts []string
 	switch c.Decimal {
@@ -831,8 +984,48 @@ func (c Column) Format() string {
 	case ".":
 		parts = append(parts, "decimal point")
 	}
-	if c.Unit != "" {
+	switch {
+	case c.Family != "":
+		parts = append(parts, c.Family+" in "+c.Unit)
+	case c.Unit != "":
 		parts = append(parts, "unit "+c.Unit)
 	}
 	return strings.Join(parts, ", ")
+}
+
+// coordinatesOf reports whether every value is a latitude and longitude, for
+// a column whose name says so or whose values carry ° or N, S, E, W.
+func coordinatesOf(values []string, name string) bool {
+	marked := false
+	for _, v := range values {
+		_, _, m, ok := parseCoordinates(v)
+		if !ok {
+			return false
+		}
+		marked = marked || m
+	}
+	return marked || coordinatesName(name)
+}
+
+// checkValues checks that every value of a column set in Config.Kinds to a
+// kind with parts or to Coordinates fits it; such columns need no name
+// that says so.
+func checkValues(records []Record, c Column) error {
+	for _, r := range records {
+		s := strings.TrimSpace(r[c.Name])
+		if s == "" || IsMissing(s) {
+			continue
+		}
+		var ok bool
+		switch c.Kind {
+		case Coordinates:
+			_, _, _, ok = parseCoordinates(s)
+		default:
+			_, _, ok = c.splitValue(s)
+		}
+		if !ok {
+			return fmt.Errorf("model: column %q: %q is not %s", c.Name, s, c.describe())
+		}
+	}
+	return nil
 }

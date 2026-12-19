@@ -29,6 +29,10 @@ late" does the same.
     durations, yes/no, levels of a known order (low/medium/high, S/M/L,
     never … always; [Config.Levels] for others), lists of numbers such as
     embeddings and tag lists are recognized when every value fits.
+    E-mail addresses, URLs, IP addresses, phone numbers, postal codes,
+    coordinates, Unix timestamps and mixed units of one quantity are split
+    into their parts or converted; where plain numbers, lists or text
+    could be read otherwise, both readings are compared like encodings.
     IDs, running numbers and constant columns are left out. The metric is
     chosen from the data: balanced accuracy for a rare class, accuracy
     otherwise, RMSE for regression.
@@ -47,8 +51,17 @@ late" does the same.
  4. Measure every remaining candidate: the score (mean and standard
     deviation over the folds), the size of the saved model, the time per
     prediction and the training time.
- 5. Filter by the hard limits and choose by the goal.
- 6. Train the winner on all records and return it.
+ 5. Combine the best model of every learner, up to three, into two more
+    candidates, voting and stacking, scored on the out-of-fold
+    predictions of the search without training of their own.
+ 6. Filter by the hard limits and choose by the goal.
+ 7. Tune the winner: [Config.Trials] configurations around it (depth,
+    learning rate, leaf size, L2 and subsample of trees; layer sizes,
+    learning rate, dropout and weight decay of networks; the L2 penalty of
+    linear models), compared on its folds with successive halving. One is
+    adopted only if it is more than one standard deviation better and
+    keeps the limits and the goal; [Report.Tuning] shows before and after.
+ 8. Train the winner on all records and return it.
 
 # Candidates
 
@@ -59,8 +72,12 @@ late" does the same.
 	network-s  a hidden layer of 16                      3
 	network-l  hidden layers of 64 and 32 (1,000 rows)   4
 	trees-l    up to 800 trees of depth 8 (300 rows)     5
+	voting     vote of the best of every learner         100
+	stacking   regression on their out-of-fold outputs   101
 
-[Config.Learners] restricts the kinds that compete. The rank orders the
+[Config.Learners] restricts the kinds that compete; [model.Combined] stands
+for the ensembles. An ensemble is as large and as slow as its members
+together. The rank orders the
 candidates from simple to complex for the goal Balanced.
 
 # Goals and limits
@@ -74,7 +91,8 @@ candidates from simple to complex for the goal Balanced.
 [Config.MaxSize], [Config.MaxLatency] and [Config.MaxTrainTime] are hard
 limits applied before the goal; if no candidate meets them, Fit returns
 [ErrNoModel] with the report. [Config.Budget] bounds the search: when it runs
-out, Fit chooses among the candidates measured on the most data.
+out, Fit chooses among the candidates measured on the most data, and the
+tuning stops.
 
 # Overriding the choices
 

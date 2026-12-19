@@ -30,9 +30,12 @@ const (
 	// interpretable baselines. They standardize internally, so numeric
 	// columns are not scaled, and they train on all records.
 	Linear
+	// Combined is the learner of an ensemble of models (see Ensemble). It
+	// is trained with TrainEnsemble, Vote or Stack, not with Train.
+	Combined
 )
 
-var learnerNames = [...]string{"network", "trees", "linear"}
+var learnerNames = [...]string{"network", "trees", "linear", "ensemble"}
 
 // String returns the name of the learner.
 func (l Learner) String() string {
@@ -42,8 +45,8 @@ func (l Learner) String() string {
 	return learnerNames[l]
 }
 
-// ParseLearner returns the learner with the given name ("network", "trees"
-// or "linear").
+// ParseLearner returns the learner with the given name ("network", "trees",
+// "linear" or "ensemble").
 func ParseLearner(name string) (Learner, error) {
 	i := slices.Index(learnerNames[:], name)
 	if i < 0 {
@@ -77,8 +80,12 @@ type Config struct {
 	// in one of the common formats, Duration for durations and Numeric for
 	// formatted numbers (1.234,56, 12 %, € 9,99, 5 kg), Vector for lists of
 	// numbers of the same length, Ordinal for levels of a known order
-	// (low/medium/high, S/M/L, never/sometimes/always), otherwise
-	// Categorical. For a kind set here, the format is still detected.
+	// (low/medium/high, S/M/L, never/sometimes/always), Email, URL, IP,
+	// Phone and PostalCode for addresses, numbers and codes that are split
+	// into their parts, Coordinates for latitude and longitude, otherwise
+	// Categorical. Unix timestamps are a Date and plain numbers or lists a
+	// PostalCode, Phone or Coordinates only in a column whose name says so.
+	// For a kind set here, the format is still detected.
 	Kinds map[string]Kind
 	// Levels sets the order of an Ordinal column, lowest first, for orders
 	// Train does not know, e.g. {"bronze", "silver", "gold"}. A column with
@@ -145,6 +152,8 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 		cfg.NoScaling = true // splits do not depend on the scale
 	case Linear:
 		cfg.NoScaling = true // the linear models standardize internally
+	case Combined:
+		return nil, nil, errors.New("model: train an ensemble with TrainEnsemble")
 	default:
 		return nil, nil, fmt.Errorf("model: invalid learner %v", cfg.Learner)
 	}
@@ -438,7 +447,7 @@ func DetectColumn(records []Record, name string, cfg Config) (Column, error) {
 	if !ok {
 		return detectColumn(records, name, cfg.Impute), nil
 	}
-	if kind < Numeric || kind > Vector {
+	if kind < Numeric || kind > lastKind {
 		return Column{}, fmt.Errorf("model: column %q has invalid kind %v", name, kind)
 	}
 	return fitFormat(records, name, kind, cfg.Impute)
@@ -498,10 +507,10 @@ func (m *Model) fitFormats(records []Record, idx []int) {
 func (m *Model) fitImpute(records []Record, idx []int) {
 	for k := range m.Columns {
 		c := &m.Columns[k]
-		if c.Kind == Categorical {
-			continue
+		if c.Kind == Categorical || splitKind(c.Kind) {
+			continue // text: a missing value encodes to zeros
 		}
-		if c.Kind == Vector {
+		if c.Kind == Vector || c.Kind == Coordinates {
 			c.fitFills(records, idx)
 			continue
 		}
@@ -524,23 +533,65 @@ func (m *Model) fitImpute(records []Record, idx []int) {
 // fitFills sets the fill values of a vector column to the median of every
 // position on the records idx and its indicator if values are missing.
 func (c *Column) fitFills(records []Record, idx []int) {
-	pos := make([][]float64, c.Size)
+	size := c.Size
+	if c.Kind == Coordinates {
+		size = 2
+	}
+	pos := make([][]float64, size)
 	for _, i := range idx {
 		s := records[i][c.Name]
 		if IsMissing(s) {
 			c.Indicator = true
 			continue
 		}
-		if v, ok := parseVector(s); ok && len(v) == c.Size {
+		v, ok := parseVector(s)
+		if c.Kind == Coordinates {
+			lat, lon, _, fits := parseCoordinates(s)
+			v, ok = []float64{lat, lon}, fits
+		}
+		if ok && len(v) == size {
 			for k, x := range v {
 				pos[k] = append(pos[k], x)
 			}
 		}
 	}
-	c.Fills = make([]float64, c.Size)
+	c.Fills = make([]float64, size)
 	for k := range pos {
 		c.Fills[k] = median(pos[k])
 	}
+}
+
+// frequent returns texts with every value replaced by "" that is not among
+// the max most frequent ones (ties broken by the value).
+func frequent(texts []string, max int) []string {
+	counts := map[string]int{}
+	for _, s := range texts {
+		counts[s]++
+	}
+	if len(counts) <= max {
+		return texts
+	}
+	values := make([]string, 0, len(counts))
+	for s := range counts {
+		values = append(values, s)
+	}
+	slices.SortFunc(values, func(a, b string) int {
+		if counts[a] != counts[b] {
+			return counts[b] - counts[a]
+		}
+		return strings.Compare(a, b)
+	})
+	keep := map[string]bool{}
+	for _, s := range values[:max] {
+		keep[s] = true
+	}
+	out := make([]string, len(texts))
+	for i, s := range texts {
+		if keep[s] {
+			out[i] = s
+		}
+	}
+	return out
 }
 
 // median returns the median of vals (sorting them), 0 for none.
@@ -558,25 +609,44 @@ func median(vals []float64) float64 {
 
 func (m *Model) fitEncoders(records []Record, idx []int, cfg Config) error {
 	for _, c := range m.Columns {
-		if c.Kind != Categorical {
-			continue
-		}
-		if m.Encoder == nil {
-			m.Encoder = encoders.New("model")
-			if cfg.Encoder != nil {
-				m.Encoder.Config = *cfg.Encoder
+		for k, key := range c.encoded() {
+			if m.Encoder == nil {
+				m.Encoder = encoders.New("model")
+				if cfg.Encoder != nil {
+					m.Encoder.Config = *cfg.Encoder
+				}
 			}
-		}
-		in := encoders.NewInput(encoders.String)
-		for _, i := range idx {
-			in.AddString(records[i][c.Name])
-		}
-		t := cfg.Encodings[c.Name]
-		if err := m.Encoder.Scan(c.Name, in, t); err != nil {
-			return fmt.Errorf("model: column %q: %w", c.Name, err)
-		}
-		if err := m.Encoder.Fit(c.Name, in); err != nil {
-			return fmt.Errorf("model: column %q: %w", c.Name, err)
+			in := encoders.NewInput(encoders.String)
+			if splitKind(c.Kind) {
+				texts := make([]string, len(idx))
+				for j, i := range idx {
+					_, parts, ok := c.splitValue(records[i][c.Name])
+					if !ok {
+						return fmt.Errorf("model: record %d: %w: column %q: %q is not %s", i, ErrInvalid, c.Name, records[i][c.Name], c.describe())
+					}
+					texts[j] = parts[k]
+				}
+				for _, s := range frequent(texts, m.Encoder.Config.DictionaryMaxEntries) {
+					in.AddString(s)
+				}
+			} else {
+				for _, i := range idx {
+					in.AddString(records[i][c.Name])
+				}
+			}
+			t := cfg.Encodings[c.Name]
+			if splitKind(c.Kind) {
+				// parts such as domains or networks are categories, one
+				// feature for each of the most frequent ones; the others
+				// encode to zeros like unknown values
+				t = encoders.StringDictionary
+			}
+			if err := m.Encoder.Scan(key, in, t); err != nil {
+				return fmt.Errorf("model: column %q: %w", key, err)
+			}
+			if err := m.Encoder.Fit(key, in); err != nil {
+				return fmt.Errorf("model: column %q: %w", key, err)
+			}
 		}
 	}
 	return nil

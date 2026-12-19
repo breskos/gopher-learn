@@ -53,12 +53,23 @@ reads it as the first [Kind] that fits all of its values that are not missing:
   - [Ordinal]: levels of a known order (low/medium/high, S/M/L/XL,
     never … always, strongly disagree … strongly agree, beginner … expert,
     German scales), as their position; [Config.Levels] sets other orders
+  - [Email], [URL], [IP], [Phone], [PostalCode]: e-mail addresses, web
+    addresses, IPv4 and IPv6 addresses, phone numbers and postal codes,
+    split into their parts (domain, host, network, country code, region,
+    encoded as categories) and flags (free mail, https, IPv6, private)
+  - [Coordinates]: latitude and longitude (52.52° N, 13.405° E), also as
+    the point on the unit sphere
+  - Unix timestamps in a column named like a time become a [Date], and
+    units of one quantity in one column (500 g, 1,2 kg) the number in the
+    base unit ([Column.Family])
   - [Categorical]: everything else, encoded by
     [github.com/breskos/gopher-learn/encoders] (tags, dictionary, words or
     n-grams, or [Config.Encodings])
 
-[Config.Kinds] overrides the detection, for example to read a postal code as
-a category. [DetectColumn] shows what Train would read, and [Column.Format]
+Plain numbers and lists that could be postal codes, phone numbers, times or
+coordinates are read as such only in a column whose name says so (plz, zip,
+phone, created_at, timestamp, location, …). [Config.Kinds] overrides the
+detection, for example to read a postal code as a category. [DetectColumn] shows what Train would read, and [Column.Format]
 describes its format in words ("DD.MM.YYYY hh:mm", "decimal comma, unit €",
 "low < medium < high").
 
@@ -72,6 +83,9 @@ describes its format in words ("DD.MM.YYYY hh:mm", "decimal comma, unit €",
     validation part.
   - [Linear]: linear regression or logistic regression on all records
     ([Config.Linear], [Config.Logistic]); the coefficients are in raw units.
+  - [Combined]: an [Ensemble] of models trained on the same records,
+    voting or stacking ([TrainEnsemble], [Vote], [Stack]); the meta model
+    of stacking learns from out-of-fold predictions.
 
 Numeric features are standardized for networks ([Config.Scale],
 [Config.NoScaling]); regression targets too. Trees and linear models need no

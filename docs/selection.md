@@ -40,6 +40,22 @@ You can also build the `[]tune.Candidate` list yourself.
 
 A `tune.Trial` holds the score of every fold, their mean and standard deviation and the number of epochs trained. A small standard deviation means the result is stable; if two candidates differ by less than their standard deviations, prefer the simpler one.
 
+### Trees and linear models
+
+`tune.SearchTrees` searches gradient-boosted trees and `tune.SearchLinear` the L2 penalty of linear regression (regression) or logistic regression (classification), on the same folds as `Search` with the same `Config.Seed`, so scores of networks, trees and linear models on one set can be compared directly:
+
+```go
+trees, err := tune.SearchTrees(ctx, data, tune.TreesSpace{
+	MaxDepth:     []int{3, 5, 7},
+	LearningRate: []float64{0.03, 0.1},
+	MinLeaf:      []int{10, 20},
+}.Random(8, rng), tune.Config{Seed: 1})
+lin, err := tune.SearchLinear(ctx, data, tune.LinearSpace{L2: []float64{0.01, 0.1, 1, 10}}.Grid(), tune.Config{Seed: 1})
+best := trees.Best() // best.Config is a gbdt.Config, best.Mean and best.Std its score
+```
+
+A `tune.TreesSpace` lists the number of rounds, depth, learning rate, leaf size, L2 and subsample to try; empty fields keep the default of `gbdt`, and `tune.TreesString` describes a configuration in one line. Trees stop early on `Config.ValidationRatio` of the training part, are not scaled and use their own seed per trial and fold; linear models train on the whole training part of every fold. Both return a `tune.Outcome` with one `tune.Scored` per configuration (scores per fold, mean, standard deviation, time), `Best` and `Ranked`. Train the chosen configuration with `gbdt.Fit` or `linear.FitRegression` / `FitLogistic`; on raw records, `auto.Fit` tunes its winner with these spaces (see [auto](auto.md#tuning-the-winner)).
+
 ### Metrics
 
 `Config.Metric` takes any `evaluation.Metric`. Predefined:
