@@ -1,7 +1,7 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
-## [0.13.0] Unreleased
+## [0.13.0] 2026-12-19
 
 Automatic model choice and encoding. See [docs/auto.md](docs/auto.md).
 

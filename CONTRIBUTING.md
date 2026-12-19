@@ -74,21 +74,6 @@ Branches are named after the roadmap version, for example `feat/v0.13-auto`, `re
 
 ## Releases
 
-Work follows the [roadmap](ROADMAP.md) one minor version at a time. The section of the next version describes what to build; while it is being built, its row in the overview says "in progress" and the changelog collects the changes under `## [X.Y.0] Unreleased`.
-
-1. Build the version on a feature branch with tests, documentation (a guide in `docs/`, README sections, the roadmap section marked "done"), data and an example. Merge it into `master` with a merge commit once CI passes.
-2. Open a release pull request `release/vX.Y.0` with the commit `:bookmark: release vX.Y.0`: replace `Unreleased` in the changelog heading with the date and set the version's row in the roadmap overview to "released".
-3. After merging, tag the merge commit with an annotated tag and push it:
-   ```
-   git tag -a vX.Y.0 -m "vX.Y.0: <theme>" <merge commit>
-   git push origin refs/tags/vX.Y.0
-   ```
-4. Check that the module proxy serves it: `GOPROXY=https://proxy.golang.org go list -m github.com/breskos/gopher-learn@vX.Y.0`.
-5. Create the GitHub release from the tag, titled `vX.Y.0 — <theme>`, with the version's changelog section as its notes; the newest version is marked as latest:
-   ```
-   gh release create vX.Y.0 --verify-tag --title "vX.Y.0 — <theme>" --notes-file notes.md --latest
-   ```
-
-If two versions are finished at the same time, release the older one first, so its tag does not contain the newer one. Published tags are not moved: the Go module proxy keeps their content forever.
+Work follows the [roadmap](ROADMAP.md) one minor version at a time. The section of the next version describes what to build; while it is being built, its row in the overview says "in progress" and the changelog collects the changes under `## [X.Y.0] Unreleased`. [RELEASING.md](RELEASING.md) lists every step of a release with the commands: checks, the data in gopher-learn-data, the feature and release pull requests, the tags, the Go module proxy and the announcements.
 
 By contributing, you agree that your contributions are licensed under the [Apache License 2.0](LICENSE).
