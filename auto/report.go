@@ -157,7 +157,7 @@ func (r *Report) String() string {
 	}
 	b.WriteString("\n\n")
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-	fmt.Fprintf(tw, "\tcandidate\tmodel\t%s\tsize\tlatency\ttraining\tpareto\tstatus\n", r.Metric)
+	_, _ = fmt.Fprintf(tw, "\tcandidate\tmodel\t%s\tsize\tlatency\ttraining\tpareto\tstatus\n", r.Metric)
 	for i, x := range r.Results {
 		mark := " "
 		if i == r.Winner {
@@ -177,7 +177,7 @@ func (r *Report) String() string {
 		if x.Pareto {
 			pareto = "yes"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", mark, x.Name, x.Description, score, size, lat, train, pareto, x.Status)
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", mark, x.Name, x.Description, score, size, lat, train, pareto, x.Status)
 	}
 	_ = tw.Flush()
 	b.WriteString("\n" + r.Reason + "\n")
@@ -206,10 +206,10 @@ func (p Profile) kinds() string {
 func (r *Report) writeEncodings(b *strings.Builder) {
 	fmt.Fprintf(b, "encode: compared with linear and trees-s on %d rows\n\n", r.Encodings[0].Rows)
 	tw := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
-	fmt.Fprintf(tw, "\tcolumn\tencoding\tfeatures\t%s\tprobe\tstatus\n", r.Metric)
+	_, _ = fmt.Fprintf(tw, "\tcolumn\tencoding\tfeatures\t%s\tprobe\tstatus\n", r.Metric)
 	for _, ce := range r.Encodings {
 		if len(ce.Trials) == 0 {
-			fmt.Fprintf(tw, " \t%s\t-\t-\t-\t-\t%s\n", ce.Column, ce.Status)
+			_, _ = fmt.Fprintf(tw, " \t%s\t-\t-\t-\t-\t%s\n", ce.Column, ce.Status)
 		}
 		for i, t := range ce.Trials {
 			mark, score, dims := " ", "-", "-"
@@ -226,7 +226,7 @@ func (r *Report) writeEncodings(b *strings.Builder) {
 			if i == len(ce.Trials)-1 && ce.Status != "" {
 				status = ce.Status
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", mark, ce.Column, t.Encoding, dims, score, t.Probe, status)
+			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", mark, ce.Column, t.Encoding, dims, score, t.Probe, status)
 		}
 	}
 	_ = tw.Flush()

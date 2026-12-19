@@ -761,7 +761,7 @@ func fitFormat(records []Record, name string, kind Kind, impute bool) (Column, e
 	seen := map[string]bool{}
 	for _, r := range records {
 		s := strings.TrimSpace(r[name])
-		if s != "" && !(impute && IsMissing(s)) && !seen[s] {
+		if s != "" && (!impute || !IsMissing(s)) && !seen[s] {
 			seen[s] = true
 			values = append(values, s)
 		}
