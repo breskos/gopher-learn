@@ -84,6 +84,10 @@ Work follows the [roadmap](ROADMAP.md) one minor version at a time. The section 
    git push origin refs/tags/vX.Y.0
    ```
 4. Check that the module proxy serves it: `GOPROXY=https://proxy.golang.org go list -m github.com/breskos/gopher-learn@vX.Y.0`.
+5. Create the GitHub release from the tag, titled `vX.Y.0 — <theme>`, with the version's changelog section as its notes; the newest version is marked as latest:
+   ```
+   gh release create vX.Y.0 --verify-tag --title "vX.Y.0 — <theme>" --notes-file notes.md --latest
+   ```
 
 If two versions are finished at the same time, release the older one first, so its tag does not contain the newer one. Published tags are not moved: the Go module proxy keeps their content forever.
 
