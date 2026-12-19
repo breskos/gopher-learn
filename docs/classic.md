@@ -11,6 +11,8 @@ Not every problem needs a neural network. The classic models train in millisecon
 
 All of them are pure Go, deterministic, safe for concurrent prediction, serialize to JSON (`persist.SaveRegression`, `SaveLogistic`, `SaveKMeans`, `SavePCA`) and validate what they load.
 
+To train linear or logistic regression on raw records (CSV rows with text columns) instead of a `learn.Set`, use `model.Train` with `Config.Learner: model.Linear` (see [models](model.md)): the result is a `model.Model` that is saved, served and exported to ONNX like networks and trees.
+
 ## Linear regression
 
 ```go

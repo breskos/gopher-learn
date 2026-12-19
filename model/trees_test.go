@@ -19,7 +19,7 @@ func TestTrainTrees(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h != nil || m.Network != nil || m.Trees == nil || m.Scaler != nil {
+	if h != nil || m.Network != nil || m.Trees == nil || m.Scaler != nil || m.Learner() != Trees {
 		t.Fatalf("history %v, network %v, scaler %v", h, m.Network, m.Scaler)
 	}
 	e, err := m.Evaluate(test, 0)

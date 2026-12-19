@@ -50,7 +50,7 @@ func newServer(m *model.Model, learn bool, save string, holdout int, logger *slo
 	s := &server{m: m}
 	if learn {
 		if m.Network == nil {
-			return nil, errors.New("-learn needs a network model; trees cannot learn online")
+			return nil, fmt.Errorf("-learn needs a network model; %v models cannot learn online", m.Learner())
 		}
 		cfg := service.DefaultConfig()
 		cfg.TargetScaler = m.TargetScaler
@@ -84,13 +84,9 @@ func newServer(m *model.Model, learn bool, save string, holdout int, logger *slo
 }
 
 func (s *server) info(w http.ResponseWriter, _ *http.Request) {
-	learner := "network"
-	if s.m.Trees != nil {
-		learner = "trees"
-	}
 	reply(w, http.StatusOK, map[string]any{
 		"task": s.m.Task.String(), "target": s.m.Target, "columns": s.m.Columns,
-		"labels": s.m.Labels(), "learner": learner, "learning": s.svc != nil,
+		"labels": s.m.Labels(), "learner": s.m.Learner().String(), "learning": s.svc != nil,
 	})
 }
 

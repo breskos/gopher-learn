@@ -20,6 +20,7 @@ var Folders = []struct{ Name, Purpose string }{
 	{"text", "Short texts for the string encoders (encoders.New with dictionary, split dictionary or n-grams)."},
 	{"loading", "Edge cases for the loaders: delimiters, ignored columns, missing values and sparse LIBSVM files."},
 	{"benchmark", "Larger files for performance measurements."},
+	{"auto", "Raw records for auto.Fit and gopher-learn auto: each data set is won by a different model or hides dates, prices, levels, tags or lists of numbers in text. Load them with model.LoadRecords."},
 }
 
 // All returns every data set, grouped by folder.
@@ -34,6 +35,7 @@ func All() []Dataset {
 		large(),
 	}
 	sets = append(sets, sensors()...)
+	sets = append(sets, autoSets()...)
 	rank := map[string]int{}
 	for i, f := range Folders {
 		rank[f.Name] = i
@@ -410,7 +412,7 @@ func messyMissing() Dataset {
 		Path:         "loading/missing-values.csv",
 		AllowMissing: true,
 		Description: "Like blobs but with 2 % empty fields. learn.Set.ReadCSV rejects it with a \"missing value\" error that names the column; " +
-			"it is the test case for a future imputation feature.",
+			"model.Config.Impute and auto.Fit fill the gaps with the median and add an indicator.",
 		Task:   nn.Classification,
 		Rows:   1_000,
 		Header: append(featureNames(4), "label"),

@@ -20,7 +20,7 @@ Until v1.0.0 minor versions may change the API; every breaking change is listed 
 | v0.10.0 | Production online learning | released |
 | v0.11.0 | Gradient-boosted trees | released |
 | v0.12.0 | Interop and tooling | released |
-| v0.13.0 | Automatic model choice | planned |
+| v0.13.0 | Automatic model choice and encoding | in progress |
 | v0.14.0 | WebAssembly and TinyGo | planned |
 | v0.15.0 | Developer experience | planned, after the technical work |
 | v1.0.0 | Stable API | planned |
@@ -123,9 +123,9 @@ Done, see [docs/interop.md](docs/interop.md):
 - **CLI:** `gopher-learn train data.csv` and `gopher-learn evaluate`, plus `predict` and `export`
 - **Serving:** `gopher-learn serve model.json` as an HTTP endpoint, with `-learn` for online learning through the `service` package
 
-## v0.13.0 — Automatic model choice
+## v0.13.0 — Automatic model choice and encoding
 
-Goal: hand gopher-learn a CSV file or records and a goal — accuracy, speed, size or a balance of them — and it trains several kinds of model, compares them fairly and returns the best fit for that goal, with a report that explains the choice. Users should not need to know whether their data is linear, needs trees or a network.
+Goal: hand gopher-learn a CSV file or records and a goal — accuracy, speed, size or a balance of them — and it trains several kinds of model, compares them fairly and returns the best fit for that goal, with a report that explains the choice. Users should not need to know whether their data is linear, needs trees or a network, nor how text, codes or gaps in their data should become features: they pour in raw records and get a finished encoding together with the fitting model.
 
 All building blocks exist: linear and logistic regression (v0.9), networks and `tune` (v0.5, v0.8), gradient-boosted trees (v0.11), `model.Model` for raw records, float32 networks (v0.7) and ONNX export (v0.12). What is missing is the part that lets them compete and decides.
 
@@ -166,17 +166,21 @@ gopher-learn auto data.csv -target price -goal size -budget 1m
 
 ### Requirements
 
-| ID | Requirement | Description |
-| --- | --- | --- |
-| FR-01 | Linear learner in `model.Model` | `model.Config.Learner = model.Linear` trains linear or logistic regression on raw records, so a linear winner is a `model.Model` too (persistence, serving and ONNX export included). |
-| FR-02 | Search for every learner | `tune` (or `auto`) searches trees and linear models, not only networks, on the same folds. |
-| FR-03 | Goals and limits | `Goal` (Accuracy, Speed, Size, Balanced), `Tolerance`, `MaxSize`, `MaxLatency`, `MaxTrainTime`, `Budget`, `Metric`, `Learners`. |
-| FR-04 | Successive halving | Candidates are pruned on growing subsets so large data sets stay within the budget. |
-| FR-05 | Report | Ranking, measurements, Pareto front and a readable reason for the choice. |
-| FR-06 | CLI | `gopher-learn auto data.csv -target … -goal … -budget …` writes the model and prints the report. |
-| NFR-01 | Deterministic | The same seed gives the same winner on any number of cores (as `tune` and `gbdt` already are). Latency is measured but only used for decisions when it differs clearly, so timing noise cannot flip the choice. |
-| NFR-02 | No leakage | Preprocessing is fitted inside each fold only; the final model never sees the test data of the comparison. |
-| NFR-03 | Bounded memory | Candidates are trained and dropped one after another per worker; the search keeps only scores and the current best models. |
+| ID | Requirement | Description | Status |
+| --- | --- | --- | --- |
+| FR-01 | Linear learner in `model.Model` | `model.Config.Learner = model.Linear` trains linear or logistic regression on raw records, so a linear winner is a `model.Model` too (persistence, serving and ONNX export included). | done: `model.Linear`, `Model.Learner` |
+| FR-02 | Search for every learner | `tune` (or `auto`) searches trees and linear models, not only networks, on the same folds. | done in `auto`: all learners on the same stratified folds through `model.Train` |
+| FR-03 | Goals and limits | `Goal` (Accuracy, Speed, Size, Balanced), `Tolerance`, `MaxSize`, `MaxLatency`, `MaxTrainTime`, `Budget`, `Metric`, `Learners`. | done |
+| FR-04 | Successive halving | Candidates are pruned on growing subsets so large data sets stay within the budget. | done: up to four rounds, each on three times the rows of the one before (at least 500), the last on all rows, keeping the best third and every candidate close to the best |
+| FR-05 | Report | Ranking, measurements, Pareto front and a readable reason for the choice. | done: `auto.Report` |
+| FR-06 | CLI | `gopher-learn auto data.csv -target … -goal … -budget …` writes the model and prints the report. | done |
+| FR-07 | Encoding per column | For every column, the suitable encodings are compared on the same folds (text: dictionary, words, TF-IDF, hashing, character n-grams; whole numbers with few values: number or category codes) and the one that separates the data best is kept; `Config.Encodings` fixes encoders. | done: two probes (linear, small trees) on up to 3,000 rows; best score, among those within one standard deviation the fewest features; `Report.Encodings` |
+| FR-08 | Missing values | Missing numbers (empty, NA, ?) do not stop the search: they are filled from the training part of each fold, and the gap itself becomes a feature. | done: `model.Config.Impute` (median plus indicator), always on in `auto`; `gopher-learn train -impute` |
+| FR-09 | Formats in text | Dates, times, durations, yes/no and formatted numbers (decimal comma, thousands separators, percent, currency, units) hidden in text columns are recognized and turned into features; IDs and constant columns are left out. | done: `model.Date`, `Duration`, `Boolean`, `Column.Decimal`/`Unit`, detected when every value fits; `auto` leaves out IDs, running numbers and constant columns |
+| FR-10 | Orders, tags and lists in text | Levels of a known or given order (low/medium/high, S/M/L), tag lists (a; b; c) and lists of numbers (embeddings) are recognized and encoded as positions, one feature per tag and one per number. | done: `model.Ordinal` with `Column.Levels` and `Config.Levels`, `model.Vector` with `Column.Size` and `Column.Fills`, `encoders.StringTags`; `auto` compares ordinal against categories and offers tags |
+| NFR-01 | Deterministic | The same seed gives the same winner on any number of cores (as `tune` and `gbdt` already are). Latency is measured but only used for decisions when it differs clearly, so timing noise cannot flip the choice. | done: scores and choice do not depend on the workers; latencies within 1.5× count as equal |
+| NFR-02 | No leakage | Preprocessing is fitted inside each fold only; the final model never sees the test data of the comparison. | done: `model.Train` per fold |
+| NFR-03 | Bounded memory | Candidates are trained and dropped one after another per worker; the search keeps only scores and the current best models. | done: one model per candidate (first fold) for size and latency |
 
 ### Data and example
 
@@ -185,10 +189,19 @@ gopher-learn auto data.csv -target price -goal size -budget 1m
 - If needed, a new synthetic data set in gopher-learn-data with a purely linear relation (for the "linear wins" case).
 - A guide `docs/auto.md`.
 
+Status: implemented in the [`auto`](auto) package and `gopher-learn auto`, see [docs/auto.md](docs/auto.md). Deviations from the plan:
+
+- Friedman #1 goes to trees only with the full 20,000 rows of the catalog; on a few thousand rows the small network wins, because the function is smooth. The example and the tests use loan decisions from rules on numbers and categories for "trees win" instead.
+- The data for "linear wins" and "trees win" is generated (`synth.LinearRecords`, `synth.RulesRecords`) instead of taken from the existing catalog; together with the reviews, orders and tickets it is in the new folder `auto` of gopher-learn-data, so `gopher-learn auto` can be tried on files.
+- No float32 networks among the candidates: `model.Model` holds float64 networks; the guide shows how to convert the chosen network.
+- Added during the release: the encoding of every column is chosen like the model (FR-07), missing numbers are imputed (FR-08) and formats, orders, tags and lists hidden in text are read (FR-09, FR-10), so the whole of gopher-learn-data runs through `auto.Fit`. The quality tests check that free text gets a word encoding (`synth.ReviewsRecords`), that `loading/missing-values.csv` trains and that the formats of the files in `auto` survive the round trip through CSV; `gopher-learn train` and `auto` take `-levels`.
+
 ### Not in this release
 
 - Ensembles of several models (stacking, voting).
 - Automatic feature engineering (interactions, polynomial features).
+- Further formats (planned as stage 3): e-mail addresses, URLs, IP addresses, phone numbers, postal codes and coordinates split into their parts, Unix timestamps and mixed units in one column.
+- Pretrained text embeddings; the text encoders count words or character n-grams.
 - Searching hyperparameters of the winner beyond the predefined sizes; `tune` stays available for that.
 
 ## v0.14.0 — WebAssembly and TinyGo

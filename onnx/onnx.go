@@ -219,14 +219,19 @@ func Regression(w io.Writer, m *linear.Regression) error {
 	if m == nil || m.Validate() != nil {
 		return errors.New("onnx: invalid linear regression")
 	}
+	g := newGraph("linear-regression", len(m.Weights), m.Features)
+	g.regression(m, "input")
+	return write(w, g, "linear-regression")
+}
+
+// regression adds a linear regression on x with the output "value".
+func (g *graph) regression(m *linear.Regression, x string) {
 	d := len(m.Weights)
-	g := newGraph("linear-regression", d, m.Features)
-	g.op("Gemm", "value", []string{"input",
+	g.op("Gemm", "value", []string{x,
 		g.constant("W", []int64{1, int64(d)}, m.Weights),
 		g.constant("B", []int64{1}, []float64{m.Bias})},
 		attr{name: "transB", kind: attrInt, i: 1})
 	g.outputs = []valueInfo{{name: "value", elem: typeFloat, width: 1}}
-	return write(w, g, "linear-regression")
 }
 
 // Logistic writes a logistic regression as ONNX.
@@ -234,18 +239,24 @@ func Logistic(w io.Writer, m *linear.Logistic) error {
 	if m == nil || m.Validate() != nil {
 		return errors.New("onnx: invalid logistic regression")
 	}
+	g := newGraph("logistic-regression", len(m.Weights[0]), m.Features)
+	g.logistic(m, "input")
+	return write(w, g, "logistic-regression")
+}
+
+// logistic adds a logistic regression on x with the outputs
+// "probabilities" and "label".
+func (g *graph) logistic(m *linear.Logistic, x string) {
 	k, d := len(m.Labels), len(m.Weights[0])
 	flat := make([]float64, 0, k*d)
 	for _, row := range m.Weights {
 		flat = append(flat, row...)
 	}
-	g := newGraph("logistic-regression", d, m.Features)
-	z := g.op("Gemm", "", []string{"input",
+	z := g.op("Gemm", "", []string{x,
 		g.constant("W", []int64{int64(k), int64(d)}, flat),
 		g.constant("B", []int64{int64(k)}, m.Biases)},
 		attr{name: "transB", kind: attrInt, i: 1})
 	g.classify(g.op("Softmax", "", []string{z}, attr{name: "axis", kind: attrInt, i: 1}), m.Labels)
-	return write(w, g, "logistic-regression")
 }
 
 // float32Below returns the largest float32 that is not above v. A tree
@@ -354,8 +365,11 @@ func (g *graph) link(scores string, outputs int) string {
 // Model writes a model as ONNX. The input holds the numeric columns in the
 // order of m.Columns; the scaling of inputs and regression targets is part
 // of the graph, so the ONNX model takes and returns raw values. Models with
-// categorical columns cannot be exported, because their encoders have no
-// ONNX equivalent.
+// categorical, date, duration or boolean columns or missing-value
+// indicators cannot be exported, because their encoders have no ONNX
+// equivalent; the input of a formatted numeric column (12 %, € 9,99) is the
+// plain number. The fill values of
+// imputation are not part of the graph: it needs every input.
 func Model(w io.Writer, m *model.Model) error {
 	if m == nil {
 		return errors.New("onnx: nil model")
@@ -366,7 +380,10 @@ func Model(w io.Writer, m *model.Model) error {
 	var names []string
 	for _, c := range m.Columns {
 		if c.Kind != model.Numeric {
-			return fmt.Errorf("onnx: column %q is categorical; only models with numeric columns can be exported", c.Name)
+			return fmt.Errorf("onnx: column %q is %v; only models with numeric columns can be exported", c.Name, c.Kind)
+		}
+		if c.Indicator {
+			return fmt.Errorf("onnx: column %q has a missing-value indicator, which the ONNX graph cannot compute", c.Name)
 		}
 		names = append(names, c.Name)
 	}
@@ -376,7 +393,8 @@ func Model(w io.Writer, m *model.Model) error {
 	if sc := m.Scaler; sc != nil {
 		x = g.scale(x, sc)
 	}
-	if m.Trees != nil {
+	switch {
+	case m.Trees != nil:
 		s := g.trees(m.Trees, x)
 		if m.Task == nn.Regression {
 			g.op("Identity", "value", []string{s})
@@ -384,6 +402,12 @@ func Model(w io.Writer, m *model.Model) error {
 		} else {
 			g.classify(g.link(s, m.Trees.Outputs), m.Trees.Labels)
 		}
+		return write(w, g, "model")
+	case m.Linear != nil:
+		g.regression(m.Linear, x)
+		return write(w, g, "model")
+	case m.Logistic != nil:
+		g.logistic(m.Logistic, x)
 		return write(w, g, "model")
 	}
 	out, err := g.layers(m.Network, x)

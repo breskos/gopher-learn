@@ -38,6 +38,7 @@ Encoders are saved and loaded with `persist.SaveEncoder` and `persist.LoadEncode
 | `StringHashing` | string | Hashing trick: every token adds ±1 to one of `HashDimensions` dimensions. No vocabulary, so new words in a stream are encoded too |
 | `StringTFIDF` | string | Token counts weighted by inverse document frequency, unit length; keeps the `TFIDFMaxTerms` terms occurring in most texts |
 | `FloatCategories` | floats | One-hot per dimension for numbers that are category codes (at most `CategoriesMax` per dimension) |
+| `StringTags` | string | Multi-hot over the tags of lists such as `go; machine learning; web`, split at the semicolon, bar or comma found in most values; a tag of several words stays one feature |
 
 Strings are normalized before encoding: they are lowercased and every run of characters that are not letters or digits becomes a single space. Unicode letters such as umlauts are kept. Unknown strings, tokens, n-grams or category codes encode to zeros.
 
@@ -47,10 +48,11 @@ For streams, `StringHashing` is the safest choice: its size never changes and it
 
 For float input `Automatic` selects `FloatExact`. For strings the heuristics in `Config` decide:
 
-1. `StringDictionary` if there are at most `DictionaryMaxEntries` distinct strings with at most `DictionaryMaxTokens` tokens each,
-2. `StringSplitDictionary` if there are fewer than `SplitDictionaryMaxEntries` distinct tokens,
-3. `StringNGrams` if no string is longer than `NGramMaxLength` characters,
-4. `DefaultStringEncoder` otherwise.
+1. `StringTags` if the strings look like tag lists (`encoders.LooksLikeTags`: a separator in at least a tenth of them, parts of up to three words that repeat in different combinations),
+2. `StringDictionary` if there are at most `DictionaryMaxEntries` distinct strings with at most `DictionaryMaxTokens` tokens each,
+3. `StringSplitDictionary` if there are fewer than `SplitDictionaryMaxEntries` distinct tokens,
+4. `StringNGrams` if no string is longer than `NGramMaxLength` characters,
+5. `DefaultStringEncoder` otherwise.
 
 ## Config
 

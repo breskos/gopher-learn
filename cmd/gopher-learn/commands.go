@@ -77,8 +77,9 @@ func train(args []string, stdout, stderr io.Writer) error {
 	fs := flags("train", "<data.csv>", stderr)
 	target := fs.String("target", "", "column to predict (required)")
 	task := fs.String("task", "auto", "classification, regression or auto (numbers with more than 20 distinct values are regression)")
-	learner := fs.String("learner", "network", "network or trees (gradient-boosted trees)")
+	learner := fs.String("learner", "network", "network, trees (gradient-boosted trees) or linear (linear or logistic regression)")
 	ignore := fs.String("ignore", "", "comma-separated columns that are not inputs, e.g. IDs")
+	impute := fs.Bool("impute", false, "fill missing values of columns that are not text (empty, NA, ?) with the median of the column and add an indicator")
 	out := fs.String("out", "model.json", "file to write the model to")
 	test := fs.Float64("test", 0.2, "share of rows held out to report the quality; 0 trains on all rows")
 	seed := fs.Uint64("seed", 1, "random seed; the same seed gives the same model")
@@ -88,6 +89,7 @@ func train(args []string, stdout, stderr io.Writer) error {
 	depth := fs.Int("depth", 6, "trees: maximum depth")
 	rate := fs.Float64("rate", 0, "learning rate; 0 uses 0.01 for networks and 0.05 for trees")
 	sep := fs.String("comma", ",", "field delimiter of the CSV file")
+	lv := levelsFlag(fs)
 	pos, err := parse(fs, args, 1)
 	if err != nil {
 		return err
@@ -103,7 +105,7 @@ func train(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	cfg := model.Config{Target: *target, Ignore: list(*ignore), Rand: rand.New(rand.NewPCG(*seed, *seed^0x5eed))}
+	cfg := model.Config{Target: *target, Ignore: list(*ignore), Impute: *impute, Levels: lv, Rand: rand.New(rand.NewPCG(*seed, *seed^0x5eed))}
 	switch *task {
 	case "auto":
 		if cfg.Task, err = detectTask(records, *target); err != nil {
@@ -119,12 +121,14 @@ func train(args []string, stdout, stderr io.Writer) error {
 	if cfg.Learner, err = model.ParseLearner(*learner); err != nil {
 		return err
 	}
-	if cfg.Learner == model.Trees {
+	switch cfg.Learner {
+	case model.Linear:
+	case model.Trees:
 		cfg.Trees = gbdt.Config{Trees: *trees, MaxDepth: *depth, LearningRate: *rate, Seed: *seed}
 		if *rate == 0 {
 			cfg.Trees.LearningRate = 0.05
 		}
-	} else {
+	default:
 		cfg.HiddenActivation = nn.Tanh
 		for _, h := range list(*hidden) {
 			n, err := strconv.Atoi(h)
@@ -160,11 +164,18 @@ func train(args []string, stdout, stderr io.Writer) error {
 	}
 	cols := make([]string, len(m.Columns))
 	for i, c := range m.Columns {
-		cols[i] = fmt.Sprintf("%s (%v)", c.Name, c.Kind)
+		if f := c.Format(); f != "" {
+			cols[i] = fmt.Sprintf("%s (%v, %s)", c.Name, c.Kind, f)
+		} else {
+			cols[i] = fmt.Sprintf("%s (%v)", c.Name, c.Kind)
+		}
 	}
 	_, _ = fmt.Fprintf(stdout, "trained in %v, saved %s\ninputs: %s\n", took, *out, strings.Join(cols, ", "))
-	if m.Trees != nil {
+	switch {
+	case m.Trees != nil:
 		_, _ = fmt.Fprintf(stdout, "trees: %d rounds\n", m.Trees.Rounds)
+	case m.Logistic != nil && !m.Logistic.Converged:
+		_, _ = fmt.Fprintf(stdout, "logistic regression: not converged after %d iterations\n", m.Logistic.Iterations)
 	}
 	if len(testSet) == 0 {
 		return nil

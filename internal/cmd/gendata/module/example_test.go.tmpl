@@ -103,3 +103,23 @@ func Example_loading() {
 	// has missing values: true
 	// sparse rows with at most 10 values
 }
+
+// Auto: raw records whose columns hold text such as levels, tags and
+// lists of numbers, for auto.Fit and gopher-learn auto.
+func Example_auto() {
+	d, _ := synthetic.Lookup("auto/tickets.csv")
+	var first synthetic.Record
+	_ = d.Read(".", func(r synthetic.Record) error {
+		if first.Values == nil {
+			first = r
+		}
+		return nil
+	})
+	fmt.Println("columns hold text:", d.Text)
+	fmt.Println("features:", d.Features())
+	fmt.Println("tier of the first ticket is a level:", first.Values["tier"] != "")
+	// Output:
+	// columns hold text: true
+	// features: [priority size experience tier tags embedding]
+	// tier of the first ticket is a level: true
+}

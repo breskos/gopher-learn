@@ -1,16 +1,3 @@
-// Command gopher-learn trains, evaluates, exports and serves models from
-// CSV files.
-//
-//	gopher-learn train data.csv -target price            # writes model.json
-//	gopher-learn train data.csv -target label -learner trees
-//	gopher-learn evaluate model.json test.csv
-//	gopher-learn predict model.json new.csv > predictions.csv
-//	gopher-learn export model.json -out model.onnx
-//	gopher-learn serve model.json -addr :8080 [-learn]
-//
-// Install it with
-//
-//	go install github.com/breskos/gopher-learn/cmd/gopher-learn@latest
 package main
 
 import (
@@ -27,6 +14,7 @@ const usage = `gopher-learn trains, evaluates, exports and serves models from CS
 
 Usage:
   gopher-learn train <data.csv> -target <column> [flags]   train a model and save it as JSON
+  gopher-learn auto <data.csv> -target <column> [flags]    choose the best model for a goal and save it
   gopher-learn evaluate <model.json> <data.csv>           measure a model on labeled data
   gopher-learn predict <model.json> <data.csv>            write predictions as CSV
   gopher-learn export <model.json> -out <model.onnx>      export a model to ONNX
@@ -55,6 +43,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 	switch cmd {
 	case "train":
 		return train(rest, stdout, stderr)
+	case "auto":
+		return autoCmd(rest, stdout, stderr)
 	case "evaluate":
 		return evaluate(rest, stdout, stderr)
 	case "predict":
@@ -123,4 +113,30 @@ func list(s string) []string {
 		}
 	}
 	return out
+}
+
+// levels collects -levels flags of the form column=low,medium,high, one per
+// column, into the order of the levels of every column.
+type levels map[string][]string
+
+func (l levels) String() string { return "" }
+
+func (l levels) Set(s string) error {
+	name, vals, ok := strings.Cut(s, "=")
+	name = strings.TrimSpace(name)
+	if !ok || name == "" || len(list(vals)) < 2 {
+		return fmt.Errorf("want column=level1,level2,… with at least two levels, got %q", s)
+	}
+	if _, dup := l[name]; dup {
+		return fmt.Errorf("levels of %q given twice", name)
+	}
+	l[name] = list(vals)
+	return nil
+}
+
+// levelsFlag adds the -levels flag to fs.
+func levelsFlag(fs *flag.FlagSet) levels {
+	l := levels{}
+	fs.Var(l, "levels", "order of the levels of a column, lowest first, e.g. tier=bronze,silver,gold; repeat for more columns")
+	return l
 }

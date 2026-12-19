@@ -33,6 +33,7 @@ func TestAllModelsRoundTrip(t *testing.T) {
 		{StringHashing, strs, Value{String: "red truck"}, 256},
 		{StringTFIDF, strs, Value{String: "red car"}, 5},
 		{FloatCategories, floats, Value{Floats: []float64{1, 4, 3}}, 7},
+		{StringTags, strs, Value{String: "red car"}, 3},
 	}
 	for _, c := range cases {
 		t.Run(c.typ.String(), func(t *testing.T) {

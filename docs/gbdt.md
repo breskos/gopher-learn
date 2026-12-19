@@ -92,5 +92,5 @@ What makes it fast and small:
 
 ## Limits
 
-- Missing values are not supported (like in the rest of gopher-learn): impute them before.
+- Missing values are not supported by `gbdt` itself: impute them before, or train a `model.Model` with `Config.Impute` (median plus a missing-value indicator, which trees split on).
 - Trees cannot extrapolate: beyond the range of the training data, the prediction stays constant.

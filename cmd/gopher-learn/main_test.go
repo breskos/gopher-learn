@@ -61,6 +61,8 @@ func TestTrainEvaluatePredictExport(t *testing.T) {
 		{"reg-net", "y", "regression", "network", "R² 0.99"},
 		{"cls-trees", "class", "auto", "trees", "accuracy 0.9"},
 		{"cls-net", "class", "classification", "network", "accuracy 0.9"},
+		{"reg-linear", "y", "regression", "linear", "R² 0.99"},
+		{"cls-linear", "class", "classification", "linear", "accuracy 0.9"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ignore := "id,class,city"
@@ -99,6 +101,27 @@ func TestTrainEvaluatePredictExport(t *testing.T) {
 	out, err := cli(t, "predict", filepath.Join(dir, "cls-trees.json"), data, "-comma", ";", "-keep=false")
 	if err != nil || !strings.HasPrefix(out, "prediction,p_high,p_low\n") {
 		t.Fatalf("predict: %v\n%.80s", err, out)
+	}
+
+	// missing numbers fail without -impute and are filled with it
+	raw, _ := os.ReadFile(data)
+	lines := strings.Split(string(raw), "\n")
+	for i := 1; i < len(lines); i += 7 {
+		if f := strings.Split(lines[i], ";"); len(f) == 6 {
+			f[1] = ""
+			lines[i] = strings.Join(f, ";")
+		}
+	}
+	gaps := filepath.Join(dir, "gaps.csv")
+	if err := os.WriteFile(gaps, []byte(strings.Join(lines, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"train", gaps, "-target", "y", "-learner", "linear", "-ignore", "id,class,city", "-comma", ";", "-out", filepath.Join(dir, "gaps.json")}
+	if out, err := cli(t, args...); err == nil || !strings.Contains(out+err.Error(), "missing value") {
+		t.Fatalf("without -impute: %v\n%s", err, out)
+	}
+	if out, err := cli(t, append(args, "-impute")...); err != nil || !strings.Contains(out, "R² 0.") {
+		t.Fatalf("with -impute: %v\n%s", err, out)
 	}
 }
 
@@ -282,5 +305,119 @@ func TestServe(t *testing.T) {
 	m, _ := persist.LoadModel(trees)
 	if _, err := newServer(m, true, "", 0, slog.New(slog.DiscardHandler)); err == nil {
 		t.Fatal("learning trees")
+	}
+}
+
+func TestAuto(t *testing.T) {
+	dir := t.TempDir()
+	data := writeCSV(t, dir, 600, true)
+	m := filepath.Join(dir, "auto.json")
+	out, err := cli(t, "auto", data, "-target", "y", "-ignore", "id,class", "-comma", ";", "-learners", "linear,trees",
+		"-folds", "3", "-goal", "size", "-max-size", "64KB", "-max-latency", "1s", "-budget", "1m", "-out", m)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	t.Log(out)
+	for _, want := range []string{"comparing models on 600 rows", "regression", "goal size", "* ", "chosen", "saved " + m + " (linear)"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in\n%s", want, out)
+		}
+	}
+	if out, err = cli(t, "evaluate", m, data, "-comma", ";"); err != nil || !strings.Contains(out, "R² 0.99") {
+		t.Fatalf("evaluate: %v\n%s", err, out)
+	}
+	// classification with a chosen metric
+	if out, err = cli(t, "auto", data, "-target", "class", "-ignore", "id,y", "-comma", ";", "-learners", "linear", "-folds", "3",
+		"-task", "classification", "-metric", "macro-f1", "-out", filepath.Join(dir, "c.json")); err != nil || !strings.Contains(out, "macro-f1") {
+		t.Fatalf("classification: %v\n%s", err, out)
+	}
+	// no model meets the limits: the report is printed anyway
+	out, err = cli(t, "auto", data, "-target", "y", "-ignore", "id,class", "-comma", ";", "-learners", "linear", "-folds", "3", "-max-size", "10", "-task", "regression")
+	if err == nil || !strings.Contains(out, "larger than MaxSize") {
+		t.Fatalf("limit: %v\n%s", err, out)
+	}
+	for name, args := range map[string][]string{
+		"no target":   {"auto", data},
+		"goal":        {"auto", data, "-target", "y", "-goal", "cheap"},
+		"task":        {"auto", data, "-target", "y", "-task", "ranking"},
+		"size":        {"auto", data, "-target", "y", "-max-size", "big"},
+		"metric":      {"auto", data, "-target", "y", "-metric", "fun"},
+		"learner":     {"auto", data, "-target", "y", "-learners", "forest"},
+		"no file":     {"auto", filepath.Join(dir, "none.csv"), "-target", "y"},
+		"no argument": {"auto", "-target", "y"},
+	} {
+		if _, err := cli(t, args...); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	for in, want := range map[string]int{"500": 500, "64KB": 65536, "1.5 mb": 3 << 19, "10b": 10} {
+		if got, err := parseSize(in); err != nil || got != want {
+			t.Errorf("parseSize(%q) = %d, %v", in, got, err)
+		}
+	}
+	if _, err := parseSize("-1KB"); err == nil {
+		t.Error("negative size")
+	}
+}
+
+func TestLevels(t *testing.T) {
+	dir := t.TempDir()
+	var b strings.Builder
+	b.WriteString("tier,spend,churn\n")
+	for i := range 300 {
+		tier := []string{"bronze", "silver", "gold"}[i%3]
+		churn := "no"
+		if i%3 == 0 && i%2 == 0 {
+			churn = "yes"
+		}
+		fmt.Fprintf(&b, "%s,%d,%s\n", tier, i%17, churn)
+	}
+	data := filepath.Join(dir, "tiers.csv")
+	if err := os.WriteFile(data, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := cli(t, "train", data, "-target", "churn", "-learner", "linear", "-levels", "tier=bronze,silver,gold", "-out", filepath.Join(dir, "m.json"))
+	if err != nil || !strings.Contains(out, "bronze < silver < gold") {
+		t.Fatalf("train: %v\n%s", err, out)
+	}
+	out, err = cli(t, "auto", data, "-target", "churn", "-learners", "linear", "-folds", "3", "-levels", "tier=bronze, silver, gold", "-out", filepath.Join(dir, "a.json"))
+	if err != nil || !strings.Contains(out, "tier (ordinal, bronze < silver < gold)") {
+		t.Fatalf("auto: %v\n%s", err, out)
+	}
+	for name, args := range map[string][]string{
+		"one level":     {"train", data, "-target", "churn", "-levels", "tier=gold"},
+		"no column":     {"train", data, "-target", "churn", "-levels", "=a,b"},
+		"twice":         {"auto", data, "-target", "churn", "-levels", "tier=a,b", "-levels", "tier=c,d"},
+		"unknown level": {"train", data, "-target", "churn", "-levels", "tier=bronze,gold"},
+		"no such":       {"auto", data, "-target", "churn", "-levels", "plan=a,b"},
+	} {
+		if _, err := cli(t, args...); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// TestDocumentation checks that the command documentation (doc.go) names
+// every command and every flag, so the page on pkg.go.dev stays complete.
+func TestDocumentation(t *testing.T) {
+	src, err := os.ReadFile("doc.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(src)
+	for _, cmd := range []string{"train", "auto", "evaluate", "predict", "export", "serve"} {
+		if !strings.Contains(doc, "# "+strings.ToUpper(cmd[:1])+cmd[1:]+"\n") {
+			t.Errorf("no section for %s", cmd)
+		}
+		out, _ := cli(t, cmd, "-h")
+		for _, line := range strings.Split(out, "\n") {
+			if !strings.HasPrefix(line, "  -") {
+				continue
+			}
+			name, _, _ := strings.Cut(strings.TrimPrefix(line, "  "), " ")
+			if !strings.Contains(doc, name+" ") && !strings.Contains(doc, name+",") && !strings.Contains(doc, name+":") {
+				t.Errorf("%s: flag %s is not documented", cmd, name)
+			}
+		}
 	}
 }

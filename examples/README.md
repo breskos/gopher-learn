@@ -41,6 +41,10 @@ Using the data from the Sonar example, this example shows you how to use it in o
 
 Trains gradient-boosted trees on synthetic data sets (spirals, imbalanced classes, Friedman #1, unscaled features) and compares them with linear and logistic regression. Needs no data files. See [boosted-trees](boosted-trees) and [docs/gbdt.md](../docs/gbdt.md).
 
+## Automatic model choice
+
+Lets `auto.Fit` choose the encoding and between linear models, trees and networks of several sizes for nine differently structured data sets, free text, missing values, formats, orders, tags and number lists hidden in text included: a different kind of model wins each time, and the report says why. Needs no data files. See [auto](auto) and [docs/auto.md](../docs/auto.md).
+
 ## Online service (production online learning)
 
 Trains a model on the history of an event log, then runs it as a live service with delayed, wrong and corrupt feedback, corrections and a concept drift, and compares it with the frozen model. Also serves the model over HTTP. Needs no data files. See [online-service](online-service) and [docs/service.md](../docs/service.md).

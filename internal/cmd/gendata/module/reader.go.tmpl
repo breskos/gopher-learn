@@ -1,7 +1,7 @@
 // Package synthetic reads the synthetic data sets of gopher-learn-data.
 //
 // The data sets are grouped by purpose in folders (classification,
-// regression, online, text, loading, benchmark). Datasets lists every file
+// regression, online, service, text, loading, benchmark, auto). Datasets lists every file
 // with its metadata; Read streams the rows of a file.
 //
 // The package only uses the standard library. To train models on the data,
@@ -38,7 +38,7 @@ const (
 type Dataset struct {
 	// Path is the file path relative to this folder, e.g. "online/abrupt-drift.csv".
 	Path string
-	// Folder is the purpose of the data set: classification, regression, online, service, text, loading or benchmark.
+	// Folder is the purpose of the data set: classification, regression, online, service, text, loading, benchmark or auto.
 	Folder      string
 	Description string
 	// Task is "classification" or "regression".
@@ -60,6 +60,9 @@ type Dataset struct {
 	// RawTarget marks regression files whose target is in raw units
 	// instead of [0, 1].
 	RawTarget bool
+	// Text marks CSV files whose feature columns hold text such as dates,
+	// prices, levels, tags or lists; Read returns them in Record.Values.
+	Text bool
 }
 
 // Lookup returns the data set with the given path.
@@ -98,8 +101,10 @@ func (d Dataset) Features() []string {
 // Record is one row of a data set.
 type Record struct {
 	// Features holds the feature values of CSV rows in the order of
-	// Dataset.Features. Empty fields are NaN.
+	// Dataset.Features. Empty fields are NaN. It is empty for Text files.
 	Features []float64
+	// Values holds the feature columns of Text files by name, as written.
+	Values map[string]string
 	// Sparse holds the values of LIBSVM rows by 1-based index.
 	Sparse map[int]float64
 	// Text holds the text of phrase rows.
@@ -180,12 +185,17 @@ func (d Dataset) readCSV(r io.Reader, fn func(Record) error) error {
 			return fmt.Errorf("%s: %w", d.Path, err)
 		}
 		r := Record{Features: make([]float64, 0, len(features)), Ignored: map[string]string{}}
+		if d.Text {
+			r.Values = make(map[string]string, len(features))
+		}
 		for i, name := range header {
 			switch {
 			case name == d.Target:
 				r.Target = rec[i]
 			case slices.Contains(d.Ignore, name):
 				r.Ignored[name] = rec[i]
+			case d.Text:
+				r.Values[name] = rec[i]
 			case rec[i] == "":
 				r.Features = append(r.Features, math.NaN())
 			default:

@@ -20,6 +20,7 @@ Neural networks in pure Go, with no dependencies outside the standard library. F
 - Gradient-boosted decision trees: histogram-based, deterministic, on all cores; usually the strongest model for tabular data
 - Classic models as fast, exact baselines: linear and logistic regression, k-means clustering and PCA
 - Model selection and explainability: grid and random hyperparameter search with cross-validation, permutation feature importance
+- Automatic model choice and encoding: raw records in, a finished model out. Dates, durations, yes/no, formatted numbers, levels, tag lists and number lists hidden in text (14.03.2026 08:30, 35 min, ja/nein, € 1.234,50, 12 %, 2,5 kg, low/medium/high, go; ml, [0.12, -0.5]) are read as such, IDs and constant columns left out, and every other column gets the encoding that separates the data best (dictionary, words, TF-IDF, hashing or n-grams for text, numbers or codes for integers, missing values filled), then linear models, trees and networks of several sizes compete on the same folds, and the best fit for accuracy, size, speed or simplicity wins, with a report that explains why
 - Versioned JSON persistence for models, networks, data sets, online learners, encoders and scalers
 - ONNX export for networks, trees and linear models, and a `gopher-learn` command to train, evaluate, export and serve models from CSV files
 
@@ -69,6 +70,17 @@ u, _ := s.Feedback(p.ID, "bought") // a second call with the same ID corrects th
 
 Feedback passes an outlier filter, trains a shadow copy together with a replay mini-batch and clipped gradients, and the shadow copy only goes live if it does as well as the live model on the reference set; otherwise it is rolled back. A concept drift raises the learning rate and a warning. The [example](examples/online-service) replays realistic event logs with late, wrong and corrupt feedback and a drift: after the drift the service is at 89.9 % accuracy, the frozen model at 63.7 %.
 
+## Automatic model choice
+
+Not sure whether your data needs a linear model, trees or a network? Let them compete ([guide](docs/auto.md), [example](examples/auto)):
+
+```go
+m, report, err := auto.Fit(ctx, records, auto.Config{Target: "price", Goal: auto.Size, Budget: time.Minute})
+fmt.Print(report) // ranking, size, latency, Pareto front and why the winner was chosen
+```
+
+First formats hidden in text are read, IDs left out, every column gets the encoding that separates the data best, and missing values are filled with the median plus an indicator. Every candidate is then cross-validated on the same folds with preprocessing fitted inside each fold; successive halving keeps large data sets within the budget. On rule-like business data small trees win, on a linear relation linear regression, on curved spirals a network. `gopher-learn auto data.csv -target price -goal size` does the same on the command line.
+
 ## Command line and ONNX
 
 Train, evaluate and serve without writing Go, and run the models anywhere ONNX runs ([guide](docs/interop.md)):
@@ -77,6 +89,7 @@ Train, evaluate and serve without writing Go, and run the models anywhere ONNX r
 go install github.com/breskos/gopher-learn/cmd/gopher-learn@latest
 
 gopher-learn train houses.csv -target price -learner trees   # R², RMSE, MAE on a held-out part
+gopher-learn auto houses.csv -target price -goal size        # compare all kinds and sizes, keep the best fit
 gopher-learn serve model.json -addr :8080                     # POST /predict {"area": 84, "rooms": 3}
 gopher-learn export model.json -out model.onnx                # for ONNX Runtime in Python, C#, Java, JS
 ```
@@ -126,11 +139,12 @@ Requires Go 1.24 or newer.
 | [`cluster`](cluster) | k-means clustering |
 | [`pca`](pca) | Principal component analysis |
 | [`tune`](tune) | Hyperparameter search with cross-validation |
+| [`auto`](auto) | Automatic model choice and encoding: linear, trees or network, by goal |
 | [`explain`](explain) | Permutation feature importance |
 | [`encoders`](encoders) | Feature encoding for strings and float vectors |
 | [`persist`](persist) | Save and load everything as JSON |
 | [`onnx`](onnx) | Export models to ONNX |
-| [`cmd/gopher-learn`](cmd/gopher-learn) | Command line: train, evaluate, predict, export, serve |
+| [`cmd/gopher-learn`](cmd/gopher-learn) | Command line: train, auto, evaluate, predict, export, serve |
 
 ## Quickstart
 
@@ -172,7 +186,7 @@ func main() {
 }
 ```
 
-Numeric columns are scaled, text columns are encoded, and the network trains with Adam and early stopping. Use `model.Config{Task: nn.Regression}` to predict numbers. See [Models](docs/model.md).
+Numbers, dates and other formats in text become scaled features, text columns are encoded, and the network trains with Adam and early stopping. Use `model.Config{Task: nn.Regression}` to predict numbers. See [Models](docs/model.md).
 
 ### Using the engine
 
@@ -245,6 +259,7 @@ label, err := net.Classify([]float64{0, 1})
 - [Gradient-boosted trees](docs/gbdt.md)
 - [Classic models](docs/classic.md)
 - [Model selection](docs/selection.md)
+- [Automatic model choice](docs/auto.md)
 - [Explainability](docs/explain.md)
 - [Performance](docs/performance.md)
 - [Embedded systems](docs/embedded.md)
