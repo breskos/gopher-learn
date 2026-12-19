@@ -43,9 +43,12 @@ type Result struct {
 
 // Rung describes one round of successive halving.
 type Rung struct {
-	Rows       int `json:"rows"`
+	// Rows is the number of records of the round.
+	Rows int `json:"rows"`
+	// Candidates is the number of candidates that started the round.
 	Candidates int `json:"candidates"`
-	Finished   int `json:"finished"`
+	// Finished is the number that completed it within the budget.
+	Finished int `json:"finished"`
 }
 
 // EncodingTrial is one encoding tried for a column.
@@ -66,9 +69,11 @@ type EncodingTrial struct {
 
 // ColumnEncoding describes how the encoding of a column was chosen.
 type ColumnEncoding struct {
+	// Column is the name of the column.
 	Column string `json:"column"`
 	// Rows is the number of records the encodings were compared on.
-	Rows   int             `json:"rows"`
+	Rows int `json:"rows"`
+	// Trials lists every encoding that was tried, in the order tried.
 	Trials []EncodingTrial `json:"trials"`
 	// Chosen is the index of the chosen trial, -1 if none could be chosen
 	// (Status tells why) and the default encoding is used.
@@ -78,15 +83,21 @@ type ColumnEncoding struct {
 
 // Report is the outcome of Fit.
 type Report struct {
+	// Profile describes the data and what was read from it.
 	Profile Profile `json:"profile"`
-	Metric  string  `json:"metric"`
-	Higher  bool    `json:"higher"`
-	Goal    Goal    `json:"goal"`
-	Folds   int     `json:"folds"`
+	// Metric names the score the candidates were compared by, e.g.
+	// "balanced-accuracy"; Higher reports whether larger is better.
+	Metric string `json:"metric"`
+	Higher bool   `json:"higher"`
+	// Goal is the goal the winner was chosen by.
+	Goal Goal `json:"goal"`
+	// Folds is the number of cross-validation folds.
+	Folds int `json:"folds"`
 	// Encodings lists the columns with more than one possible encoding and
 	// how it was chosen; the other columns use their only encoding.
 	Encodings []ColumnEncoding `json:"encodings,omitempty"`
-	Rungs     []Rung           `json:"rungs"`
+	// Rungs describes the rounds of successive halving.
+	Rungs []Rung `json:"rungs"`
 	// Stopped reports that the budget ended the search early.
 	Stopped bool `json:"stopped,omitempty"`
 	// Results lists every candidate from simple to complex.
@@ -96,7 +107,8 @@ type Report struct {
 	Winner int `json:"winner"`
 	Best   int `json:"best"`
 	// Reason explains the choice in one sentence.
-	Reason   string        `json:"reason"`
+	Reason string `json:"reason"`
+	// Duration is the time of the whole of Fit, the final training included.
 	Duration time.Duration `json:"duration"`
 }
 

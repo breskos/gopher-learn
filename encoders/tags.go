@@ -18,8 +18,10 @@ var tagSeparators = []string{";", "|", ","}
 // StringSplitDictionary, a tag of several words ("machine learning") stays
 // one feature.
 type TagsModel struct {
-	Separator string   `json:"separator"`
-	Tags      []string `json:"tags"`
+	// Separator splits a value into tags: ";", "|" or ",".
+	Separator string `json:"separator"`
+	// Tags holds the distinct normalized tags, one feature each.
+	Tags []string `json:"tags"`
 
 	lookup map[string]int
 }

@@ -24,9 +24,11 @@ type Prequential struct {
 	// Errors holds the recent per-sample errors in a ring buffer: 0 or 1
 	// for classification, the absolute error for regression.
 	Errors []float64 `json:"errors"`
-	Next   int       `json:"next"`
-	Sum    float64   `json:"sum"`
-	SumSq  float64   `json:"sum_sq"`
+	// Next is the position in Errors that the next result overwrites.
+	Next int `json:"next"`
+	// Sum and SumSq are the sum and the sum of squares of Errors.
+	Sum   float64 `json:"sum"`
+	SumSq float64 `json:"sum_sq"`
 }
 
 // NewPrequential returns a prequential evaluation with a window of the

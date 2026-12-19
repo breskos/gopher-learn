@@ -14,19 +14,30 @@ import (
 // Network32 has a compact binary encoding (MarshalBinary) that loads
 // without reflection or a JSON parser, which suits embedded targets.
 type Network32 struct {
+	// Layers holds the hidden layers and the output layer, in order.
 	Layers []*Layer32
+	// Labels names the outputs of a classifier.
 	Labels []string
 }
 
 // Layer32 is a dense layer with float32 weights.
 type Layer32 struct {
-	Inputs, Outputs int
-	Weights         []float32 // Outputs × Inputs, row-major
-	Biases          []float32
-	Activation      Activation
+	// Inputs is the size of the layer's input.
+	Inputs int
+	// Outputs is the number of neurons.
+	Outputs int
+	// Weights holds Outputs × Inputs weights, row-major.
+	Weights []float32
+	// Biases holds one bias per neuron.
+	Biases []float32
+	// Activation is applied to every neuron's output.
+	Activation Activation
 	// Norm enables layer normalization with Gain and Shift.
-	Norm        bool
-	Gain, Shift []float32
+	Norm bool
+	// Gain scales the normalized values, one per neuron.
+	Gain []float32
+	// Shift is added to the scaled values, one per neuron.
+	Shift []float32
 }
 
 // Float32 returns an inference-only float32 copy of the network.

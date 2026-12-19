@@ -1,16 +1,3 @@
-// Package explain measures which inputs a trained model relies on.
-//
-// Permutation feature importance shuffles the values of one feature across
-// the samples, which breaks its relation to the target while keeping its
-// distribution, and measures how much the model gets worse. A feature the
-// model ignores costs nothing when shuffled; an important one costs a lot.
-// It works for any model and needs no retraining, but it should be
-// computed on data the model was not trained on.
-//
-//	imp, err := explain.Permutation(network, testSet, explain.Config{})
-//	for _, f := range imp {
-//		fmt.Printf("%-10s %.3f ± %.3f\n", f.Feature, f.Mean, f.Std)
-//	}
 package explain
 
 import (

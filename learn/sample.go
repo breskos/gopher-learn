@@ -1,4 +1,3 @@
-// Package learn holds labeled data sets used to train and evaluate networks.
 package learn
 
 import (
@@ -13,11 +12,17 @@ import (
 // filled in when the sample is added to a Set. For regression, Value is the
 // target and Output is set to [Value].
 type Sample struct {
+	// Vector holds the feature values.
 	Vector []float64 `json:"vector"`
+	// Output is the target vector the network learns: one-hot for
+	// classification, [Value] for regression.
 	Output []float64 `json:"output"`
-	Label  string    `json:"label,omitempty"`
-	Class  int       `json:"class"`
-	Value  float64   `json:"value,omitempty"`
+	// Label is the class name (classification).
+	Label string `json:"label,omitempty"`
+	// Class is the index of Label in Set.Labels (classification).
+	Class int `json:"class"`
+	// Value is the target value (regression).
+	Value float64 `json:"value,omitempty"`
 }
 
 // NewClassificationSample creates a sample for classification.

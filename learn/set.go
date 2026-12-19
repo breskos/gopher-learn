@@ -21,12 +21,14 @@ var (
 
 // Set is a collection of samples for one task.
 type Set struct {
+	// Task is classification or regression; it decides how targets are read.
 	Task nn.Task `json:"task"`
 	// Labels holds the class labels in the order of the network outputs.
 	Labels []string `json:"labels,omitempty"`
 	// Features optionally names the features, e.g. from a CSV header.
-	Features []string  `json:"features,omitempty"`
-	Samples  []*Sample `json:"samples"`
+	Features []string `json:"features,omitempty"`
+	// Samples holds the data points in the order they were added.
+	Samples []*Sample `json:"samples"`
 
 	index map[uint64]int // number of samples per feature vector key
 }

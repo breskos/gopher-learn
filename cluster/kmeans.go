@@ -1,11 +1,3 @@
-// Package cluster groups unlabeled data. KMeans finds k groups whose
-// members are close to the group's center.
-//
-//	m, labels, err := cluster.Fit(points, cluster.Config{K: 4})
-//	group, err := m.Predict(newPoint)
-//
-// k-means measures plain Euclidean distances, so standardize features on
-// different scales first (learn.FitScaler).
 package cluster
 
 import (
@@ -27,9 +19,11 @@ type KMeans struct {
 	// Inertia is the sum of squared distances of the training points to
 	// their centroid; lower means tighter clusters.
 	Inertia float64 `json:"inertia"`
-	// Iterations and Converged describe the best run.
-	Iterations int  `json:"iterations"`
-	Converged  bool `json:"converged"`
+	// Iterations is the number of iterations of the best run.
+	Iterations int `json:"iterations"`
+	// Converged reports whether the best run ended because no point
+	// changed its cluster, not at MaxIter.
+	Converged bool `json:"converged"`
 }
 
 // Config configures Fit.

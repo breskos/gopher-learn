@@ -11,7 +11,9 @@ import (
 
 // Data holds inputs and target vectors for Fit.
 type Data struct {
+	// X holds the input vectors.
 	X [][]float64
+	// Y holds the target vectors, one per input.
 	Y [][]float64
 }
 
@@ -73,12 +75,18 @@ type FitConfig struct {
 
 // EpochStats describes one finished epoch.
 type EpochStats struct {
-	Epoch        int           `json:"epoch"`
-	LearningRate float64       `json:"learning_rate"`
-	TrainLoss    float64       `json:"train_loss"`
-	ValLoss      float64       `json:"val_loss"`
-	HasVal       bool          `json:"has_val"`
-	Duration     time.Duration `json:"duration"`
+	// Epoch counts from 1.
+	Epoch int `json:"epoch"`
+	// LearningRate is the rate used in this epoch, after the schedule.
+	LearningRate float64 `json:"learning_rate"`
+	// TrainLoss is the mean loss on the training data.
+	TrainLoss float64 `json:"train_loss"`
+	// ValLoss is the mean loss on the validation data, if HasVal.
+	ValLoss float64 `json:"val_loss"`
+	// HasVal reports whether validation data was given.
+	HasVal bool `json:"has_val"`
+	// Duration is the wall time of the epoch.
+	Duration time.Duration `json:"duration"`
 }
 
 // StopReason tells why Fit ended.
@@ -93,11 +101,13 @@ const (
 
 // History records the course of a training run.
 type History struct {
+	// Epochs holds the statistics of every epoch that ran.
 	Epochs []EpochStats `json:"epochs"`
 	// BestEpoch is the epoch with the lowest validation loss (or training
 	// loss without validation data); its weights are in the network.
-	BestEpoch int        `json:"best_epoch"`
-	Stop      StopReason `json:"stop"`
+	BestEpoch int `json:"best_epoch"`
+	// Stop says why training ended.
+	Stop StopReason `json:"stop"`
 }
 
 // Fit trains the network on train and returns the training history. If val

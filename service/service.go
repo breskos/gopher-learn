@@ -1,30 +1,3 @@
-// Package service runs a network as a production online learning service:
-// it serves live predictions, receives the true labels or values later, and
-// keeps learning from them without risking the live model.
-//
-// The data flow of one event:
-//
-//	Predict(x)               → event ID and live prediction; x is parked
-//	Feedback(id, label)      → the parked x gets its label (or Value for regression)
-//	  outlier filter         → implausible feedback is rejected
-//	  replay buffer          → the labeled sample is stored under its ID
-//	  online update          → the new sample plus a replay mini-batch,
-//	                           with gradient clipping, on a shadow copy
-//	  drift check            → the error of the live prediction feeds a drift
-//	                           detector; a drift raises the learning rate
-//	                           for a while and reports a warning
-//	every PublishEvery updates:
-//	  guardrail              → the shadow copy is scored on a reference set
-//	  live swap or rollback  → better or equal: it becomes the live model;
-//	                           worse: the shadow copy is reset to the live one
-//
-// Feedback for an event that was already labeled is a correction: the
-// stored sample is replaced and trained on again.
-//
-// Predictions never wait for training. The live model is an immutable copy
-// behind an atomic pointer; training changes only the shadow copy, and a
-// new version is published by swapping the pointer. Predict is safe to
-// call from any number of goroutines, also while feedback is processed.
 package service
 
 import (
@@ -61,7 +34,10 @@ var (
 
 // Range is a closed interval of valid values.
 type Range struct {
-	Min, Max float64
+	// Min is the smallest valid value.
+	Min float64
+	// Max is the largest valid value.
+	Max float64
 }
 
 // Contains reports whether v lies in the range.
@@ -321,12 +297,15 @@ func (c Config) validate(task nn.Task, net *nn.Network) error {
 // Version is a published network. Its network is never trained and may be
 // used for predictions directly, but must not be modified.
 type Version struct {
-	Number  int
+	// Number counts the published versions, from 1.
+	Number int
+	// Network is the published network; do not modify it.
 	Network *nn.Network
 	// Score is the guardrail score on the reference set (NaN without one).
 	Score float64
 	// Updates is the number of updates the version includes.
-	Updates   int
+	Updates int
+	// Published is the time the version went live.
 	Published time.Time
 }
 

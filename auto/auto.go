@@ -1,39 +1,3 @@
-// Package auto chooses the model for a data set. It trains linear models,
-// gradient-boosted trees and networks of several sizes on raw records,
-// compares them fairly with cross-validation and returns the one that fits
-// a goal best: the most accurate, the smallest or fastest that is about as
-// good, or the simplest that is about as good. A report explains the
-// choice.
-//
-//	m, report, err := auto.Fit(ctx, records, auto.Config{Target: "price", Goal: auto.Size})
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Print(report) // ranking, measurements and why the winner was chosen
-//	err = persist.SaveModel("model.json", m)
-//
-// Fit works in six steps:
-//
-//  1. Profile the data (rows, columns, task, class balance), recognize
-//     dates, times, durations, yes/no and formatted numbers (1.234,56,
-//     12 %, € 9,99, 5 kg) in text, leave out IDs and columns with a single
-//     value, pick the metric and drop candidates that cannot win, such as
-//     large networks on a few hundred rows.
-//  2. Choose the encoding of every column: for text, the encoder of the
-//     encoders package that separates the data best (dictionary, words,
-//     TF-IDF, hashing or character n-grams), for whole numbers with few
-//     values whether they are numbers or category codes. Missing numbers are
-//     filled with the median of the column, and an indicator feature tells
-//     the model that a value was missing.
-//  3. Cross-validate every candidate on the same stratified folds with
-//     model.Train, so encoders and scalers are fitted on the training part
-//     of every fold only. With successive halving, all candidates start on a
-//     small part of the data and only the best move on to more data.
-//  4. Measure every remaining candidate: the score (mean and standard
-//     deviation over the folds), the size of the saved model, the time per
-//     prediction and the training time.
-//  5. Filter by the hard limits and choose by the goal.
-//  6. Train the winner on all records and return it as a model.Model.
 package auto
 
 import (

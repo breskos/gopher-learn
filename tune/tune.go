@@ -1,23 +1,3 @@
-// Package tune searches for good hyperparameters with k-fold
-// cross-validation.
-//
-// Describe the values to try in a Space, turn it into candidates with
-// Space.Grid (every combination) or Space.Random (a sample of them) and
-// evaluate them with Search:
-//
-//	space := tune.Space{
-//		Hidden:       [][]int{{16}, {32}, {32, 16}},
-//		LearningRate: []float64{0.003, 0.01, 0.03},
-//		Dropout:      []float64{0, 0.2},
-//	}
-//	res, err := tune.Search(ctx, data, space.Grid(), tune.Config{Metric: evaluation.MacroF1})
-//	best := res.Best()
-//	network, scaler, err := tune.Fit(ctx, data, best.Candidate, tune.Config{})
-//
-// All candidates are evaluated on the same folds. The scaler is fitted on
-// the training part of every fold only, so no information leaks from the
-// test part. Trials run in parallel; the result does not depend on the
-// number of workers.
 package tune
 
 import (
@@ -39,13 +19,20 @@ import (
 
 // Candidate is one hyperparameter configuration.
 type Candidate struct {
-	Hidden           []int         `json:"hidden"`
+	// Hidden holds the sizes of the hidden layers.
+	Hidden []int `json:"hidden"`
+	// HiddenActivation is the activation of the hidden layers.
 	HiddenActivation nn.Activation `json:"hidden_activation"`
-	LearningRate     float64       `json:"learning_rate"`
-	BatchSize        int           `json:"batch_size"`
-	Dropout          float64       `json:"dropout,omitempty"`
-	WeightDecay      float64       `json:"weight_decay,omitempty"`
-	LayerNorm        bool          `json:"layer_norm,omitempty"`
+	// LearningRate is the learning rate of the optimizer (Config.Optimizer).
+	LearningRate float64 `json:"learning_rate"`
+	// BatchSize is the mini-batch size.
+	BatchSize int `json:"batch_size"`
+	// Dropout is the share of hidden outputs dropped in training.
+	Dropout float64 `json:"dropout,omitempty"`
+	// WeightDecay is decoupled L2 regularization.
+	WeightDecay float64 `json:"weight_decay,omitempty"`
+	// LayerNorm enables layer normalization in the hidden layers.
+	LayerNorm bool `json:"layer_norm,omitempty"`
 }
 
 // String describes the candidate in one line.
@@ -71,13 +58,20 @@ func (c Candidate) String() string {
 // uses one default value: one hidden layer of 32 neurons, tanh, learning
 // rate 0.01, batch size 32, no dropout, no weight decay, no layer norm.
 type Space struct {
-	Hidden           [][]int
+	// Hidden lists layer layouts to try, e.g. {16}, {32, 16}.
+	Hidden [][]int
+	// HiddenActivation lists the activations of the hidden layers to try.
 	HiddenActivation []nn.Activation
-	LearningRate     []float64
-	BatchSize        []int
-	Dropout          []float64
-	WeightDecay      []float64
-	LayerNorm        []bool
+	// LearningRate lists the learning rates to try.
+	LearningRate []float64
+	// BatchSize lists the mini-batch sizes to try.
+	BatchSize []int
+	// Dropout lists the dropout rates to try.
+	Dropout []float64
+	// WeightDecay lists the weight decays to try.
+	WeightDecay []float64
+	// LayerNorm lists whether to try with and without layer normalization.
+	LayerNorm []bool
 }
 
 func or[T any](v []T, def T) []T {
@@ -199,6 +193,7 @@ type Config struct {
 
 // Trial is the cross-validated result of one candidate.
 type Trial struct {
+	// Candidate is the evaluated configuration.
 	Candidate Candidate `json:"candidate"`
 	// Scores holds the metric per fold.
 	Scores []float64 `json:"scores"`
@@ -206,14 +201,17 @@ type Trial struct {
 	Mean float64 `json:"mean"`
 	Std  float64 `json:"std"`
 	// Epochs holds the number of epochs trained per fold.
-	Epochs   []int         `json:"epochs"`
+	Epochs []int `json:"epochs"`
+	// Duration is the time of all folds together.
 	Duration time.Duration `json:"duration"`
 }
 
 // Result is the outcome of Search.
 type Result struct {
+	// Metric names the score the trials were compared by.
 	Metric string `json:"metric"`
-	Higher bool   `json:"higher"`
+	// Higher reports whether larger scores are better.
+	Higher bool `json:"higher"`
 	// Trials are in the order of the candidates.
 	Trials []Trial `json:"trials"`
 	// BestIndex is the index of the best trial.

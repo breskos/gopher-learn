@@ -1,15 +1,3 @@
-// Package linear provides linear and logistic regression: fast, exact,
-// interpretable baselines for tabular data.
-//
-// Both models standardize the features internally, so the regularization
-// treats all features alike and training is numerically stable, and they
-// report their coefficients in the units of the original features.
-//
-//	reg, err := linear.FitRegression(set, linear.RegressionConfig{L2: 0.01})
-//	y, err := reg.Predict(x)
-//
-//	clf, err := linear.FitLogistic(set, linear.LogisticConfig{})
-//	label, err := clf.Classify(x)
 package linear
 
 import (
@@ -99,7 +87,8 @@ type Regression struct {
 	// Weights are the coefficients in the units of the original features:
 	// the change of y per unit of the feature.
 	Weights []float64 `json:"weights"`
-	Bias    float64   `json:"bias"`
+	// Bias is the intercept: the prediction when every feature is zero.
+	Bias float64 `json:"bias"`
 	// Features names the inputs, if the training set had names.
 	Features []string `json:"features,omitempty"`
 }

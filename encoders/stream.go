@@ -15,6 +15,7 @@ import (
 // to one of Size dimensions. It has no vocabulary, so it keeps working on
 // words it has never seen, and its size is fixed, which suits streams.
 type HashingModel struct {
+	// Size is the number of features (Config.HashDimensions).
 	Size int `json:"size"`
 }
 
@@ -56,8 +57,10 @@ func (m *HashingModel) Dimensions() int { return m.Size }
 // by their inverse document frequency in the fitted texts, normalized to
 // unit length. Frequent, uninformative words get low weights.
 type TFIDFModel struct {
-	Terms []string  `json:"terms"`
-	IDF   []float64 `json:"idf"`
+	// Terms holds the kept words, one feature each.
+	Terms []string `json:"terms"`
+	// IDF holds the inverse document frequency of every term.
+	IDF []float64 `json:"idf"`
 
 	lookup map[string]int
 }

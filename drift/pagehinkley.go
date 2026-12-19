@@ -19,10 +19,15 @@ type PageHinkley struct {
 	// Default 30.
 	MinSamples int `json:"min_samples"`
 
-	Count int     `json:"count"`
-	Mean  float64 `json:"mean"`
-	Sum   float64 `json:"sum"`
-	Min   float64 `json:"min"`
+	// Count is the number of values since the last reset.
+	Count int `json:"count"`
+	// Mean is their running mean.
+	Mean float64 `json:"mean"`
+	// Sum is the faded accumulated deviation from the mean.
+	Sum float64 `json:"sum"`
+	// Min is the smallest Sum so far; drift is signaled when Sum - Min
+	// exceeds Threshold.
+	Min float64 `json:"min"`
 }
 
 // NewPageHinkley returns a Page-Hinkley test with the default parameters.

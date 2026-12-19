@@ -19,6 +19,7 @@ import (
 
 // Profile describes the data.
 type Profile struct {
+	// Rows is the number of records.
 	Rows int `json:"rows"`
 	// Numeric, Categorical, Dates, Durations, Booleans, Ordinals and
 	// Vectors count the input
@@ -33,8 +34,9 @@ type Profile struct {
 	Missing     int `json:"missing"` // missing values in the input columns
 	// MissingNumbers is the number of missing values in the columns that
 	// are not categorical, which are filled with the median of the column.
-	MissingNumbers int     `json:"missing_numbers,omitempty"`
-	Task           nn.Task `json:"task"`
+	MissingNumbers int `json:"missing_numbers,omitempty"`
+	// Task is the task detected from the target, or the one set in Config.
+	Task nn.Task `json:"task"`
 	// Classes is the number of classes (classification only).
 	Classes int `json:"classes,omitempty"`
 	// Balance is the share of the rarest class divided by the share every
@@ -51,13 +53,17 @@ type Profile struct {
 
 // IgnoredColumn is a column Fit leaves out, and why.
 type IgnoredColumn struct {
-	Name   string `json:"name"`
+	// Name is the column name.
+	Name string `json:"name"`
+	// Reason says why it was left out, e.g. "a single value".
 	Reason string `json:"reason"`
 }
 
 // ColumnProfile describes one input column.
 type ColumnProfile struct {
-	Name string     `json:"name"`
+	// Name is the column name.
+	Name string `json:"name"`
+	// Kind is what the values were read as.
 	Kind model.Kind `json:"kind"`
 	// Format is the detected format, as model.Column.Format writes it:
 	// the layout of a date ("DD.MM.YYYY hh:mm"), or the decimal separator

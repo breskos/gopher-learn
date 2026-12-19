@@ -1,5 +1,3 @@
-// Package evaluation measures the quality of classification and regression
-// networks: confusion matrix, per-class metrics and distance to the target.
 package evaluation
 
 import (
@@ -13,11 +11,15 @@ import (
 
 // Evaluation collects predictions and derives metrics from them.
 type Evaluation struct {
+	// Task is classification or regression.
 	Task nn.Task `json:"task"`
 	// Confusion counts predictions: Confusion[actual][predicted].
 	Confusion map[string]map[string]int `json:"confusion,omitempty"`
-	Correct   int                       `json:"correct"`
-	Wrong     int                       `json:"wrong"`
+	// Correct counts right predictions: the right class, or a regression
+	// error within Threshold.
+	Correct int `json:"correct"`
+	// Wrong counts the other predictions.
+	Wrong int `json:"wrong"`
 	// TotalDistance is the summed half squared error between outputs and targets.
 	TotalDistance float64 `json:"total_distance"`
 	// Threshold is the maximum absolute error a regression prediction may
@@ -26,11 +28,17 @@ type Evaluation struct {
 
 	// Labels holds the class labels in the order of the network outputs.
 	Labels []string `json:"labels,omitempty"`
-	// Regression sums for MAE, RMSE and R².
-	Count       int     `json:"count,omitempty"`
+	// Count is the number of regression predictions; the sums below are
+	// the running totals behind MAE, RMSE and R², so evaluations can be
+	// saved and continued.
+	Count int `json:"count,omitempty"`
+	// SumAbsError sums |actual - predicted|.
 	SumAbsError float64 `json:"sum_abs_error,omitempty"`
-	SumSqError  float64 `json:"sum_sq_error,omitempty"`
-	SumActual   float64 `json:"sum_actual,omitempty"`
+	// SumSqError sums (actual - predicted)².
+	SumSqError float64 `json:"sum_sq_error,omitempty"`
+	// SumActual sums the actual values.
+	SumActual float64 `json:"sum_actual,omitempty"`
+	// SumActualSq sums the squared actual values.
 	SumActualSq float64 `json:"sum_actual_sq,omitempty"`
 
 	// scores and classes hold the network outputs of classification

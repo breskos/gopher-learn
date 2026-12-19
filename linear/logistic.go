@@ -16,16 +16,20 @@ import (
 // probability of class k is proportional to exp(Weights[k] · x + Biases[k]).
 // With two classes it is the classic logistic regression.
 type Logistic struct {
+	// Labels names the classes in the order of Weights and Probabilities.
 	Labels []string `json:"labels"`
 	// Weights holds one row per class in the units of the original
 	// features: a larger weight raises the probability of that class.
 	Weights [][]float64 `json:"weights"`
-	Biases  []float64   `json:"biases"`
+	// Biases holds the intercept of every class.
+	Biases []float64 `json:"biases"`
 	// Features names the inputs, if the training set had names.
 	Features []string `json:"features,omitempty"`
-	// Iterations and Converged describe the optimization.
-	Iterations int  `json:"iterations"`
-	Converged  bool `json:"converged"`
+	// Iterations is the number of L-BFGS iterations.
+	Iterations int `json:"iterations"`
+	// Converged reports whether the gradient fell below the tolerance
+	// before MaxIter.
+	Converged bool `json:"converged"`
 }
 
 // LogisticConfig configures FitLogistic.
