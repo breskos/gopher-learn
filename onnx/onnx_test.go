@@ -372,3 +372,68 @@ func TestErrors(t *testing.T) {
 		t.Fatal("float32Below")
 	}
 }
+
+// TestUnitFamily exports a model whose column mixes g and kg: the graph
+// takes the weight in grams and predicts what the model predicts from the
+// text.
+func TestUnitFamily(t *testing.T) {
+	var rs []model.Record
+	for i := range 60 {
+		grams := 100 + 37*i
+		w := fmt.Sprintf("%d g", grams)
+		if i%2 == 1 {
+			w = strings.Replace(fmt.Sprintf("%.3f kg", float64(grams)/1000), ".", ",", 1)
+		}
+		rs = append(rs, model.Record{"weight": w, "y": fmt.Sprint(3 + 0.002*float64(grams))})
+	}
+	m, _, err := model.Train(context.Background(), rs, model.Config{Target: "y", Task: nn.Regression, Learner: model.Linear})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := m.Columns[0]; c.Family != "mass" || c.Unit != "g" {
+		t.Fatalf("column %+v", c)
+	}
+	var b bytes.Buffer
+	if err := Model(&b, m); err != nil {
+		t.Fatal(err)
+	}
+	inputs := [][]float64{{250}, {1200}, {800}}
+	texts := []string{"250 g", "1,2 kg", "0,8 kg"}
+	got := decodeModel(t, b.Bytes()).run(t, inputs)["value"]
+	for r, s := range texts {
+		p, err := m.Predict(model.Record{"weight": s})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := math.Abs(got.row(r)[0] - p.Value); d > 1e-4 {
+			t.Errorf("%s: onnx %v, model %v", s, got.row(r)[0], p.Value)
+		}
+		if want := 3 + 0.002*inputs[r][0]; math.Abs(p.Value-want) > 1e-6 {
+			t.Errorf("%s: %v, want %v", s, p.Value, want)
+		}
+	}
+	// ensembles are not exported yet
+	other, _, err := model.Train(context.Background(), rs, model.Config{Target: "y", Task: nn.Regression, Learner: model.Linear, Linear: linear.RegressionConfig{L2: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vote, err := model.Vote([]*model.Model{m, other}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Model(&b, vote); err == nil || !strings.Contains(err.Error(), "voting ensembles") {
+		t.Fatalf("ensemble: %v", err)
+	}
+	// the new kinds have no ONNX equivalent
+	mails := make([]model.Record, 40)
+	for i := range mails {
+		mails[i] = model.Record{"mail": fmt.Sprintf("a%d@%s", i, []string{"gmail.com", "firma.de"}[i%2]), "y": []string{"no", "yes"}[i%2]}
+	}
+	m, _, err = model.Train(context.Background(), mails, model.Config{Target: "y", Learner: model.Linear})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Model(&b, m); err == nil || !strings.Contains(err.Error(), "is email") {
+		t.Fatalf("e-mail column: %v", err)
+	}
+}

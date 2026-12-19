@@ -21,9 +21,9 @@ import (
 type Profile struct {
 	// Rows is the number of records.
 	Rows int `json:"rows"`
-	// Numeric, Categorical, Dates, Durations, Booleans, Ordinals and
-	// Vectors count the input
-	// columns by kind (see model.Kind).
+	// Numeric, Categorical, Dates, Durations, Booleans, Ordinals,
+	// Vectors, Coordinates, Emails, URLs, IPs, Phones and PostalCodes count
+	// the input columns by kind (see model.Kind).
 	Numeric     int `json:"numeric"`
 	Categorical int `json:"categorical"`
 	Dates       int `json:"dates,omitempty"`
@@ -31,9 +31,17 @@ type Profile struct {
 	Booleans    int `json:"booleans,omitempty"`
 	Ordinals    int `json:"ordinals,omitempty"`
 	Vectors     int `json:"vectors,omitempty"`
+	Coordinates int `json:"coordinates,omitempty"`
+	Emails      int `json:"emails,omitempty"`
+	URLs        int `json:"urls,omitempty"`
+	IPs         int `json:"ips,omitempty"`
+	Phones      int `json:"phones,omitempty"`
+	PostalCodes int `json:"postal_codes,omitempty"`
 	Missing     int `json:"missing"` // missing values in the input columns
 	// MissingNumbers is the number of missing values in the columns that
-	// are not categorical, which are filled with the median of the column.
+	// are numbers, which are filled with the median of the column; missing
+	// text, and missing parts of e-mail addresses and the like, are
+	// encoded as empty.
 	MissingNumbers int `json:"missing_numbers,omitempty"`
 	// Task is the task detected from the target, or the one set in Config.
 	Task nn.Task `json:"task"`
@@ -87,6 +95,7 @@ type ColumnProfile struct {
 	// are the smallest and largest value of a numeric column.
 	// tags reports whether a text column looks like lists of tags.
 	spaces, tags bool
+	alt          map[model.Kind]bool // other kinds the values can be read as
 	min, max     float64
 }
 
@@ -98,6 +107,17 @@ func describe(records []model.Record, name string, cfg Config) (ColumnProfile, e
 		return ColumnProfile{}, fmt.Errorf("auto: %w", err)
 	}
 	cp := ColumnProfile{Name: name, Kind: c.Kind, Format: c.Format(), min: math.Inf(1), max: math.Inf(-1)}
+	if alternative(c) {
+		// the other readings of the values, which auto compares
+		cp.alt = map[model.Kind]bool{}
+		for _, k := range []model.Kind{model.Numeric, model.Vector} {
+			a, err := model.DetectColumn(records, name, model.Config{Kinds: map[string]model.Kind{name: k}, Impute: true})
+			cp.alt[k] = err == nil && (k != model.Numeric || !slices.ContainsFunc(records, func(r model.Record) bool {
+				_, err := a.Parse(r[name])
+				return err != nil && !model.IsMissing(r[name])
+			}))
+		}
+	}
 	values, tokens := map[string]bool{}, map[string]bool{}
 	cp.Integers = c.Kind == model.Numeric
 	for _, r := range records {
@@ -237,7 +257,7 @@ func profile(records []model.Record, cfg Config) (Profile, [][]int, error) {
 			}
 		}
 		p.Missing += cp.Missing
-		if cp.Kind != model.Categorical {
+		if !text(cp.Kind) {
 			p.MissingNumbers += cp.Missing
 		}
 		switch cp.Kind {
@@ -253,6 +273,18 @@ func profile(records []model.Record, cfg Config) (Profile, [][]int, error) {
 			p.Ordinals++
 		case model.Vector:
 			p.Vectors++
+		case model.Coordinates:
+			p.Coordinates++
+		case model.Email:
+			p.Emails++
+		case model.URL:
+			p.URLs++
+		case model.IP:
+			p.IPs++
+		case model.Phone:
+			p.Phones++
+		case model.PostalCode:
+			p.PostalCodes++
 		default:
 			p.Categorical++
 		}
@@ -318,6 +350,13 @@ type candidate struct {
 	apply func(*model.Config)
 	// minRows is the number of records below which it cannot win.
 	minRows int
+	// method, members and weights describe an ensemble (learner
+	// model.Combined): members are indices of candidates.
+	method  model.Method
+	members []int
+	weights []float64
+	// tuned, if set, applies the configuration the tuning adopted.
+	tuned func(*model.Config)
 }
 
 // candidates returns the models that compete, from simple to complex.
@@ -344,4 +383,27 @@ func candidates(task nn.Task) []candidate {
 		{name: "trees-l", desc: "up to 800 trees of depth 8", learner: model.Trees, rank: 5,
 			apply: trees(gbdt.Config{Trees: 800, MaxDepth: 8, LearningRate: 0.05}), minRows: 300},
 	}
+}
+
+// text reports whether the values of a kind are read as text, entirely or
+// in parts: their missing values are not filled.
+func text(k model.Kind) bool {
+	switch k {
+	case model.Categorical, model.Email, model.URL, model.IP, model.Phone, model.PostalCode:
+		return true
+	}
+	return false
+}
+
+// alternative reports whether a column has a format that plain numbers or
+// a list could also be read as: Unix time, postal codes, phone numbers and
+// coordinates.
+func alternative(c model.Column) bool {
+	switch c.Kind {
+	case model.PostalCode, model.Phone, model.Coordinates:
+		return true
+	case model.Date:
+		return strings.HasPrefix(c.Format(), "Unix")
+	}
+	return false
 }

@@ -108,6 +108,9 @@ type Report struct {
 	Best   int `json:"best"`
 	// Reason explains the choice in one sentence.
 	Reason string `json:"reason"`
+	// Tuning describes the second phase, which tunes the winner; nil if
+	// it was turned off or there is no winner.
+	Tuning *Tuning `json:"tuning,omitempty"`
 	// Duration is the time of the whole of Fit, the final training included.
 	Duration time.Duration `json:"duration"`
 }
@@ -193,7 +196,45 @@ func (r *Report) String() string {
 	}
 	_ = tw.Flush()
 	b.WriteString("\n" + r.Reason + "\n")
+	if r.Tuning != nil {
+		r.writeTuning(&b)
+	}
 	return b.String()
+}
+
+// writeTuning prints the tuning of the winner.
+func (r *Report) writeTuning(b *strings.Builder) {
+	t := r.Tuning
+	fmt.Fprintf(b, "\ntune:   %s, %d configurations\n", t.Candidate, len(t.Trials))
+	if len(t.Trials) > 0 {
+		b.WriteString("\n")
+		tw := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
+		_, _ = fmt.Fprintf(tw, "\tparams\t%s\tsize\tlatency\tstatus\n", r.Metric)
+		row := func(mark string, x TuneTrial) {
+			score, size, lat := "-", "-", "-"
+			if x.Rows > 0 {
+				score = fmt.Sprintf("%s ± %.2g", formatScore(x.Mean), x.Std)
+				if x.Rows < r.Profile.Rows {
+					score += fmt.Sprintf(" (%d rows)", x.Rows)
+				}
+			}
+			if x.Size > 0 {
+				size, lat = formatBytes(x.Size), formatDuration(x.Latency)
+			}
+			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", mark, x.Params, score, size, lat, x.Status)
+		}
+		row(" ", t.Before)
+		for _, x := range t.Trials {
+			mark := " "
+			if t.Accepted && x.Status == "best" {
+				mark = "*"
+			}
+			row(mark, x)
+		}
+		_ = tw.Flush()
+	}
+	before, after := t.Before, t.After
+	fmt.Fprintf(b, "\nBefore %s %s ± %.2g, after %s ± %.2g (%s): %s.\n", r.Metric, formatScore(before.Mean), before.Std, formatScore(after.Mean), after.Std, after.Params, t.Status)
 }
 
 // kinds lists the number of columns per kind, e.g. "2 numeric, 1 date and
@@ -203,7 +244,7 @@ func (p Profile) kinds() string {
 	for _, k := range []struct {
 		n    int
 		name string
-	}{{p.Numeric, "numeric"}, {p.Dates, "date"}, {p.Durations, "duration"}, {p.Booleans, "boolean"}, {p.Ordinals, "ordinal"}, {p.Vectors, "vector"}, {p.Categorical, "categorical"}} {
+	}{{p.Numeric, "numeric"}, {p.Dates, "date"}, {p.Durations, "duration"}, {p.Booleans, "boolean"}, {p.Ordinals, "ordinal"}, {p.Vectors, "vector"}, {p.Coordinates, "coordinates"}, {p.Emails, "e-mail"}, {p.URLs, "url"}, {p.IPs, "ip"}, {p.Phones, "phone"}, {p.PostalCodes, "postal-code"}, {p.Categorical, "categorical"}} {
 		if k.n > 0 || k.name == "numeric" && p.Categorical == 0 && len(parts) == 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", k.n, k.name))
 		}

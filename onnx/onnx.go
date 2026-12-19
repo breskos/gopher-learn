@@ -348,7 +348,9 @@ func (g *graph) link(scores string, outputs int) string {
 // categorical, date, duration or boolean columns or missing-value
 // indicators cannot be exported, because their encoders have no ONNX
 // equivalent; the input of a formatted numeric column (12 %, € 9,99) is the
-// plain number. The fill values of
+// plain number, and of a column with different units of one quantity (500
+// g, 1,2 kg) the number in its base unit (500, 1200; see
+// model.Column.Family). The fill values of
 // imputation are not part of the graph: it needs every input.
 func Model(w io.Writer, m *model.Model) error {
 	if m == nil {
@@ -356,6 +358,9 @@ func Model(w io.Writer, m *model.Model) error {
 	}
 	if err := m.Validate(); err != nil {
 		return err
+	}
+	if m.Ensemble != nil {
+		return fmt.Errorf("onnx: %v ensembles cannot be exported yet; export a member", m.Ensemble.Method)
 	}
 	var names []string
 	for _, c := range m.Columns {

@@ -81,19 +81,47 @@ CSV files and requests deliver text. Many columns hide numbers, dates, flags, or
 | `Vector` | `[0.12, -0.5, 0.33]`, `[1 2 3]`, `(1\|2\|3)`, `0.12;-0.5;0.33`, `52.52,13.40`: plain numbers with a decimal point, all lists of the same length (at least 2) | one feature per position |
 | `Ordinal` | `low`/`medium`/`high` (also `very low` … `very high`, `critical`), `S`/`M`/`L`/`XL`, `small`/`medium`/`large`, `poor` … `excellent`, `never` … `always`, `strongly disagree` … `strongly agree`, `beginner` … `expert`, `first` … `tenth`, `niedrig`/`mittel`/`hoch`, `nie` … `immer`, `ungenügend` … `sehr gut` and a few more (any case) | the position in the order |
 | `Categorical` with tags | `go; ml; web`, `action\|comedy`, `billing, login`: a separator in at least a tenth of the values, short parts (up to three words) that repeat in different combinations | one feature per tag (`encoders.StringTags`), chosen by the encoders package |
+| `Email` | `max@firma.de`, `Anna.B@gmail.com` | the domain and the top-level domain (categories), whether the domain is a free mail provider (gmail.com, web.de, gmx.de, …); the rest of the address is dropped |
+| `URL` | `https://shop.example.de/produkte/42?ref=7`, `http://example.com`, `www.test.org/kontakt` | the host (without `www.`), the top-level domain and the first segment of the path (categories), the depth of the path, https or not; the query is dropped |
+| `IP` | `192.168.17.42`, `2001:db8::1`, `::ffff:8.8.4.4` | the network, the /24 of IPv4 or the /48 of IPv6 (a category), IPv6 or not, private or public |
+| `Phone` | `+49 30 1234567`, `0049 (0)171 2345678`, `+1 (555) 010-0199`; with a name such as `phone`, `telefon`, `mobile` also `030 1234567` | the country calling code (`0` for national numbers) and the first three digits after it, roughly the area or mobile network (categories); the subscriber number is dropped |
+| `PostalCode` | `D-10115`, `A-1010`, `CH-8001`; with a name such as `plz`, `zip`, `postal_code` also `10115`, `01067`, `SW1A 1AA` | the code, its first character (the region) and its first two (the area), as categories, so a code is never an amount |
+| `Coordinates` | `52.52° N, 13.405° E`, `N 52.52 E 13.405`, `33.87°S, 151.21°E`; with a name such as `location`, `lat_lon`, `geo`, `standort` also `52.52, 13.405`, `[52.52, 13.405]`, `52,52; 13,405` | latitude and longitude in degrees and the point on the unit sphere (x, y, z), on which places on both sides of the date line are near |
+| `Date` (Unix time) | with a name such as `created_at`, `timestamp`, `ts`, `updated`: `1773480000` (seconds), `1773480000.5`, `1773480000123` (milliseconds), all between 2000 and 2100 | the features of a date with time |
+| `Numeric`, mixed units | `500 g`, `1,2 kg`, `0,8 t`; `250 ml`, `1,5 l`; `512 MB`, `2 GB`; `50 km/h`, `10 m/s`: units of one quantity, every value with its unit | the number in the base unit (g, m, l, bytes, W, Wh, V, A, Hz, m/s), `Column.Family` names the quantity |
 
 - **Gaps:** a format is only taken for a column with empty values when `Config.Impute` is on, because otherwise every gap would be an error; without it such a column stays text, as plain numbers with gaps stay numbers and must be imputed.
 - **What was read:** `Column.Format` writes the format for people (`DD.MM.YYYY hh:mm`, `decimal comma, unit €`); `gopher-learn train` prints it next to every input.
 - **One format per column.** The date layout (`Column.Layout`), the decimal separator and the unit (`Column.Decimal`, `Column.Unit`) are found from all values and stored in the model; a value in another format is an error (`ErrInvalid`); with `Config.Impute`, `NA` and the like count as missing.
 - **Day or month first:** `03/04/2026` is read day first (3 April) unless a value such as `12/31/2026` shows the month comes first.
 - **Comma or point:** when every comma is followed by three digits (`1,200`), it separates thousands, unless the column also holds numbers of 1000 or more without separator or the unit is `%` or `‰`; a group of thousands never starts with 0 (`0,500` is a decimal comma).
-- **Units** are recognized from a fixed list (currencies, percent, length, mass, volume, data sizes, speed, temperature, electrical units and a few more), currencies also before the number; every value of a column has the same unit or none. So codes such as `A12`, `ID-1001`, versions (`1.2.3`), IP addresses and phone numbers stay text.
+- **Units** are recognized from a fixed list (currencies, percent, length, mass, volume, data sizes, speed, temperature, electrical units and a few more), currencies also before the number; every value of a column has the same unit or none, or every value has a unit of one quantity (mass, length, volume, data, power, energy, voltage, current, frequency, speed), which is converted to the base unit. So codes such as `A12`, `ID-1001` and versions (`1.2.3`) stay text.
+- **Parts:** e-mail addresses, URLs, IP addresses, phone numbers and postal codes become several features: the text parts are encoded as categories, one feature for each of the 50 most frequent values (the others encode to zeros like unknown values), the flags and counts are numbers. A missing value gives zeros, like missing text.
+- **Leading zeros:** whole numbers written with a leading zero (`01067`, `00042`, `0301234567`) are codes, not amounts: a column with such a value is text (or a postal code or phone number by its name), so the zero is kept and the codes get no order. Set `Config.Kinds` to `Numeric` to read them as numbers. A column whose zeros were already lost (`1067` next to `10115`, as spreadsheets write them) stays a number; the zeros are not added back, because four digits are a whole postal code in Austria or Switzerland.
+- **Names decide** where plain numbers or lists could be something else: `10115` is a postal code only in a column named like one (`plz`, `zip`, `postal`, `postcode`, `postleitzahl`), `1773480000` a Unix time only in a column named like a time (`created_at`, `timestamp`, `ts`, `date`, `updated`, `zeit`, `datum`, …), `0301234567` a phone number only in a column named like one, and `52.52, 13.405` coordinates only in a column named like a place (`location`, `lat`, `lon`, `geo`, `gps`, `position`, `standort`, …) or written with `°` or N, S, E, W. Without such a name they stay numbers or lists; `Config.Kinds` sets the kind for any name.
 - **Clock values** such as `1:15:00` are a time of day unless an hour exceeds 23 or the column name says duration (`duration`, `dauer`, `elapsed`, `runtime`, …).
 - **Orders:** a column is `Ordinal` when all its values (at least two different ones) are levels of one known order; the whole order is stored in `Column.Levels`, so `very high` works in a prediction even if training only saw `low` to `high`. A level outside the order is an error. For other orders, `Config.Levels: map[string][]string{"tier": {"bronze", "silver", "gold"}}` sets them (lowest first) and makes the column `Ordinal`; setting `Kinds` to `Ordinal` without levels needs a known order.
 - **Lists of numbers** are `Vector` columns of `Column.Size` numbers; a list of another length is an error. Text lists (`a; b`) are tags, not vectors.
-- **Not recognized automatically:** Unix timestamps (they look like any large number and stay numbers), mixed units in one column (`5 kg`, `300 g`) and numbers lists with decimal commas.
+- **Not recognized automatically:** lists of numbers with decimal commas, and units of different quantities in one column (`5 kg`, `3 m`).
 
-`Config.Kinds` sets the kind; the format is then still detected. A date, duration, boolean, ordinal or vector column makes a model that `onnx.Model` cannot export.
+`Config.Kinds` sets the kind; the format is then still detected. A date, duration, boolean, ordinal, vector, coordinates, e-mail, URL, IP, phone or postal code column makes a model that `onnx.Model` cannot export; a column with mixed units can be exported, its input is the number in the base unit.
+
+### Ensembles
+
+An ensemble combines models trained on the same records for the same target. `model.Vote` averages the class probabilities or values of its members, weighted; `model.Stack` feeds them to a meta model, logistic regression for classification and linear regression for regression, that learns how far to trust each member. The meta model must learn from out-of-fold predictions, made by models that did not see the record: members that memorize their training records look perfect on them, and a meta model fitted on those predictions trusts them too much. `model.TrainEnsemble` does it all:
+
+```go
+m, err := model.TrainEnsemble(ctx, records, model.EnsembleConfig{
+	Method: model.Stacking, // or model.Voting
+	Members: []model.Config{
+		{Target: "price", Task: nn.Regression, Learner: model.Linear},
+		{Target: "price", Task: nn.Regression, Learner: model.Trees},
+	},
+	Folds: 5, // out-of-fold predictions for the meta model
+})
+```
+
+The result is a `model.Model` whose `Learner` is `model.Combined`: it predicts, evaluates, saves and loads like any other model, its `Columns` are those of all members, and `Ensemble` holds the members, the weights or the meta model. It is as large and as slow as its members together. `onnx.Model` refuses ensembles; export a member instead. `auto.Fit` builds its ensembles from the out-of-fold predictions of its search and combines them with `Ensemble.Combine` (see [auto](auto.md#ensembles)).
 
 ### Missing values
 

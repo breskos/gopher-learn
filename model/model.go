@@ -60,9 +60,38 @@ const (
 	// ([0.12, -0.5, 0.33] or 0.12;-0.5;0.33); every number becomes a
 	// feature.
 	Vector
+	// Coordinates columns hold a latitude and a longitude in decimal
+	// degrees (52.52, 13.405 or 52.52° N, 13.405° E); they become both
+	// numbers and the point on the unit sphere, on which near places are
+	// near.
+	Coordinates
+	// Email columns hold e-mail addresses; they become the domain and the
+	// top-level domain (encoded) and whether the domain is a free mail
+	// provider. The rest of the address is dropped.
+	Email
+	// URL columns hold web addresses (https://… or www.…); they become the
+	// host, the top-level domain and the first segment of the path
+	// (encoded), the depth of the path and whether it is https. The query
+	// is dropped.
+	URL
+	// IP columns hold IPv4 or IPv6 addresses; they become the network (the
+	// /24 or /48, encoded), whether it is IPv6 and whether it is a private
+	// address.
+	IP
+	// Phone columns hold phone numbers; they become the country calling
+	// code (0 for national numbers) and the first three digits after it
+	// (encoded), roughly the area or mobile network. The rest is dropped.
+	Phone
+	// PostalCode columns hold postal codes; they become the code, its first
+	// character (the region) and its first two characters (encoded), so a
+	// code is never taken for an amount.
+	PostalCode
 )
 
-var kindNames = [...]string{"numeric", "categorical", "date", "duration", "boolean", "ordinal", "vector"}
+// lastKind is the highest valid Kind.
+const lastKind = PostalCode
+
+var kindNames = [...]string{"numeric", "categorical", "date", "duration", "boolean", "ordinal", "vector", "coordinates", "email", "url", "ip", "phone", "postal-code"}
 
 // String returns the name of the kind.
 func (k Kind) String() string {
@@ -107,6 +136,12 @@ type Column struct {
 	// Both are empty for plain numbers.
 	Decimal string `json:"decimal,omitempty"`
 	Unit    string `json:"unit,omitempty"`
+	// Family is set for a Numeric column whose values carry different units
+	// of one quantity, such as 500 g and 1,2 kg: "mass", "length", "volume",
+	// "data", "power", "energy", "voltage", "current", "frequency" or
+	// "speed". Every value is converted to Unit, the base unit of the
+	// family (g, m, l, b, w, wh, v, a, hz, m/s).
+	Family string `json:"family,omitempty"`
 	// Levels are the levels of an Ordinal column from lowest to highest,
 	// in lower case with runs of other characters than letters and digits
 	// collapsed to one space.
@@ -114,16 +149,17 @@ type Column struct {
 	// Size is the number of numbers in every value of a Vector column.
 	Size int `json:"size,omitempty"`
 	// Fills replaces a missing value of a Vector column, one number per
-	// position (the medians in the training data); nil means a missing
-	// value is an error. Fill is not used for vectors.
+	// position, or of a Coordinates column, latitude and longitude (the
+	// medians in the training data); nil means a missing value is an error.
+	// Fill is not used for them.
 	Fills []float64 `json:"fills,omitempty"`
-	// Fill replaces a missing value of a column that is not categorical
+	// Fill replaces a missing value of a column that is a single number
 	// (see IsMissing), as a value of Column.Parse;
 	// nil means a missing value is an error. Train sets it to the median of
 	// the column with Config.Impute.
 	Fill *float64 `json:"fill,omitempty"`
 	// Indicator adds a feature right after the features of a column that
-	// is not categorical, 1 if the value was missing and 0 otherwise. Train sets it for
+	// is not text (see Kind), 1 if the value was missing and 0 otherwise. Train sets it for
 	// columns with missing values in the training data, so a model can learn
 	// from the fact that a value is missing.
 	Indicator bool `json:"indicator,omitempty"`
@@ -151,10 +187,11 @@ type Prediction struct {
 	Value float64 `json:"value,omitempty"`
 }
 
-// Model turns raw records into predictions. The features of the numeric,
-// date, duration and boolean columns come first in the feature vector, in
+// Model turns raw records into predictions. The number features of the
+// columns that are not categorical come first in the feature vector, in
 // column order and each followed by its missing-value indicator if it has
-// one, followed by the encodings of the categorical columns.
+// one, followed by the encodings of the categorical columns and of the text
+// parts of e-mail addresses, URLs and the other kinds with parts.
 type Model struct {
 	// Task is classification or regression.
 	Task nn.Task `json:"task"`
@@ -171,12 +208,15 @@ type Model struct {
 	// TargetScaler maps regression targets to the range the network
 	// learned; nil for classification.
 	TargetScaler *learn.Scaler `json:"target_scaler,omitempty"`
-	// Network, Trees, Linear (linear regression) or Logistic (logistic
-	// regression) makes the predictions; a model has exactly one.
+	// Network, Trees, Linear (linear regression), Logistic (logistic
+	// regression) or Ensemble makes the predictions; a model has exactly
+	// one. An ensemble has no Encoder or Scaler of its own: its members
+	// encode the records, and Columns lists the columns of all of them.
 	Network  *nn.Network        `json:"network,omitempty"`
 	Trees    *gbdt.Model        `json:"trees,omitempty"`
 	Linear   *linear.Regression `json:"linear,omitempty"`
 	Logistic *linear.Logistic   `json:"logistic,omitempty"`
+	Ensemble *Ensemble          `json:"ensemble,omitempty"`
 }
 
 // Learner returns the kind of learner that makes the predictions.
@@ -186,6 +226,8 @@ func (m *Model) Learner() Learner {
 		return Trees
 	case m.Linear != nil || m.Logistic != nil:
 		return Linear
+	case m.Ensemble != nil:
+		return Combined
 	}
 	return Network
 }
@@ -201,6 +243,8 @@ func (m *Model) labels() []string {
 		return m.Logistic.Labels
 	case m.Linear != nil:
 		return nil
+	case m.Ensemble != nil:
+		return m.Ensemble.Members[0].labels()
 	}
 	return m.Network.Labels
 }
@@ -221,12 +265,26 @@ func (m *Model) inputs() int {
 // learners returns the number of learners the model holds.
 func (m *Model) learners() int {
 	n := 0
-	for _, set := range []bool{m.Network != nil, m.Trees != nil, m.Linear != nil, m.Logistic != nil} {
+	for _, set := range []bool{m.Network != nil, m.Trees != nil, m.Linear != nil, m.Logistic != nil, m.Ensemble != nil} {
 		if set {
 			n++
 		}
 	}
 	return n
+}
+
+// encoded returns the keys under which the encoder encodes the column: its
+// name for a categorical column, one key per text part for a kind with
+// parts, none for the others.
+func (c Column) encoded() []string {
+	if c.Kind == Categorical {
+		return []string{c.Name}
+	}
+	var keys []string
+	for _, p := range textParts(c.Kind) {
+		keys = append(keys, partKey(c.Name, p.name))
+	}
+	return keys
 }
 
 // numericCount returns the number of features of the columns that are not
@@ -245,17 +303,16 @@ func (m *Model) numericCount() int {
 func (m *Model) width() (int, error) {
 	w := m.numericCount()
 	for _, c := range m.Columns {
-		if c.Kind != Categorical {
-			continue
+		for _, key := range c.encoded() {
+			if m.Encoder == nil {
+				return 0, fmt.Errorf("model: %v column %q without encoder", c.Kind, c.Name)
+			}
+			d, ok := m.Encoder.Dimensions[key]
+			if !ok || d.Model == nil {
+				return 0, fmt.Errorf("model: column %q is not fitted", key)
+			}
+			w += d.Model.Dimensions()
 		}
-		if m.Encoder == nil {
-			return 0, fmt.Errorf("model: categorical column %q without encoder", c.Name)
-		}
-		d, ok := m.Encoder.Dimensions[c.Name]
-		if !ok || d.Model == nil {
-			return 0, fmt.Errorf("model: column %q is not fitted", c.Name)
-		}
-		w += d.Model.Dimensions()
 	}
 	return w, nil
 }
@@ -265,7 +322,14 @@ func (m *Model) width() (int, error) {
 func (m *Model) Validate() error {
 	switch {
 	case m.learners() != 1:
-		return errors.New("model: needs exactly one of network, trees, linear or logistic regression")
+		return errors.New("model: needs exactly one of network, trees, linear or logistic regression, or an ensemble")
+	case m.Ensemble != nil:
+		if m.Encoder != nil || m.Scaler != nil || m.TargetScaler != nil {
+			return errors.New("model: an ensemble has no encoder or scalers of its own")
+		}
+		if err := m.Ensemble.validate(m.Task, m.Target, m.Columns); err != nil {
+			return err
+		}
 	case m.Trees != nil:
 		if err := m.Trees.Validate(); err != nil {
 			return err
@@ -297,7 +361,7 @@ func (m *Model) Validate() error {
 	}
 	seen := make(map[string]bool, len(m.Columns))
 	for _, c := range m.Columns {
-		if c.Kind < Numeric || c.Kind > Vector {
+		if c.Kind < Numeric || c.Kind > lastKind {
 			return fmt.Errorf("model: column %q has invalid kind %v", c.Name, c.Kind)
 		}
 		switch {
@@ -315,10 +379,16 @@ func (m *Model) Validate() error {
 			return fmt.Errorf("model: column %q has levels but is %v", c.Name, c.Kind)
 		case c.Kind == Vector && c.Size < 1:
 			return fmt.Errorf("model: vector column %q has no size", c.Name)
-		case c.Kind != Vector && (c.Size != 0 || c.Fills != nil):
-			return fmt.Errorf("model: column %q has a vector size or fills but is %v", c.Name, c.Kind)
+		case c.Kind != Vector && c.Size != 0:
+			return fmt.Errorf("model: column %q has a vector size but is %v", c.Name, c.Kind)
+		case c.Kind != Vector && c.Kind != Coordinates && c.Fills != nil:
+			return fmt.Errorf("model: column %q has fills but is %v", c.Name, c.Kind)
 		case c.Kind == Vector && (c.Fill != nil || c.Fills != nil && len(c.Fills) != c.Size):
 			return fmt.Errorf("model: vector column %q needs one fill value per position", c.Name)
+		case c.Kind == Coordinates && (c.Fill != nil || c.Fills != nil && len(c.Fills) != 2):
+			return fmt.Errorf("model: coordinates column %q needs two fill values", c.Name)
+		case c.Family != "" && (c.Kind != Numeric || familyOf(c.Family) < 0 || unitFamilies[max(familyOf(c.Family), 0)].base != c.Unit):
+			return fmt.Errorf("model: column %q has an invalid unit family %q", c.Name, c.Family)
 		}
 		if c.Kind == Ordinal {
 			for i, l := range c.Levels {
@@ -335,13 +405,16 @@ func (m *Model) Validate() error {
 		if seen[c.Name] || c.Name == m.Target {
 			return fmt.Errorf("model: duplicate column %q", c.Name)
 		}
-		if c.Kind == Categorical && (c.Fill != nil || c.Indicator) {
-			return fmt.Errorf("model: categorical column %q has a fill value or indicator", c.Name)
+		if (c.Kind == Categorical || splitKind(c.Kind)) && (c.Fill != nil || c.Indicator) {
+			return fmt.Errorf("model: %v column %q has a fill value or indicator", c.Kind, c.Name)
 		}
 		if c.Fill != nil && (math.IsNaN(*c.Fill) || math.IsInf(*c.Fill, 0)) {
 			return fmt.Errorf("model: column %q has an invalid fill value", c.Name)
 		}
 		seen[c.Name] = true
+	}
+	if m.Ensemble != nil {
+		return nil // the members checked their columns
 	}
 	w, err := m.width()
 	if err != nil {
@@ -411,6 +484,9 @@ func (m *Model) numeric(r Record) ([]float64, error) {
 
 // Encode turns a raw record into the feature vector the network sees.
 func (m *Model) Encode(r Record) ([]float64, error) {
+	if m.Ensemble != nil {
+		return nil, errors.New("model: an ensemble has no single encoding; its members encode the records")
+	}
 	v, err := m.numeric(r)
 	if err != nil {
 		return nil, err
@@ -421,23 +497,36 @@ func (m *Model) Encode(r Record) ([]float64, error) {
 		}
 	}
 	for _, c := range m.Columns {
-		if c.Kind != Categorical {
+		keys := c.encoded()
+		if len(keys) == 0 {
 			continue
 		}
 		if m.Encoder == nil {
-			return nil, fmt.Errorf("model: categorical column %q without encoder", c.Name)
+			return nil, fmt.Errorf("model: %v column %q without encoder", c.Kind, c.Name)
 		}
-		e, err := m.Encoder.EncodeString(c.Name, r[c.Name])
-		if err != nil {
-			return nil, err
+		texts := []string{r[c.Name]}
+		if splitKind(c.Kind) {
+			var ok bool
+			if _, texts, ok = c.splitValue(r[c.Name]); !ok {
+				return nil, fmt.Errorf("%w: column %q: %q is not %s", ErrInvalid, c.Name, r[c.Name], c.describe())
+			}
 		}
-		v = append(v, e...)
+		for i, key := range keys {
+			e, err := m.Encoder.EncodeString(key, texts[i])
+			if err != nil {
+				return nil, err
+			}
+			v = append(v, e...)
+		}
 	}
 	return v, nil
 }
 
 // Predict encodes a raw record and runs the learner.
 func (m *Model) Predict(r Record) (Prediction, error) {
+	if m.Ensemble != nil {
+		return m.Ensemble.predict(r)
+	}
 	x, err := m.Encode(r)
 	if err != nil {
 		return Prediction{}, err
@@ -498,14 +587,29 @@ func scores(labels []string, p []float64) Prediction {
 // value. For regression, threshold is the largest error that counts as
 // correct; it is ignored for classification.
 func (m *Model) Evaluate(records []Record, threshold float64) (*evaluation.Evaluation, error) {
+	preds := make([]Prediction, len(records))
+	for i, r := range records {
+		var err error
+		if preds[i], err = m.Predict(r); err != nil {
+			return nil, fmt.Errorf("model: record %d: %w", i, err)
+		}
+	}
+	return m.EvaluatePredictions(records, preds, threshold)
+}
+
+// EvaluatePredictions compares predictions made for records, one per
+// record, with their target values, like Evaluate, for predictions that
+// were already made, by this model or one with the same task, target and
+// classes.
+func (m *Model) EvaluatePredictions(records []Record, preds []Prediction, threshold float64) (*evaluation.Evaluation, error) {
+	if len(preds) != len(records) {
+		return nil, fmt.Errorf("model: %d predictions for %d records", len(preds), len(records))
+	}
 	labels := m.labels()
 	e := evaluation.New(m.Task, labels)
 	e.Threshold = threshold
 	for i, r := range records {
-		p, err := m.Predict(r)
-		if err != nil {
-			return nil, fmt.Errorf("model: record %d: %w", i, err)
-		}
+		p := preds[i]
 		actual, ok := r[m.Target]
 		if !ok {
 			return nil, fmt.Errorf("model: record %d: %w: target %q", i, ErrMissing, m.Target)

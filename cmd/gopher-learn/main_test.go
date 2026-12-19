@@ -326,6 +326,21 @@ func TestAuto(t *testing.T) {
 	if out, err = cli(t, "evaluate", m, data, "-comma", ";"); err != nil || !strings.Contains(out, "R² 0.99") {
 		t.Fatalf("evaluate: %v\n%s", err, out)
 	}
+	// ensembles compete and the winner is tuned
+	out, err = cli(t, "auto", data, "-target", "y", "-ignore", "id,class", "-comma", ";", "-learners", "linear,trees,ensemble",
+		"-folds", "3", "-trials", "4", "-out", filepath.Join(dir, "e.json"))
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, want := range []string{"voting", "stacking", "vote of", "tune:", "4 configurations", "Before rmse"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in\n%s", want, out)
+		}
+	}
+	if out, err = cli(t, "auto", data, "-target", "y", "-ignore", "id,class", "-comma", ";", "-learners", "linear", "-folds", "3", "-trials", "-1",
+		"-out", filepath.Join(dir, "n.json")); err != nil || strings.Contains(out, "tune:") {
+		t.Fatalf("no tuning: %v\n%s", err, out)
+	}
 	// classification with a chosen metric
 	if out, err = cli(t, "auto", data, "-target", "class", "-ignore", "id,y", "-comma", ";", "-learners", "linear", "-folds", "3",
 		"-task", "classification", "-metric", "macro-f1", "-out", filepath.Join(dir, "c.json")); err != nil || !strings.Contains(out, "macro-f1") {

@@ -140,7 +140,21 @@ Flags:
   - -metric name: accuracy, macro-f1, balanced-accuracy, macro-auc,
     log-loss, rmse, mae or r2. By default accuracy, balanced accuracy for a
     rare class, and RMSE for regression.
-  - -learners linear,trees,network: the kinds that compete; default all.
+  - -learners linear,trees,network,ensemble: the kinds that compete;
+    default all. ensemble adds two candidates built from the best model
+    of every other kind, up to three: voting averages their predictions,
+    weighted by their scores, and stacking feeds them to a linear or
+    logistic regression that learned from their out-of-fold predictions.
+    An ensemble is as large and as slow as its members together, and the
+    goal balanced takes it only if no single model is within one standard
+    deviation of its score.
+  - -trials 12: after the choice, auto tries this many configurations
+    around the winner (depth, learning rate, leaf size, L2 and subsample
+    of trees; layer sizes, learning rate, dropout and weight decay of
+    networks; the L2 penalty of linear models) on the same folds, within
+    the rest of the budget, and keeps one only if it is more than one
+    standard deviation better. The report shows the score before and
+    after. -1 turns this off.
   - -folds 5: the number of cross-validation folds.
   - -task, -ignore, -levels, -out, -seed, -comma: as for train. The same
     seed gives the same choice on any number of cores.

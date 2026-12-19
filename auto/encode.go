@@ -39,8 +39,31 @@ type option struct {
 // options returns the encodings worth trying for a column, the cheaper ones
 // first; with fewer than two there is nothing to choose.
 func options(c ColumnProfile) []option {
+	// a format that a plain number, a list or text could also be read as
+	// is compared with that reading
+	format := option{c.Kind.String(), c.Kind, 0}
+	var plain []option
+	if c.alt[model.Numeric] {
+		plain = append(plain, option{Numeric, model.Numeric, 0})
+	}
+	if c.alt[model.Vector] {
+		plain = append(plain, option{model.Vector.String(), model.Vector, 0})
+	}
 	switch c.Kind {
-	case model.Date, model.Duration, model.Boolean, model.Vector:
+	case model.Email, model.URL, model.IP, model.Phone, model.PostalCode:
+		out := append([]option{format}, plain...)
+		if c.Distinct <= maxDictionary {
+			return append(out, option{Categories, model.Categorical, encoders.StringDictionary})
+		}
+		return append(out, option{encoders.StringHashing.String(), model.Categorical, encoders.StringHashing})
+	case model.Coordinates:
+		return append([]option{format}, plain...)
+	case model.Date:
+		if len(plain) > 0 { // Unix time
+			return append([]option{format}, plain...)
+		}
+		return nil
+	case model.Duration, model.Boolean, model.Vector:
 		return nil // a format was recognized: its features are the encoding
 	case model.Ordinal:
 		return []option{{Ordinal, model.Ordinal, 0}, {Categories, model.Categorical, encoders.StringDictionary}}
@@ -226,17 +249,7 @@ func dimensions(m *model.Model, column string) int {
 	if m == nil {
 		return 0
 	}
-	if m.Encoder != nil {
-		if d, ok := m.Encoder.Dimensions[column]; ok && d.Model != nil {
-			return d.Model.Dimensions()
-		}
-	}
-	for _, c := range m.Columns {
-		if c.Name == column {
-			return c.Width()
-		}
-	}
-	return 0
+	return m.Features(column)
 }
 
 // String formats an encoding trial for progress output.

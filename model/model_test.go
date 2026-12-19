@@ -352,7 +352,7 @@ func TestJSONRoundTrip(t *testing.T) {
 }
 
 func TestKindText(t *testing.T) {
-	for _, k := range []Kind{Numeric, Categorical, Date, Duration, Boolean, Ordinal, Vector} {
+	for _, k := range []Kind{Numeric, Categorical, Date, Duration, Boolean, Ordinal, Vector, Coordinates, Email, URL, IP, Phone, PostalCode} {
 		b, err := k.MarshalText()
 		if err != nil {
 			t.Fatal(err)
@@ -362,11 +362,11 @@ func TestKindText(t *testing.T) {
 			t.Fatalf("%v: %v, %v", k, got, err)
 		}
 	}
-	if _, err := Kind(7).MarshalText(); err == nil {
+	if _, err := Kind(13).MarshalText(); err == nil {
 		t.Error("expected error")
 	}
-	if Kind(7).String() != "Kind(7)" {
-		t.Error(Kind(7).String())
+	if Kind(13).String() != "Kind(13)" {
+		t.Error(Kind(13).String())
 	}
 	var k Kind
 	if err := k.UnmarshalText([]byte("nope")); err == nil {

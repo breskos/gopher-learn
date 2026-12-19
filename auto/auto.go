@@ -129,6 +129,15 @@ type Config struct {
 	// OnEncoding, if set, is called whenever an encoding of a column has
 	// been cross-validated, from one goroutine at a time.
 	OnEncoding func(column string, t EncodingTrial)
+	// Trials is the number of configurations tried around the winner after
+	// the choice (see Report.Tuning): depth, learning rate, leaf size, L2
+	// and subsample of trees; layer sizes, learning rate, dropout and
+	// weight decay of networks; the L2 penalty of linear models. They are
+	// compared with successive halving, on the winner's folds in the last
+	// round, within what is left of the budget, and one is adopted only if
+	// it is more than one standard deviation better and meets the limits
+	// and the goal. Default 12; negative turns the tuning off.
+	Trials int
 }
 
 // ErrNoModel is returned when no candidate meets the limits or every
@@ -177,6 +186,9 @@ func (c Config) withDefaults() (Config, error) {
 	if c.Seed == 0 {
 		c.Seed = 1
 	}
+	if c.Trials == 0 {
+		c.Trials = defaultTrials
+	}
 	return c, nil
 }
 
@@ -217,16 +229,22 @@ func Fit(ctx context.Context, records []model.Record, cfg Config) (*model.Model,
 	if err := s.run(ctx, searchCtx, rep); err != nil {
 		return nil, nil, err
 	}
-	s.measure(rep)
+	s.ensembles()
+	s.measure()
 	s.choose(rep)
+	s.tune(searchCtx, rep)
 	rep.Results = s.results
 	if rep.Winner < 0 {
 		rep.Duration = time.Since(start)
 		return nil, rep, ErrNoModel
 	}
 	w := s.cands[rep.Winner]
-	mc := s.config(w, s.seed(-1, rep.Winner, 0), 0)
-	m, _, err := model.Train(ctx, records, mc)
+	var m *model.Model
+	if w.learner == model.Combined {
+		m, err = s.trainEnsemble(ctx, w)
+	} else {
+		m, _, err = model.Train(ctx, records, s.config(w, s.seed(-1, rep.Winner, 0), 0))
+	}
 	rep.Duration = time.Since(start)
 	if err != nil {
 		return nil, rep, fmt.Errorf("auto: training %s on all records: %w", w.name, err)

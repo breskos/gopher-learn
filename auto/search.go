@@ -44,6 +44,11 @@ type search struct {
 	// the Config or chosen by encode.
 	kinds     map[string]model.Kind
 	encodings map[string]encoders.Type
+	// oof holds, per candidate, its out-of-fold predictions from the last
+	// rung it finished, fold by fold in the order of oofFolds, the folds of
+	// that rung; ensembles combine them.
+	oof      [][][]model.Prediction
+	oofFolds [][][]int
 }
 
 func newSearch(records []model.Record, groups [][]int, cfg Config, p Profile, metric evaluation.Metric) *search {
@@ -60,6 +65,8 @@ func newSearch(records []model.Record, groups [][]int, cfg Config, p Profile, me
 	}
 	s.results = make([]Result, len(s.cands))
 	s.models = make([]*model.Model, len(s.cands))
+	s.oof = make([][][]model.Prediction, len(s.cands))
+	s.oofFolds = make([][][]int, len(s.cands))
 	for i, c := range s.cands {
 		r := Result{Name: c.name, Description: c.desc, Learner: c.learner.String(), Rank: c.rank}
 		switch {
@@ -78,6 +85,9 @@ func (s *search) config(c candidate, seed uint64, workers int) model.Config {
 	mc := model.Config{Target: s.cfg.Target, Task: s.profile.Task, Ignore: s.cfg.Ignore, Learner: c.learner,
 		Kinds: maps.Clone(s.kinds), Encodings: maps.Clone(s.encodings), Levels: s.cfg.Levels, Impute: true}
 	c.apply(&mc)
+	if c.tuned != nil {
+		c.tuned(&mc)
+	}
 	mc.Rand = rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
 	mc.Fit.Workers, mc.Trees.Workers = workers, workers
 	return mc
@@ -135,6 +145,8 @@ type outcome struct {
 	score float64
 	took  time.Duration
 	model *model.Model
+	// preds holds the predictions of the records of the fold, in order.
+	preds []model.Prediction
 	err   error
 	done  bool
 }
@@ -179,9 +191,11 @@ func (s *search) run(ctx, searchCtx context.Context, rep *Report) error {
 			}
 			r.Status, r.Rows, r.Scores = "", rows, make([]float64, len(o))
 			var took time.Duration
+			s.oof[i], s.oofFolds[i] = make([][]model.Prediction, len(o)), fs
 			for f, x := range o {
 				r.Scores[f] = x.score
 				took += x.took
+				s.oof[i][f] = x.preds
 			}
 			r.Mean, r.Std = meanStd(r.Scores)
 			// training time on all records, from the mean time per fold
@@ -299,11 +313,17 @@ func (s *search) trainConfig(ctx context.Context, mc model.Config, fold int, fs 
 	if err != nil {
 		return outcome{err: err, done: true}
 	}
-	e, err := m.Evaluate(test, 0)
+	preds := make([]model.Prediction, len(test))
+	for i, r := range test {
+		if preds[i], err = m.Predict(r); err != nil {
+			return outcome{err: fmt.Errorf("record %d: %w", fs[fold][i], err), done: true}
+		}
+	}
+	e, err := m.EvaluatePredictions(test, preds, 0)
 	if err != nil {
 		return outcome{err: err, done: true}
 	}
-	o := outcome{score: s.metric.Value(e), took: took, done: true}
+	o := outcome{score: s.metric.Value(e), took: took, preds: preds, done: true}
 	if keep {
 		o.model = m
 	}
@@ -411,24 +431,33 @@ func (c *counter) Write(p []byte) (int, error) {
 }
 
 // measure records size and latency of every candidate that has a model.
-func (s *search) measure(rep *Report) {
+func (s *search) measure() {
+	sample := s.latencySample()
+	for i, m := range s.models {
+		if m == nil {
+			continue
+		}
+		var c counter
+		if err := writeModel(&c, m); err == nil {
+			s.results[i].Size = int(c)
+		}
+		s.results[i].Latency = latency(m, sample)
+	}
+}
+
+// latencySample returns the records the latency is measured on.
+func (s *search) latencySample() []model.Record {
 	sample := make([]model.Record, 0, latencySample)
 	for _, g := range s.subset(latencySample) {
 		for _, i := range g {
 			sample = append(sample, s.records[i])
 		}
 	}
-	for i, m := range s.models {
-		if m == nil {
-			continue
-		}
-		var c counter
-		if err := persist.WriteModel(io.Writer(&c), m); err == nil {
-			s.results[i].Size = int(c)
-		}
-		s.results[i].Latency = latency(m, sample)
-	}
+	return sample
 }
+
+// writeModel writes a model as it is saved.
+func writeModel(w io.Writer, m *model.Model) error { return persist.WriteModel(w, m) }
 
 // latency returns the time per prediction of a raw record: the fastest of
 // three runs of at least 5 ms each.

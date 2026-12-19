@@ -21,6 +21,7 @@ Until v1.0.0 minor versions may change the API; every breaking change is listed 
 | v0.11.0 | Gradient-boosted trees | released |
 | v0.12.0 | Interop and tooling | released |
 | v0.13.0 | Automatic model choice and encoding | released |
+| v0.13.1 | Formats in parts, ensembles and tuning | ready for release |
 | v0.14.0 | WebAssembly and TinyGo | planned |
 | v0.15.0 | Developer experience | planned, after the technical work |
 | v1.0.0 | Stable API | planned |
@@ -198,11 +199,23 @@ Status: implemented in the [`auto`](auto) package and `gopher-learn auto`, see [
 
 ### Not in this release
 
-- Ensembles of several models (stacking, voting).
+- Ensembles of several models (stacking, voting): in v0.13.1.
 - Automatic feature engineering (interactions, polynomial features).
-- Further formats (planned as stage 3): e-mail addresses, URLs, IP addresses, phone numbers, postal codes and coordinates split into their parts, Unix timestamps and mixed units in one column.
+- Further formats (stage 3): e-mail addresses, URLs, IP addresses, phone numbers, postal codes and coordinates split into their parts, Unix timestamps and mixed units in one column: in v0.13.1.
 - Pretrained text embeddings; the text encoders count words or character n-grams.
-- Searching hyperparameters of the winner beyond the predefined sizes; `tune` stays available for that.
+- Searching hyperparameters of the winner beyond the predefined sizes: in v0.13.1.
+
+## v0.13.1 — Formats in parts, ensembles and tuning
+
+The three parts that v0.13.0 left out, in a patch release without breaking changes (new kinds, fields and functions only).
+
+| ID | Requirement | Description | Status |
+| --- | --- | --- | --- |
+| FR-11 | Formats in parts | E-mail addresses, URLs, IP addresses, phone numbers and postal codes become their parts (domain, host, network, country code, region; encoded as categories) and flags (free mail, https, IPv6, private), coordinates become latitude, longitude and the point on the sphere, Unix timestamps become dates, mixed units of one quantity (500 g, 1,2 kg, 0,8 t) the number in the base unit. A format counts only if every value fits; numbers and lists that could be postal codes, phone numbers, times or coordinates need a column name that says so. `auto` compares every such format with its plain reading (FR-07). | done: `model.Email`, `URL`, `IP`, `Phone`, `PostalCode`, `Coordinates`, Date layouts `unix` and `unixms`, `Column.Family` |
+| FR-12 | Ensembles | Voting (probabilities or values averaged, weighted by the cross-validated score) and stacking (a logistic or linear regression on out-of-fold predictions of the members) of the best model of every learner, up to three. In `auto` two more candidates, scored on the out-of-fold predictions of the search; size and latency are those of all members together; Balanced takes one only if no single model is within one standard deviation. | done: `model.Ensemble`, `Vote`, `Stack`, `TrainEnsemble`, learner `model.Combined`; candidates `voting` and `stacking` |
+| FR-13 | Tuning the winner | A second phase after the choice: configurations around the winner (trees: depth ±1, learning rate 0.03–0.2, leaf size, L2, subsample; networks: layer sizes, learning rate, dropout, weight decay; linear: L2) with successive halving, the last round on the winner's folds, within the rest of the budget. Adopted only if more than one standard deviation better and within the limits and the goal; the report shows before and after. `tune` searches trees and linear models too. | done: `auto.Config.Trials`, `Report.Tuning`; `tune.SearchTrees`, `tune.SearchLinear`, `tune.TreesSpace`, `tune.LinearSpace` |
+
+Not done: ONNX export of ensembles (an ensemble is refused with a clear error; its members export) and of the new kinds, which have no ONNX equivalent.
 
 ## v0.14.0 — WebAssembly and TinyGo
 

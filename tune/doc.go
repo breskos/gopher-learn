@@ -1,6 +1,6 @@
 /*
-Package tune searches for good network hyperparameters with k-fold
-cross-validation.
+Package tune searches for good hyperparameters of networks, gradient-boosted
+trees and linear models with k-fold cross-validation.
 
 Describe the values to try in a [Space], turn it into candidates with
 [Space.Grid] (every combination) or [Space.Random] (a sample of them) and
@@ -19,6 +19,11 @@ evaluate them with [Search]:
 	fmt.Printf("%v: %.3f ± %.3f\n", best.Candidate.Hidden, best.Mean, best.Std)
 	network, scaler, err := tune.Fit(ctx, data, best.Candidate, tune.Config{})
 
+[SearchTrees] searches gradient-boosted trees ([TreesSpace]) and
+[SearchLinear] the L2 penalty of linear and logistic regression
+([LinearSpace]) on the same folds as Search, so their scores compare
+directly; both return an [Outcome] of [Scored] configurations.
+
 # Fair comparison
 
 All candidates are evaluated on the same folds, stratified by class. The
@@ -35,10 +40,10 @@ configuration with far fewer trials than the full grid.
 
 # Related packages
 
-tune searches the size and training of networks on a [learn.Set].
+tune searches networks, trees and linear models on a [learn.Set].
 [github.com/breskos/gopher-learn/auto] compares networks with
 gradient-boosted trees and linear models on raw records and chooses by a goal
-such as size or speed; use tune afterwards to refine a network that auto
-chose. [github.com/breskos/gopher-learn/evaluation] defines the metrics.
+such as size or speed, and tunes its winner with the spaces of this
+package. [github.com/breskos/gopher-learn/evaluation] defines the metrics.
 */
 package tune

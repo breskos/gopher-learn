@@ -64,8 +64,48 @@ func TestDetectColumn(t *testing.T) {
 		{"x", []string{"A12", "A13"}, Categorical, ""},
 		{"x", []string{"ID-1001", "ID-1002"}, Categorical, ""},
 		{"x", []string{"1.2.3", "1.10.0"}, Categorical, ""},
-		{"x", []string{"192.168.0.1", "10.0.0.7"}, Categorical, ""},
-		{"x", []string{"+49 30 1234567", "+1 555 0100"}, Categorical, ""},
+		{"x", []string{"192.168.0.1", "10.0.0.7"}, IP, ""},
+		{"x", []string{"192.168.0.1", "2001:db8::1", "NA"}, IP, ""},
+		{"x", []string{"192.168.0.1", "host-a"}, Categorical, ""},
+		{"x", []string{"+49 30 1234567", "+1 555 0100"}, Phone, ""},
+		{"x", []string{"0049 (0)30 1234567", "+43 1 5123456", ""}, Phone, ""},
+		{"x", []string{"030 1234567", "0171 2345678"}, Categorical, ""},
+		{"telefon", []string{"030 1234567", "0171 2345678"}, Phone, ""},
+		{"phone", []string{"0301234567", "01712345678"}, Phone, ""},
+		{"x", []string{"0301234567", "01712345678"}, Categorical, ""},
+		{"x", []string{"max@firma.de", "Anna.B@gmail.com", "NA"}, Email, ""},
+		{"x", []string{"max@firma.de", "max at firma"}, Categorical, ""},
+		{"x", []string{"https://shop.example.de/a/b?x=1", "http://www.example.com", "www.test.org/kontakt"}, URL, ""},
+		{"x", []string{"https://shop.example.de", "ftp://example.de"}, Categorical, ""},
+		{"x", []string{"D-10115", "D-01067", "A-1010"}, PostalCode, ""},
+		{"x", []string{"10115", "01067", "80331"}, Categorical, ""},
+		{"x", []string{"10115", "80331"}, Numeric, ""},
+		{"kundennr", []string{"00042", "00317", "01234"}, Categorical, ""},
+		{"x", []string{"0", "10", "250"}, Numeric, ""},
+		{"x", []string{"0.5", "0.75", "12"}, Numeric, ""},
+		{"x", []string{"-0", "-012"}, Numeric, ""},
+		{"plz", []string{"01067", "01069"}, PostalCode, ""},
+		{"plz", []string{"01067", "1010"}, Categorical, ""},
+		{"plz", []string{"10115", "01067", "80331"}, PostalCode, ""},
+		{"zip_code", []string{"10115", "1067"}, Numeric, ""},
+		{"zip", []string{"SW1A 1AA", "EC1A 1BB", "NA"}, PostalCode, ""},
+		{"x", []string{"SW1A 1AA", "EC1A 1BB"}, Categorical, ""},
+		{"x", []string{"52.52° N, 13.405° E", "48.137° N, 11.575° E"}, Coordinates, ""},
+		{"x", []string{"N 52.52 E 13.405", "S 33.87 E 151.21"}, Coordinates, ""},
+		{"location", []string{"52.52, 13.405", "48.137, 11.575"}, Coordinates, ""},
+		{"location", []string{"[52.52, 13.405]", "(48.137, 11.575)"}, Coordinates, ""},
+		{"location", []string{"52,52; 13,405", "48,137; 11,575"}, Coordinates, ""},
+		{"x", []string{"[52.52, 13.405]", "[48.137, 11.575]"}, Vector, ""},
+		{"location", []string{"[152.52, 13.405]", "[48.137, 11.575]"}, Vector, ""},
+		{"created_at", []string{"1773480000", "1773566400"}, Date, "unix"},
+		{"ts", []string{"1773480000123", "1773566400000"}, Date, "unixms"},
+		{"updatedAt", []string{"1773480000.5", "1773566400"}, Date, "unix"},
+		{"x", []string{"1773480000", "1773566400"}, Numeric, ""},
+		{"created_at", []string{"1773480000", "12"}, Numeric, ""},
+		{"x", []string{"500 g", "1,2 kg", "0,8 t"}, Numeric, ", g mass"},
+		{"x", []string{"250 ml", "1,5 l"}, Numeric, ", l volume"},
+		{"x", []string{"500 g", "1,2 kg", "3"}, Categorical, ""},
+		{"x", []string{"512 MB", "2 GB", "1.5 TB"}, Numeric, ". b data"},
 		{"x", []string{"5k", "10k"}, Categorical, ""},
 		{"x", []string{"hello world", "12 abc"}, Categorical, ""},
 		{"x", []string{"", "NA"}, Categorical, ""},
@@ -75,10 +115,13 @@ func TestDetectColumn(t *testing.T) {
 		if got.Kind == Numeric && got.Decimal != "" {
 			format = got.Decimal + " " + got.Unit
 		}
+		if got.Family != "" {
+			format += " " + got.Family
+		}
 		if got.Kind != c.kind || format != c.format {
 			t.Errorf("%v: %v %q, want %v %q", c.values, got.Kind, format, c.kind, c.format)
 		}
-		if got.Kind == Categorical {
+		if got.Kind == Categorical || got.Kind == Vector || got.Kind == Coordinates || splitKind(got.Kind) {
 			continue
 		}
 		for _, v := range c.values {

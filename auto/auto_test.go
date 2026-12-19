@@ -130,7 +130,7 @@ func TestFit(t *testing.T) {
 	}
 	for _, r := range rep.Results {
 		switch r.Learner {
-		case "network":
+		case "network", "ensemble":
 			if r.Status != "not among the learners" {
 				t.Fatalf("%s: %q", r.Name, r.Status)
 			}
