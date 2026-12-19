@@ -396,3 +396,28 @@ func TestLevels(t *testing.T) {
 		}
 	}
 }
+
+// TestDocumentation checks that the command documentation (doc.go) names
+// every command and every flag, so the page on pkg.go.dev stays complete.
+func TestDocumentation(t *testing.T) {
+	src, err := os.ReadFile("doc.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(src)
+	for _, cmd := range []string{"train", "auto", "evaluate", "predict", "export", "serve"} {
+		if !strings.Contains(doc, "# "+strings.ToUpper(cmd[:1])+cmd[1:]+"\n") {
+			t.Errorf("no section for %s", cmd)
+		}
+		out, _ := cli(t, cmd, "-h")
+		for _, line := range strings.Split(out, "\n") {
+			if !strings.HasPrefix(line, "  -") {
+				continue
+			}
+			name, _, _ := strings.Cut(strings.TrimPrefix(line, "  "), " ")
+			if !strings.Contains(doc, name+" ") && !strings.Contains(doc, name+",") && !strings.Contains(doc, name+":") {
+				t.Errorf("%s: flag %s is not documented", cmd, name)
+			}
+		}
+	}
+}

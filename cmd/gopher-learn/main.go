@@ -1,17 +1,3 @@
-// Command gopher-learn trains, evaluates, exports and serves models from
-// CSV files.
-//
-//	gopher-learn train data.csv -target price            # writes model.json
-//	gopher-learn train data.csv -target label -learner trees
-//	gopher-learn auto data.csv -target price -goal size -budget 1m
-//	gopher-learn evaluate model.json test.csv
-//	gopher-learn predict model.json new.csv > predictions.csv
-//	gopher-learn export model.json -out model.onnx
-//	gopher-learn serve model.json -addr :8080 [-learn]
-//
-// Install it with
-//
-//	go install github.com/breskos/gopher-learn/cmd/gopher-learn@latest
 package main
 
 import (

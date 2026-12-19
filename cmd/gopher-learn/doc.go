@@ -1,0 +1,289 @@
+/*
+Command gopher-learn trains, compares, evaluates, exports and serves machine
+learning models on CSV files, without writing Go. It is one static binary
+with no dependencies; the models are the ones of [gopher-learn]: networks,
+gradient-boosted trees and linear or logistic regression.
+
+	gopher-learn auto orders.csv -target late       # choose the encoding and the model, save model.json
+	gopher-learn predict model.json new.csv         # predictions with class probabilities as CSV
+	gopher-learn serve model.json -addr :8080       # the same over HTTP
+
+# Install
+
+With Go 1.24 or later:
+
+	go install github.com/breskos/gopher-learn/cmd/gopher-learn@latest
+	gopher-learn version
+
+# Quick start
+
+The data sets of [gopher-learn-data] are made for trying the commands. The
+folder auto holds raw records whose text columns hide dates, prices, units,
+flags, levels, tags and embeddings:
+
+	git clone https://github.com/breskos/gopher-learn-data
+	cd gopher-learn-data/synthetic
+	gopher-learn auto auto/orders.csv -target late -out orders.json
+
+auto reads the formats, leaves out IDs, compares encodings and models on the
+same cross-validation folds and explains its choice:
+
+	data:   5000 rows, 3 numeric, 1 date, 1 duration and 1 boolean columns, 281 missing values, classification with 2 classes (balanced)
+	        read as: discount (numeric, decimal comma, unit %), express (boolean), ordered (date, D.M.YYYY hh:mm), packing (duration), price (numeric, decimal comma, unit €), weight (numeric, decimal comma, unit kg)
+	        left out: nr (a running number, like an ID), order (every value is different, like an ID), shop (a single value)
+	...
+	Chose trees-s (up to 50 trees of depth 3, accuracy 0.9668): the best score, and no simpler model is within one standard deviation of it.
+
+	saved orders.json (trees)
+
+Then predict new rows, or serve the model:
+
+	gopher-learn predict orders.json new.csv > predictions.csv
+	gopher-learn serve orders.json
+
+# Commands
+
+	gopher-learn train <data.csv> -target <column> [flags]   train one model and save it as JSON
+	gopher-learn auto <data.csv> -target <column> [flags]    choose the best model for a goal and save it
+	gopher-learn evaluate <model.json> <data.csv> [flags]    measure a model on labeled data
+	gopher-learn predict <model.json> <data.csv> [flags]     write predictions as CSV
+	gopher-learn export <model.json> [flags]                 export a model to ONNX
+	gopher-learn serve <model.json> [flags]                  serve a model over HTTP
+	gopher-learn version                                     print the version
+
+Flags may come before or after the file names. "gopher-learn <command> -h"
+lists the flags of a command.
+
+# Train
+
+train fits one model of the kind you choose. It holds out a part of the rows
+(-test), trains on the rest, prints the format it read for every input and
+the quality on the held-out rows, and writes the model:
+
+	gopher-learn train auto/orders.csv -target late -learner trees -impute -ignore order,nr,shop
+
+	training classification (trees) on 4000 rows, testing on 1000
+	trained in 138ms, saved model.json
+	inputs: discount (numeric, decimal comma, unit %), express (boolean), ordered (date, D.M.YYYY hh:mm), packing (duration), price (numeric, decimal comma, unit €), weight (numeric, decimal comma, unit kg)
+	trees: 92 rounds
+
+	quality on the 1000 test rows:
+	  accuracy 0.9590
+	  balanced accuracy 0.9588
+	  macro F1 0.9589
+	  ...
+
+Classification reports accuracy, balanced accuracy, macro F1, macro AUC, log
+loss and the confusion matrix; regression R², RMSE and MAE. Networks and
+trees stop early on a validation part of the training rows.
+
+Flags:
+
+  - -target column: the column to predict (required).
+  - -task classification|regression|auto: auto (the default) chooses
+    regression when the target holds numbers with more than 20 distinct
+    values.
+  - -learner network|trees|linear: a network (the default),
+    gradient-boosted trees, or linear or logistic regression on all
+    training rows.
+  - -ignore a,b: columns that are not inputs, such as IDs. train keeps
+    every column you do not name; auto leaves out IDs by itself.
+  - -impute: fill missing values of columns that are not text with the
+    median and add an indicator feature (see Input data below).
+  - -levels column=low,medium,high: the order of levels that are not
+    known, lowest first; repeat it for more columns.
+  - -test 0.2: the share of rows held out to report the quality; 0 trains
+    on all rows and reports nothing.
+  - -out model.json: the file to write.
+  - -seed 1: the same seed gives the same model.
+  - -hidden 32, -epochs 100: networks: sizes of the hidden layers
+    (comma-separated) and the maximum number of epochs.
+  - -trees 500, -depth 6: trees: the maximum number of boosting rounds and
+    the maximum depth.
+  - -rate 0: the learning rate; 0 uses 0.01 for networks and 0.05 for
+    trees.
+  - -comma ",": the field delimiter, for example -comma ';'.
+
+# Auto
+
+auto lets linear models, gradient-boosted trees and networks of several sizes
+compete for the best fit to a goal (see [gopher-learn/auto]). Before that, it
+chooses the encoding of every column by cross-validation: for text a
+dictionary, words, TF-IDF, hashing, character n-grams or tags, for whole
+numbers with few values a number or category codes. Missing values are always
+filled with the median plus an indicator. Successive halving trains every
+candidate on a part of the rows first and moves only the best on to all rows.
+The winner is trained on all rows and saved; the report lists every encoding
+and candidate with score, size, time per prediction and training time, marks
+the Pareto front and gives the reason for the choice. Progress goes to
+standard error, the report to standard output.
+
+	gopher-learn auto auto/tickets.csv -target status -levels tier=bronze,silver,gold
+	gopher-learn auto data.csv -target price -goal size -max-size 64KB -budget 1m
+
+Flags:
+
+  - -target column: the column to predict (required).
+  - -goal balanced|accuracy|speed|size: balanced (the default) takes the
+    simplest model within one standard deviation of the best score;
+    accuracy the best score; speed and size the fastest or smallest model
+    within -tolerance of the best.
+  - -tolerance 0.01: for the goals speed and size, how much worse than the
+    best score still counts as about as good (0.01 = 1 %).
+  - -max-size 64KB, -max-latency 5us, -max-train 30s: hard limits on the
+    size of the saved model, the time per prediction and the training time
+    on all rows. If no candidate meets them, auto prints the report and
+    fails.
+  - -budget 1m: a time limit for the whole search; 0 (the default) means
+    none. When it runs out, auto chooses among the candidates measured so
+    far.
+  - -metric name: accuracy, macro-f1, balanced-accuracy, macro-auc,
+    log-loss, rmse, mae or r2. By default accuracy, balanced accuracy for a
+    rare class, and RMSE for regression.
+  - -learners linear,trees,network: the kinds that compete; default all.
+  - -folds 5: the number of cross-validation folds.
+  - -task, -ignore, -levels, -out, -seed, -comma: as for train. The same
+    seed gives the same choice on any number of cores.
+
+# Evaluate
+
+evaluate measures a saved model on labeled rows that contain its target
+column, with the same metrics as train:
+
+	gopher-learn evaluate orders.json auto/orders.csv
+
+	5000 rows, target "late":
+	  accuracy 0.9774
+	  ...
+	  actual \ predicted  late  on time
+	                late  2641       62
+	             on time    51     2246
+
+Flags: -comma.
+
+# Predict
+
+predict writes one row per input row: the input columns (unless -keep=false),
+the prediction and, for classification, the probability of every class:
+
+	gopher-learn predict orders.json new.csv -keep=false
+
+	prediction,p_late,p_on time
+	on time,0.0170127,0.982987
+	late,0.747224,0.252776
+
+Regression writes the predicted value. The rows are read exactly as in
+training: the same formats, levels and fill values. A row that does not fit,
+for example "gestern" in a date column, stops with an error that names the
+line and the column.
+
+Flags: -out file (default standard output), -keep true|false, -comma.
+
+# Export
+
+export writes the model as ONNX (IR 8, opset 17), to run it in ONNX Runtime
+from Python, C#, Java, JavaScript or C++. Classifiers output probabilities
+and label, regressors value; the class and feature names are stored as
+metadata. Only models whose inputs are all numeric columns (formatted numbers
+such as "€ 9,99" included) can be exported, and no missing-value indicators;
+see [gopher-learn/onnx].
+
+	gopher-learn export deliveries.json -out deliveries.onnx
+
+	wrote deliveries.onnx
+	input: float32 [N, 5] with the columns distance_km, hour, items, rain, traffic
+	outputs: value [N, 1]
+
+Flags: -out model.onnx.
+
+# Serve
+
+serve answers predictions over HTTP:
+
+	gopher-learn serve orders.json -addr :8080
+
+	POST /predict   one record                       {"label": "late", "scores": {"late": 0.958, "on time": 0.042}}
+	                or {"records": [{...}, {...}]}   {"predictions": [{...}, {"error": "..."}]}
+	GET  /model                                      task, target, learner, labels and every column with its format
+	GET  /health                                     {"status": "ok"}
+
+For example:
+
+	curl -X POST localhost:8080/predict -d '{"ordered": "14.03.2026 23:10", "packing": "35 min",
+	    "price": "€ 12,50", "discount": "5 %", "express": "nein", "weight": "16,2 kg"}'
+
+Values may be JSON strings, numbers or booleans. A single record that does not
+fit the model answers 400 with the reason; in a batch, such a record gets an
+error entry and the others are predicted. Regression answers {"value": ...}.
+
+With -learn, a network model keeps learning from feedback through the
+[gopher-learn/service] package: /predict also returns an event "id" (or uses
+the "id" you send), POST /feedback with {"id": "...", "label": "..."} (or
+"value") trains on the true outcome when it is known, and GET /stats shows
+the state. Feedback passes an outlier filter and trains a shadow copy; a new
+version goes live only after it holds up on a rolling holdout set. Trees and
+linear models cannot learn online.
+
+Flags:
+
+  - -addr :8080: the address to listen on.
+  - -learn: keep learning from feedback; needs a network model.
+  - -holdout 500: with -learn, the size of the rolling holdout set that
+    guards every new version.
+  - -save live.json: with -learn, write every new version to this file, so
+    a restarted server continues with what it learned.
+
+# Input data
+
+The data is a CSV file with a header row; -comma sets another delimiter.
+Every column except the target and the ignored ones is an input. Columns are
+read by what their values look like; a format is taken only when every value
+that is not missing fits it:
+
+  - numbers, also formatted: 1.234,56, 1,200.50, 12 %, € 9,99, 2,5 kg
+  - dates and times: 2026-03-14, 14.03.2026 08:30, 03/14/2026,
+    Mar 14, 2026, RFC 3339, 08:30
+  - durations: 1:30:00, PT1H30M, 1h30m, 45 min, 2 days
+  - yes/no: yes/no, true/false, ja/nein, …
+  - levels of a known order: low/medium/high, S/M/L/XL, never … always,
+    strongly disagree … strongly agree, niedrig/mittel/hoch, …; -levels
+    sets other orders
+  - lists of numbers such as embeddings: [0.12, -0.5, 0.33]
+  - tag lists: billing; login; outage
+  - everything else is text, encoded as categories or words
+
+Missing values (empty, NA, N/A, NaN, null, None, ?) are allowed in text. In
+other columns they need -impute for train; auto always imputes. The model
+stores the formats, levels and fill values and applies them when it predicts.
+See [Formats in text] for the details.
+
+# Model files
+
+train and auto write JSON that holds everything needed to predict: the
+columns with their formats, the encoders, the scaling and the network, trees
+or linear model. evaluate, predict, export and serve read it, and so does
+persist.LoadModel in Go programs (see [gopher-learn/persist]).
+
+# Exit status
+
+gopher-learn exits with 0 on success and 2 on any error, including wrong
+flags; the error goes to standard error.
+
+# See also
+
+  - [Interop guide]: every command with examples, ONNX in Python.
+  - [Automatic model choice]: how auto decides, with results on every data set.
+  - [Models on raw records]: columns, formats, encoders and missing values.
+
+[gopher-learn]: https://github.com/breskos/gopher-learn
+[gopher-learn-data]: https://github.com/breskos/gopher-learn-data
+[gopher-learn/auto]: https://pkg.go.dev/github.com/breskos/gopher-learn/auto
+[gopher-learn/onnx]: https://pkg.go.dev/github.com/breskos/gopher-learn/onnx
+[gopher-learn/service]: https://pkg.go.dev/github.com/breskos/gopher-learn/service
+[gopher-learn/persist]: https://pkg.go.dev/github.com/breskos/gopher-learn/persist
+[Formats in text]: https://github.com/breskos/gopher-learn/blob/master/docs/model.md#formats-in-text
+[Interop guide]: https://github.com/breskos/gopher-learn/blob/master/docs/interop.md
+[Automatic model choice]: https://github.com/breskos/gopher-learn/blob/master/docs/auto.md
+[Models on raw records]: https://github.com/breskos/gopher-learn/blob/master/docs/model.md
+*/
+package main
