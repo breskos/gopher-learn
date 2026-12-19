@@ -20,7 +20,7 @@ Until v1.0.0 minor versions may change the API; every breaking change is listed 
 | v0.10.0 | Production online learning | released |
 | v0.11.0 | Gradient-boosted trees | released |
 | v0.12.0 | Interop and tooling | released |
-| v0.13.0 | Automatic model choice and encoding | in progress |
+| v0.13.0 | Automatic model choice and encoding | released |
 | v0.14.0 | WebAssembly and TinyGo | planned |
 | v0.15.0 | Developer experience | planned, after the technical work |
 | v1.0.0 | Stable API | planned |
