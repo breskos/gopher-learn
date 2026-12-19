@@ -21,9 +21,14 @@ Until v1.0.0 minor versions may change the API; every breaking change is listed 
 | v0.11.0 | Gradient-boosted trees | released |
 | v0.12.0 | Interop and tooling | released |
 | v0.13.0 | Automatic model choice and encoding | released |
-| v0.13.1 | Formats in parts, ensembles and tuning | ready for release |
-| v0.14.0 | WebAssembly and TinyGo | planned |
-| v0.15.0 | Developer experience | planned, after the technical work |
+| v0.13.1 | Formats in parts, ensembles and tuning | released |
+| v0.14.0 | Honest evaluation: time, weights and thresholds | planned |
+| v0.15.0 | Explanations, anomalies and intervals | planned |
+| v0.16.0 | Online trees | planned |
+| v0.17.0 | Trees with constraints, gaps and categories | planned |
+| v0.18.0 | Time series features and performance | planned |
+| v0.19.0 | WebAssembly and TinyGo | planned |
+| v0.20.0 | Developer experience | planned, after the technical work |
 | v1.0.0 | Stable API | planned |
 
 ## v0.4.x — Project hygiene
@@ -163,7 +168,7 @@ gopher-learn auto data.csv -target price -goal size -budget 1m
 
 ### Report
 
-`auto.Report` lists every candidate with score, size, latency and training time, marks the ones on the Pareto front (no other candidate is better in score and size and speed) and states the decision in one sentence, for example: *"Trees are 0.3 % more accurate but 40× larger; chose logistic regression (goal Size)."* It prints as a table and is available as data for the CLI and later for the HTML report (v0.15).
+`auto.Report` lists every candidate with score, size, latency and training time, marks the ones on the Pareto front (no other candidate is better in score and size and speed) and states the decision in one sentence, for example: *"Trees are 0.3 % more accurate but 40× larger; chose logistic regression (goal Size)."* It prints as a table and is available as data for the CLI and later for the HTML report (v0.20).
 
 ### Requirements
 
@@ -217,11 +222,83 @@ The three parts that v0.13.0 left out, in a patch release without breaking chang
 
 Not done: ONNX export of ensembles (an ensemble is refused with a clear error; its members export) and of the new kinds, which have no ONNX equivalent.
 
-## v0.14.0 — WebAssembly and TinyGo
+## v0.14.0 — Honest evaluation: time, weights and thresholds
+
+Goal: the scores that `auto`, `tune` and `model` report are the scores a user gets in production, also for data in time order, rare classes and decisions that need a threshold. Today folds are drawn at random, so on data in time order the models learn from the future and look better than they are; rare classes can only be handled by the choice of the metric; and the scores of trees and networks are no probabilities a decision can rely on. All three are quality problems that users do not notice themselves.
+
+| ID | Requirement | Description | Status |
+| --- | --- | --- | --- |
+| FR-01 | Folds in time order | `auto.Config.TimeColumn` and `tune.Config.Ordered` cross-validate with growing windows: every fold trains on the past and is scored on the period after it, optionally with a gap between them (`Gap`). The final model trains on all records. | planned |
+| FR-02 | Time order by default in `auto` | When exactly one column is a date (not only a time of day), `auto.Fit` uses it as `TimeColumn` and says so in the report; `TimeColumn: "-"` turns it off. With several date columns the report warns that the folds are random. | planned |
+| FR-03 | Sample and class weights | `gbdt`, `linear` (both models) and `nn.Fit` take a weight per record; `model.Config.Weight` names a weight column, `model.Config.ClassWeights` sets weights per class and `model.BalancedWeights` weights classes inversely to their frequency. Metrics in `evaluation` take weights too. | planned |
+| FR-04 | Rare classes in `auto` | For an imbalanced target, `auto.Fit` compares every candidate with and without balanced weights on the same folds and keeps the better; the report shows both. | planned |
+| FR-05 | Calibration | `model.Calibrate` fits Platt scaling or isotonic regression on out-of-fold predictions, so the scores of trees, networks and ensembles are probabilities; the model stores the calibration and applies it when it predicts. `evaluation` gains the Brier score and a reliability table. `auto.Fit` calibrates when it improves the log loss. | planned |
+| FR-06 | Decision threshold | Binary classifiers get `Model.Threshold`; `model.ChooseThreshold` and `auto.Config.Threshold` choose it on out-of-fold predictions for a target: best F1, best balanced accuracy, precision of at least x, false positive rate of at most x, or the lowest cost for a cost matrix. `Prediction` reports the label by the threshold and the calibrated score. | planned |
+| NFR-01 | No leakage | Calibration and threshold are fitted on out-of-fold predictions only; time folds never train on a record later than one they are scored on (tested). | planned |
+| NFR-02 | Deterministic | Same seed, same folds, weights, calibration and threshold on any number of cores. | planned |
+| NFR-03 | Compatible | Models saved before load and predict as before; without weights, calibration and threshold every result stays bit for bit the same. `onnx.Model` exports Platt scaling and thresholds and refuses isotonic calibration with a clear error. | planned |
+
+Data and tests: a synthetic data set with a trend over time on which random folds clearly overestimate the score and time folds do not (gopher-learn-data, `auto`), and a fraud-like data set with 1 % positives on which weights and the threshold clearly raise the balanced accuracy.
+
+## v0.15.0 — Explanations, anomalies and intervals
+
+Goal: answers to the three questions a service is asked after "what is the prediction": *why?*, *is this record normal?* and *how sure is it?*
+
+| ID | Requirement | Description | Status |
+| --- | --- | --- | --- |
+| FR-01 | Explaining single predictions | `Model.Explain(record)` returns the contribution of every raw column to one prediction plus the base value, so that they add up to the prediction (raw score for classification). Exact for trees (TreeSHAP) and linear models (coefficient times the distance to the mean), approximated for networks and ensembles (sampling Shapley values with a fixed seed). The features of one column (one-hot, parts, dates) are summed to that column. | planned |
+| FR-02 | Explanations in the service and the CLI | `POST /explain` in `service` and `gopher-learn serve`, `gopher-learn explain model.json record.json`. | planned |
+| FR-03 | Anomaly detection | A new package `anomaly` with an Isolation Forest on a `learn.Set`, and on raw records through `model.Config.Learner = model.Anomaly` without a target: `Prediction.Anomaly` is a score between 0 and 1 and `Config.Contamination` sets the share that counts as anomalous. Saved, loaded and served like every model. | planned |
+| FR-04 | Prediction intervals | `gbdt.Config.Loss = gbdt.Quantile` with `Alpha` trains quantile regression; `model.Config.Intervals = []float64{0.1, 0.9}` trains the quantile models next to the model, and `Prediction.Low`, `Prediction.High` give the interval. `auto.Fit` reports the coverage of the interval on its folds. | planned |
+| NFR-01 | Additive explanations | Tests check that contributions add up to the prediction (exactly for trees and linear models, within a tolerance for the approximation) and that TreeSHAP matches a brute-force computation over all subsets on small trees. | planned |
+| NFR-02 | Calibrated intervals | On synthetic data with known noise, an 80 % interval covers between 75 % and 85 % of new records (tested). | planned |
+| NFR-03 | Fast enough to serve | Explaining one prediction of a model with 200 trees of depth 5 takes below 1 ms. | planned |
+
+## v0.16.0 — Online trees
+
+Goal: models that keep learning while a service runs are the focus of gopher-learn, but online learning works with networks only. On tabular data trees are often better, so `online` gets them too.
+
+| ID | Requirement | Description | Status |
+| --- | --- | --- | --- |
+| FR-01 | Hoeffding tree | An incremental decision tree (Hoeffding tree with adaptive Naive Bayes leaves) that learns one record at a time with bounded memory, for classification and regression. | planned |
+| FR-02 | Adaptive random forest | A forest of Hoeffding trees on online bagging, every tree with its own drift detector from `drift` (ADWIN): a tree whose error drifts grows a background tree that replaces it. | planned |
+| FR-03 | In `online` and `service` | `online` and `service` (and `gopher-learn serve -learn`) learn with these trees like with networks: drift events, rollback, persistence of the full state. | planned |
+| FR-04 | On raw records | `model.Model` can be the input of online learning, so encoders and formats work in a stream as in a batch. | planned |
+| NFR-01 | Compared fairly | Prequential evaluation (`evaluation.Prequential`) of trees, forest and networks on the online data sets of gopher-learn-data, with the results in the guide. | planned |
+| NFR-02 | Bounded memory and time | Memory per tree and time per record stay bounded on an endless stream (tested with a million records). | planned |
+
+## v0.17.0 — Trees with constraints, gaps and categories
+
+Goal: gradient-boosted trees that respect business rules and handle gaps and categories themselves instead of through extra features.
+
+| ID | Requirement | Description | Status |
+| --- | --- | --- | --- |
+| FR-01 | Monotonic constraints | `gbdt.Config.Monotone` (per feature: +1, -1 or 0) and `model.Config.Monotone` (per raw column) force a prediction that never falls (or never rises) when that input grows, for example "more income never lowers the credit score". | planned |
+| FR-02 | Missing values in the trees | Every split learns the side for missing values; `model` passes gaps to the trees directly instead of the median and an indicator. `auto` compares both. | planned |
+| FR-03 | Categorical splits | Categories split as sets (ordered by their gradient statistics, as in LightGBM) instead of one feature per value, for columns with many values. | planned |
+| NFR-01 | Constraints hold | Tests check monotonicity on a grid over every constrained input, also for models loaded from a file and exported to ONNX. | planned |
+| NFR-02 | Compatible | Models saved before predict as before; ONNX export supports the missing-value side, categorical splits only where the ONNX tree operator can express them. | planned |
+
+## v0.18.0 — Time series features and performance
+
+Goal: simple forecasting without another library, and a core that is measured to be fast.
+
+| ID | Requirement | Description | Status |
+| --- | --- | --- | --- |
+| FR-01 | Lags and windows | `model.Config.Series` names a time column and optionally an entity column (store, sensor); `Lags`, `Windows` (mean, minimum, maximum, standard deviation over the last n values or a duration) and `Differences` of chosen columns become features, computed from the past of the same entity only. | planned |
+| FR-02 | Predicting with history | `Model.PredictSeries` takes the recent history of an entity; a `model.History` keeps it in a service. Forecasting several steps ahead by feeding predictions back. | planned |
+| FR-03 | In `auto` | `auto.Fit` tries lags and windows of the target and the numeric columns on time folds (v0.14) and keeps what helps. | planned |
+| FR-04 | Profiling the core | Profiles of training and prediction for `gbdt`, `nn`, `linear`, the encoders and `model.Predict` on the data sets of gopher-learn-data; the hot spots found are optimized (for example allocations per record in `model.Predict` and the encoders, and the binning of `gbdt`; histogram subtraction is already there). | planned |
+| NFR-01 | No leakage | A feature at time t only uses values before t (tested on series where the future would be visible). | planned |
+| NFR-02 | Measured | Every optimization is shown by the benchmarks of CI (`benchcheck`), and the guide states training and prediction times on reference data. | planned |
+
+## v0.19.0 — WebAssembly and TinyGo
 
 - Inference in the browser (WebAssembly) and on edge devices (TinyGo)
 
-## v0.15.0 — Developer experience
+Planned as v0.14 first and moved back behind the model work. Partly done, not merged yet: the command line under WASI (`wasip1`), every test in `js/wasm` and `wasip1` in CI, and the JavaScript API, the browser example and embedded models in [gopher-learn-ui](https://github.com/breskos/gopher-learn-ui). Open: TinyGo and the binary format it needs.
+
+## v0.20.0 — Developer experience
 
 Make it easy and fun to explore what gopher-learn can do. This comes after the technical releases; the training callbacks it builds on (`nn.FitConfig.OnEpoch`) are already part of v0.5.
 
@@ -230,7 +307,7 @@ Make it easy and fun to explore what gopher-learn can do. This comes after the t
 - **HTML report:** one call writes `report.html` with loss curves, confusion matrix, per-class metrics and the network summary (standard library and inline SVG only)
 - **Online learning simulator:** replay a stream such as `online/abrupt-drift.csv`, plot accuracy over time, mark the true drift points from the `concept` column and compare strategies
 - **CLI for exploring:** `gopher-learn datasets list`, `gopher-learn try <data set>` with the synthetic data generated on the fly, plus `train` and `predict` (extends the v0.12 CLI)
-- **Browser playground:** gopher-learn compiled to WebAssembly; pick a data set, set layers and learning rate and watch the decision boundary form live (builds on v0.14)
+- **Browser playground:** gopher-learn compiled to WebAssembly; pick a data set, set layers and learning rate and watch the decision boundary form live (builds on v0.19)
 - **Go notebooks:** interactive Jupyter notebooks in Go (GoNB), one per data set folder
 - **Tour of gopher-learn:** a guided step-by-step introduction like the Go tour: load, scale, train, evaluate, learn online, persist
 - **Service example:** a small HTTP service with `/predict` and `/learn` that keeps learning and survives restarts (largely covered since v0.12 by `gopher-learn serve -learn -save`; pending events and the replay buffer are not saved yet)
