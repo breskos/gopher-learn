@@ -66,9 +66,17 @@ const (
 	// Boolean columns hold yes or no in words such as true/false, yes/no,
 	// y/n or ja/nein; they become 1 or 0.
 	Boolean
+	// Ordinal columns hold levels of an order, such as low/medium/high,
+	// S/M/L/XL or never/sometimes/always, listed in Column.Levels; a level
+	// becomes its position in the order.
+	Ordinal
+	// Vector columns hold lists of Column.Size numbers, such as embeddings
+	// ([0.12, -0.5, 0.33] or 0.12;-0.5;0.33); every number becomes a
+	// feature.
+	Vector
 )
 
-var kindNames = [...]string{"numeric", "categorical", "date", "duration", "boolean"}
+var kindNames = [...]string{"numeric", "categorical", "date", "duration", "boolean", "ordinal", "vector"}
 
 // String returns the name of the kind.
 func (k Kind) String() string {
@@ -111,6 +119,16 @@ type Column struct {
 	// Both are empty for plain numbers.
 	Decimal string `json:"decimal,omitempty"`
 	Unit    string `json:"unit,omitempty"`
+	// Levels are the levels of an Ordinal column from lowest to highest,
+	// in lower case with runs of other characters than letters and digits
+	// collapsed to one space.
+	Levels []string `json:"levels,omitempty"`
+	// Size is the number of numbers in every value of a Vector column.
+	Size int `json:"size,omitempty"`
+	// Fills replaces a missing value of a Vector column, one number per
+	// position (the medians in the training data); nil means a missing
+	// value is an error. Fill is not used for vectors.
+	Fills []float64 `json:"fills,omitempty"`
 	// Fill replaces a missing value of a column that is not categorical
 	// (see IsMissing), as a value of Column.Parse;
 	// nil means a missing value is an error. Train sets it to the median of
@@ -287,7 +305,7 @@ func (m *Model) Validate() error {
 	}
 	seen := make(map[string]bool, len(m.Columns))
 	for _, c := range m.Columns {
-		if c.Kind < Numeric || c.Kind > Boolean {
+		if c.Kind < Numeric || c.Kind > Vector {
 			return fmt.Errorf("model: column %q has invalid kind %v", c.Name, c.Kind)
 		}
 		switch {
@@ -299,6 +317,28 @@ func (m *Model) Validate() error {
 			return fmt.Errorf("model: column %q has invalid decimal separator %q", c.Name, c.Decimal)
 		case c.Kind != Numeric && (c.Decimal != "" || c.Unit != ""):
 			return fmt.Errorf("model: column %q has a number format but is %v", c.Name, c.Kind)
+		case c.Kind == Ordinal && len(c.Levels) < 2:
+			return fmt.Errorf("model: ordinal column %q needs at least two levels", c.Name)
+		case c.Kind != Ordinal && c.Levels != nil:
+			return fmt.Errorf("model: column %q has levels but is %v", c.Name, c.Kind)
+		case c.Kind == Vector && c.Size < 1:
+			return fmt.Errorf("model: vector column %q has no size", c.Name)
+		case c.Kind != Vector && (c.Size != 0 || c.Fills != nil):
+			return fmt.Errorf("model: column %q has a vector size or fills but is %v", c.Name, c.Kind)
+		case c.Kind == Vector && (c.Fill != nil || c.Fills != nil && len(c.Fills) != c.Size):
+			return fmt.Errorf("model: vector column %q needs one fill value per position", c.Name)
+		}
+		if c.Kind == Ordinal {
+			for i, l := range c.Levels {
+				if l == "" || slices.Contains(c.Levels[:i], l) {
+					return fmt.Errorf("model: ordinal column %q has an empty or repeated level %q", c.Name, l)
+				}
+			}
+		}
+		for _, f := range c.Fills {
+			if math.IsNaN(f) || math.IsInf(f, 0) {
+				return fmt.Errorf("model: column %q has an invalid fill value", c.Name)
+			}
 		}
 		if seen[c.Name] || c.Name == m.Target {
 			return fmt.Errorf("model: duplicate column %q", c.Name)
@@ -369,17 +409,9 @@ func (m *Model) numeric(r Record) ([]float64, error) {
 		if c.Kind == Categorical {
 			continue
 		}
-		v, t, missing, err := c.value(r[c.Name])
-		if err != nil {
+		var err error
+		if out, err = c.features(out, r[c.Name]); err != nil {
 			return nil, err
-		}
-		out = c.appendFeatures(out, v, t)
-		if c.Indicator {
-			ind := 0.0
-			if missing {
-				ind = 1
-			}
-			out = append(out, ind)
 		}
 	}
 	return out, nil

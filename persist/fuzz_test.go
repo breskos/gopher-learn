@@ -41,7 +41,8 @@ func FuzzRead(f *testing.F) {
 	var rows []model.Record
 	for i := range 40 {
 		rows = append(rows, model.Record{"d": fmt.Sprintf("2026-03-%02d 08:%02d", 1+i%28, i), "t": fmt.Sprintf("%d min", i), "b": []string{"ja", "nein"}[i%2],
-			"p": fmt.Sprintf("%d,5 %%", i), "c": []string{"x", "y"}[i%3%2], "y": []string{"a", "b"}[i%2]})
+			"p": fmt.Sprintf("%d,5 %%", i), "c": []string{"x", "y"}[i%3%2], "y": []string{"a", "b"}[i%2],
+			"o": []string{"low", "medium", "high"}[i%3], "v": fmt.Sprintf("[%d, 1]", i%5), "g": []string{"go;ml", "ml", "go;web"}[i%3]})
 	}
 	rows[3]["p"] = "NA"
 	fm, _, err := model.Train(context.Background(), rows, model.Config{Target: "y", Learner: model.Linear, Impute: true})

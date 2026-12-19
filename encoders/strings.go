@@ -37,7 +37,13 @@ func chooseStringType(cfg Config, in *Input) Type {
 		maxTokens = max(maxTokens, len(t))
 		maxLen = max(maxLen, utf8.RuneCountInString(norm))
 	}
+	values := make([]string, len(in.Values))
+	for i, v := range in.Values {
+		values[i] = v.String
+	}
 	switch {
+	case LooksLikeTags(values):
+		return StringTags
 	case len(uniques) <= cfg.DictionaryMaxEntries && maxTokens <= cfg.DictionaryMaxTokens:
 		return StringDictionary
 	case len(tokens) < cfg.SplitDictionaryMaxEntries:

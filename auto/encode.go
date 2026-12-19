@@ -25,6 +25,8 @@ const (
 const (
 	Numeric    = "numeric"
 	Categories = "categories"
+	// Ordinal encodes levels such as low/medium/high as their position.
+	Ordinal = "ordinal"
 )
 
 // option is one way to encode a column.
@@ -38,8 +40,10 @@ type option struct {
 // first; with fewer than two there is nothing to choose.
 func options(c ColumnProfile) []option {
 	switch c.Kind {
-	case model.Date, model.Duration, model.Boolean:
+	case model.Date, model.Duration, model.Boolean, model.Vector:
 		return nil // a format was recognized: its features are the encoding
+	case model.Ordinal:
+		return []option{{Ordinal, model.Ordinal, 0}, {Categories, model.Categorical, encoders.StringDictionary}}
 	case model.Numeric:
 		if c.Integers && c.Distinct >= 3 && c.Distinct <= maxCodes {
 			return []option{{Numeric, model.Numeric, 0}, {Categories, model.Categorical, encoders.StringDictionary}}
@@ -48,6 +52,9 @@ func options(c ColumnProfile) []option {
 	}
 	text := func(t encoders.Type) option { return option{t.String(), model.Categorical, t} }
 	var out []option
+	if c.tags {
+		out = append(out, text(encoders.StringTags))
+	}
 	if c.Distinct <= maxDictionary {
 		out = append(out, text(encoders.StringDictionary))
 	}
@@ -101,7 +108,10 @@ func (s *search) encode(ctx context.Context, rep *Report) {
 		if _, fixed := s.cfg.Encodings[c.Name]; fixed {
 			continue
 		}
-		if _, fixed := s.cfg.Kinds[c.Name]; fixed && c.Kind == model.Numeric {
+		if _, fixed := s.cfg.Kinds[c.Name]; fixed && c.Kind != model.Categorical {
+			continue
+		}
+		if _, fixed := s.cfg.Levels[c.Name]; fixed {
 			continue
 		}
 		opts := options(c)
@@ -222,11 +232,11 @@ func dimensions(m *model.Model, column string) int {
 		}
 	}
 	for _, c := range m.Columns {
-		if c.Name == column && c.Indicator {
-			return 2
+		if c.Name == column {
+			return c.Width()
 		}
 	}
-	return 1
+	return 0
 }
 
 // String formats an encoding trial for progress output.

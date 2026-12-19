@@ -75,9 +75,15 @@ type Config struct {
 	// kind is the first that fits every value that is not missing: Numeric
 	// for plain numbers, Boolean for yes/no words, Date for dates and times
 	// in one of the common formats, Duration for durations and Numeric for
-	// formatted numbers (1.234,56, 12 %, € 9,99, 5 kg), otherwise
+	// formatted numbers (1.234,56, 12 %, € 9,99, 5 kg), Vector for lists of
+	// numbers of the same length, Ordinal for levels of a known order
+	// (low/medium/high, S/M/L, never/sometimes/always), otherwise
 	// Categorical. For a kind set here, the format is still detected.
 	Kinds map[string]Kind
+	// Levels sets the order of an Ordinal column, lowest first, for orders
+	// Train does not know, e.g. {"bronze", "silver", "gold"}. A column with
+	// levels is Ordinal; a value that is not a level is an error.
+	Levels map[string][]string
 	// Encodings chooses the encoder of categorical columns. Without an
 	// entry, the encoders package picks one from the data.
 	Encodings map[string]encoders.Type
@@ -369,6 +375,11 @@ func columns(records []Record, cfg Config) ([]Column, error) {
 			return nil, fmt.Errorf("model: column %q in Kinds not found", n)
 		}
 	}
+	for n := range cfg.Levels {
+		if !names[n] {
+			return nil, fmt.Errorf("model: column %q in Levels not found", n)
+		}
+	}
 	var cols []Column
 	for n := range names {
 		if n == cfg.Target || slices.Contains(cfg.Ignore, n) {
@@ -420,14 +431,45 @@ func split(classes []string, ratio float64, rng *rand.Rand) (train, val []int) {
 // its format, before any fitting. cfg.Impute decides whether values such as
 // NA count as missing.
 func DetectColumn(records []Record, name string, cfg Config) (Column, error) {
+	if levels, ok := cfg.Levels[name]; ok {
+		return ordinalColumn(records, name, levels, cfg)
+	}
 	kind, ok := cfg.Kinds[name]
 	if !ok {
 		return detectColumn(records, name, cfg.Impute), nil
 	}
-	if kind < Numeric || kind > Boolean {
+	if kind < Numeric || kind > Vector {
 		return Column{}, fmt.Errorf("model: column %q has invalid kind %v", name, kind)
 	}
 	return fitFormat(records, name, kind, cfg.Impute)
+}
+
+// ordinalColumn returns the Ordinal column name with the given levels and
+// checks that every value is one of them.
+func ordinalColumn(records []Record, name string, levels []string, cfg Config) (Column, error) {
+	if k, ok := cfg.Kinds[name]; ok && k != Ordinal {
+		return Column{}, fmt.Errorf("model: column %q has levels but kind %v", name, k)
+	}
+	c := Column{Name: name, Kind: Ordinal, Levels: make([]string, len(levels))}
+	for i, l := range levels {
+		c.Levels[i] = level(l)
+		if c.Levels[i] == "" || slices.Contains(c.Levels[:i], c.Levels[i]) {
+			return Column{}, fmt.Errorf("model: column %q has an empty or repeated level %q", name, l)
+		}
+	}
+	if len(c.Levels) < 2 {
+		return Column{}, fmt.Errorf("model: column %q needs at least two levels", name)
+	}
+	for _, r := range records {
+		s := r[name]
+		if strings.TrimSpace(s) == "" || cfg.Impute && IsMissing(s) {
+			continue
+		}
+		if _, err := c.Parse(s); err != nil {
+			return Column{}, fmt.Errorf("model: %w", err)
+		}
+	}
+	return c, nil
 }
 
 // fitFormats sets the origin of every date column to its earliest date on
@@ -459,6 +501,10 @@ func (m *Model) fitImpute(records []Record, idx []int) {
 		if c.Kind == Categorical {
 			continue
 		}
+		if c.Kind == Vector {
+			c.fitFills(records, idx)
+			continue
+		}
 		var vals []float64
 		for _, i := range idx {
 			s := records[i][c.Name]
@@ -470,16 +516,44 @@ func (m *Model) fitImpute(records []Record, idx []int) {
 				vals = append(vals, v)
 			}
 		}
-		fill := 0.0
-		if n := len(vals); n > 0 {
-			slices.Sort(vals)
-			fill = vals[n/2]
-			if n%2 == 0 {
-				fill = (vals[n/2-1] + vals[n/2]) / 2
-			}
-		}
+		fill := median(vals)
 		c.Fill = &fill
 	}
+}
+
+// fitFills sets the fill values of a vector column to the median of every
+// position on the records idx and its indicator if values are missing.
+func (c *Column) fitFills(records []Record, idx []int) {
+	pos := make([][]float64, c.Size)
+	for _, i := range idx {
+		s := records[i][c.Name]
+		if IsMissing(s) {
+			c.Indicator = true
+			continue
+		}
+		if v, ok := parseVector(s); ok && len(v) == c.Size {
+			for k, x := range v {
+				pos[k] = append(pos[k], x)
+			}
+		}
+	}
+	c.Fills = make([]float64, c.Size)
+	for k := range pos {
+		c.Fills[k] = median(pos[k])
+	}
+}
+
+// median returns the median of vals (sorting them), 0 for none.
+func median(vals []float64) float64 {
+	n := len(vals)
+	if n == 0 {
+		return 0
+	}
+	slices.Sort(vals)
+	if n%2 == 0 {
+		return (vals[n/2-1] + vals[n/2]) / 2
+	}
+	return vals[n/2]
 }
 
 func (m *Model) fitEncoders(records []Record, idx []int, cfg Config) error {

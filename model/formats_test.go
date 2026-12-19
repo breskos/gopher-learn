@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -350,6 +351,184 @@ func TestColumnFormat(t *testing.T) {
 	} {
 		if got := c.col.Format(); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.col, got, c.want)
+		}
+	}
+}
+
+func TestDetectOrdinalVector(t *testing.T) {
+	for _, c := range []struct {
+		values []string
+		kind   Kind
+		format string
+	}{
+		{[]string{"low", "High", "medium"}, Ordinal, "very low < low < medium < high < very high"},
+		{[]string{"Low", "critical"}, Ordinal, "low < medium < high < critical"},
+		{[]string{"S", "M", "XL"}, Ordinal, "xxs < xs < s < m < l < xl < xxl < xxxl"},
+		{[]string{"nie", "oft", "manchmal"}, Ordinal, "nie < selten < manchmal < oft < immer"},
+		{[]string{"strongly agree", "Disagree", "neutral"}, Ordinal, "strongly disagree < disagree < neutral < agree < strongly agree"},
+		{[]string{"sehr gut", "befriedigend"}, Ordinal, "ungenügend < mangelhaft < ausreichend < befriedigend < gut < sehr gut"},
+		{[]string{"[0.1, -2, 3e-1]", "[1, 2, 3]"}, Vector, "3 numbers"},
+		{[]string{"[0.1 -2 3]", "[1 2 3]"}, Vector, "3 numbers"},
+		{[]string{"0.1;0.2", "1;2"}, Vector, "2 numbers"},
+		{[]string{"52.52,13.40", "48.13,11.57"}, Vector, "2 numbers"},
+		{[]string{"(1|2|3|4)", "(5|6|7|8)"}, Vector, "4 numbers"},
+		// traps: no order, mixed orders, a single level, uneven lists,
+		// phone numbers, versions, decimal commas, words
+		{[]string{"red", "low"}, Categorical, ""},
+		{[]string{"low", "small"}, Categorical, ""},
+		{[]string{"high"}, Categorical, ""},
+		{[]string{"m", "f"}, Categorical, ""},
+		{[]string{"[1, 2]", "[1, 2, 3]"}, Categorical, ""},
+		{[]string{"030 1234567", "089 765432"}, Categorical, ""},
+		{[]string{"1.2.3", "2.0.1"}, Categorical, ""},
+		{[]string{"[a, b]", "[1, 2]"}, Categorical, ""},
+		{[]string{"[1]", "[2]"}, Categorical, ""},
+		{[]string{"1,5", "2,25"}, Numeric, ""},
+	} {
+		recs := make([]Record, len(c.values))
+		for i, v := range c.values {
+			recs[i] = Record{"x": v}
+		}
+		got := detectColumn(recs, "x", false)
+		if got.Kind != c.kind || got.Format() != c.format && c.kind != Numeric {
+			t.Errorf("%q: %v %q, want %v %q", c.values, got.Kind, got.Format(), c.kind, c.format)
+		}
+	}
+}
+
+func TestOrdinalVectorValues(t *testing.T) {
+	o := Column{Name: "o", Kind: Ordinal, Levels: []string{"low", "medium", "high"}}
+	for s, want := range map[string]float64{"low": 0, " High ": 2, "MEDIUM": 1} {
+		if v, err := o.Parse(s); err != nil || v != want {
+			t.Errorf("%q: %v %v", s, v, err)
+		}
+	}
+	if _, err := o.Parse("huge"); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "one of low, medium, high") {
+		t.Errorf("unknown level: %v", err)
+	}
+	v := Column{Name: "v", Kind: Vector, Size: 2}
+	if f, err := v.features(nil, "[1, 2]"); err != nil || fmt.Sprint(f) != "[1 2]" {
+		t.Errorf("vector: %v %v", f, err)
+	}
+	for _, s := range []string{"[1, 2, 3]", "[1, x]", "1"} {
+		if _, err := v.features(nil, s); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%q: %v", s, err)
+		}
+	}
+	if _, err := v.features(nil, ""); !errors.Is(err, ErrMissing) {
+		t.Errorf("missing vector: %v", err)
+	}
+	if _, err := v.Parse("[1, 2]"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("Parse of a vector: %v", err)
+	}
+	v.Fills, v.Indicator = []float64{7, 8}, true
+	if f, err := v.features(nil, "NA"); err != nil || fmt.Sprint(f) != "[7 8 1]" || v.Width() != 3 {
+		t.Errorf("filled vector: %v %v", f, err)
+	}
+}
+
+// TestTrainOrdinalVector trains on an ordinal, a vector with gaps and a
+// custom order, and checks the stored columns and the errors.
+func TestTrainOrdinalVector(t *testing.T) {
+	rng := rand.New(rand.NewPCG(3, 3))
+	levels := []string{"low", "medium", "high"}
+	tiers := []string{"bronze", "silver", "gold"}
+	var records []Record
+	for i := range 300 {
+		l, tier := rng.IntN(3), rng.IntN(3)
+		a, b := rng.Float64(), rng.Float64()
+		y := "no"
+		if l+tier+int(2*a) >= 3 {
+			y = "yes"
+		}
+		r := Record{"level": levels[l], "tier": tier2(tiers, tier), "emb": fmt.Sprintf("[%.3f, %.3f]", a, b), "y": y}
+		if i%25 == 0 {
+			r["emb"] = "NA"
+		}
+		records = append(records, r)
+	}
+	cfg := Config{Target: "y", Learner: Linear, Impute: true, Levels: map[string][]string{"tier": tiers}}
+	m, _, err := Train(context.Background(), records, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, c := range m.Columns {
+		got[c.Name] = c.Kind.String() + " " + c.Format()
+	}
+	want := map[string]string{"emb": "vector 2 numbers", "level": "ordinal very low < low < medium < high < very high", "tier": "ordinal bronze < silver < gold"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("columns %v", got)
+	}
+	if emb := m.Columns[0]; len(emb.Fills) != 2 || !emb.Indicator {
+		t.Fatalf("vector fills %+v", emb)
+	}
+	e, err := m.Evaluate(records, 0)
+	if err != nil || e.CorrectRatio() < 0.9 {
+		t.Fatalf("accuracy %v, %v", e.CorrectRatio(), err)
+	}
+	// errors: unknown level, levels on a missing column, levels and another
+	// kind, bad levels, no known order, uneven vectors
+	bad := slices.Clone(records)
+	bad[1] = Record{"level": "low", "tier": "platinum", "emb": "[1, 2]", "y": "no"}
+	for name, c := range map[string]struct {
+		recs []Record
+		cfg  Config
+	}{
+		"unknown level":   {bad, cfg},
+		"missing column":  {records, Config{Target: "y", Levels: map[string][]string{"nope": tiers}}},
+		"kind and levels": {records, Config{Target: "y", Impute: true, Levels: cfg.Levels, Kinds: map[string]Kind{"tier": Categorical}}},
+		"one level":       {records, Config{Target: "y", Impute: true, Levels: map[string][]string{"tier": {"gold"}}}},
+		"repeated level":  {records, Config{Target: "y", Impute: true, Levels: map[string][]string{"tier": {"gold", "Gold"}}}},
+		"no known order":  {records, Config{Target: "y", Impute: true, Kinds: map[string]Kind{"tier": Ordinal}}},
+		"not a vector":    {records, Config{Target: "y", Impute: true, Levels: cfg.Levels, Kinds: map[string]Kind{"level": Vector}}},
+		"invalid kind":    {records, Config{Target: "y", Impute: true, Levels: cfg.Levels, Kinds: map[string]Kind{"level": Kind(9)}}},
+	} {
+		if _, _, err := Train(context.Background(), c.recs, c.cfg); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	// forced kinds find their format
+	m2, _, err := Train(context.Background(), records, Config{Target: "y", Learner: Linear, Impute: true, Levels: cfg.Levels,
+		Kinds: map[string]Kind{"level": Ordinal, "emb": Vector}})
+	if err != nil || m2.Columns[0].Size != 2 || len(m2.Columns[1].Levels) != 5 {
+		t.Fatalf("forced kinds: %v", err)
+	}
+	if _, err := fitFormat([]Record{{"x": ""}}, "x", Vector, false); err == nil {
+		t.Error("vector without values")
+	}
+}
+
+func tier2(tiers []string, i int) string { return strings.ToUpper(tiers[i][:1]) + tiers[i][1:] }
+
+func TestValidateOrdinalVector(t *testing.T) {
+	base := func() *Model {
+		m, _, err := Train(context.Background(), []Record{
+			{"o": "low", "v": "[1, 2]", "y": "a"}, {"o": "high", "v": "[2, 1]", "y": "b"},
+			{"o": "medium", "v": "[1, 1]", "y": "a"}, {"o": "low", "v": "[2, 2]", "y": "b"},
+		}, Config{Target: "y", Learner: Linear, ValidationRatio: -1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	if err := base().Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*Model){
+		"one level":      func(m *Model) { m.Columns[0].Levels = []string{"low"} },
+		"repeated level": func(m *Model) { m.Columns[0].Levels[0] = "high" },
+		"levels on vec":  func(m *Model) { m.Columns[1].Levels = []string{"a", "b"} },
+		"no size":        func(m *Model) { m.Columns[1].Size = 0 },
+		"size on ord":    func(m *Model) { m.Columns[0].Size = 2 },
+		"fills length":   func(m *Model) { m.Columns[1].Fills = []float64{1} },
+		"fill on vec":    func(m *Model) { f := 1.0; m.Columns[1].Fill = &f },
+		"nan fills":      func(m *Model) { m.Columns[1].Fills = []float64{math.NaN(), 1} },
+	} {
+		m := base()
+		change(m)
+		if err := m.Validate(); err == nil {
+			t.Errorf("%s: valid", name)
 		}
 	}
 }

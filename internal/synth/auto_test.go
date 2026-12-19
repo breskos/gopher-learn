@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/breskos/gopher-learn/auto"
+	"github.com/breskos/gopher-learn/encoders"
 	"github.com/breskos/gopher-learn/internal/synth"
 	"github.com/breskos/gopher-learn/model"
 	"github.com/breskos/gopher-learn/nn"
@@ -170,6 +171,54 @@ func TestAutoFormats(t *testing.T) {
 	}
 	t.Logf("held-out accuracy %.3f, read as text %.3f", e.CorrectRatio(), et.CorrectRatio())
 	if e.CorrectRatio() < 0.93 || e.CorrectRatio() < et.CorrectRatio()+0.05 {
+		t.Fatalf("held-out accuracy %.3f, as text %.3f", e.CorrectRatio(), et.CorrectRatio())
+	}
+}
+
+// TestAutoOrdersTagsVectors checks that auto.Fit reads ordered levels, tag
+// lists and vectors in text.
+func TestAutoOrdersTagsVectors(t *testing.T) {
+	if testing.Short() {
+		t.Skip("quality tests train real models")
+	}
+	records := synth.TicketsRecords(5000, 1)
+	train, test := records[:4000], records[4000:]
+	levels := map[string][]string{"tier": {"bronze", "silver", "gold"}}
+	m, rep, err := auto.Fit(context.Background(), train, auto.Config{Target: "status", Levels: levels})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("\n%s", rep)
+	kinds := map[string]string{}
+	for _, c := range m.Columns {
+		kinds[c.Name] = c.Kind.String()
+	}
+	if kinds["embedding"] != "vector" || kinds["tier"] != "ordinal" || kinds["tags"] != "categorical" {
+		t.Fatalf("columns %v", kinds)
+	}
+	if d := m.Encoder.Dimensions["tags"]; d.Type.String() != "string-tags" || d.Model.Dimensions() != 8 {
+		t.Fatalf("tags encoded as %v", d.Type)
+	}
+	e, err := m.Evaluate(test, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// read as text, as before, the same data reaches much less
+	text := map[string]model.Kind{}
+	for _, c := range []string{"priority", "size", "experience", "tier", "embedding"} {
+		text[c] = model.Categorical
+	}
+	mt, _, err := auto.Fit(context.Background(), train, auto.Config{Target: "status", Kinds: text,
+		Encodings: map[string]encoders.Type{"tags": encoders.StringSplitDictionary}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	et, err := mt.Evaluate(test, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("held-out accuracy %.3f, read as text %.3f", e.CorrectRatio(), et.CorrectRatio())
+	if e.CorrectRatio() < 0.9 || e.CorrectRatio() < et.CorrectRatio()+0.05 {
 		t.Fatalf("held-out accuracy %.3f, as text %.3f", e.CorrectRatio(), et.CorrectRatio())
 	}
 }

@@ -44,10 +44,14 @@ const (
 	// FloatCategories one-hot encodes numbers that are category codes, such
 	// as 1 = red, 2 = green, per dimension.
 	FloatCategories
+	// StringTags multi-hot encodes lists of tags such as "go; ml; web",
+	// split at a semicolon, bar or comma; a tag of several words stays one
+	// feature.
+	StringTags
 )
 
 var typeNames = [...]string{"automatic", "string-dictionary", "string-split-dictionary", "string-ngrams", "float-exact", "float-reducer",
-	"string-hashing", "string-tfidf", "float-categories"}
+	"string-hashing", "string-tfidf", "float-categories", "string-tags"}
 
 // String returns the name of the type.
 func (t Type) String() string {
@@ -111,6 +115,8 @@ func NewModel(t Type) (Model, error) {
 		return &TFIDFModel{}, nil
 	case FloatCategories:
 		return &FloatCategoriesModel{}, nil
+	case StringTags:
+		return &TagsModel{}, nil
 	}
 	return nil, fmt.Errorf("encoders: no model for type %v", t)
 }

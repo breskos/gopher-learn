@@ -62,8 +62,9 @@ func TestGoalAndTask(t *testing.T) {
 		t.Fatal("regression on text")
 	}
 	cfg, _ = Config{Target: "y", Ignore: []string{"id"}, Kinds: map[string]model.Kind{"a": model.Categorical}}.withDefaults()
-	// b is numeric; a (by Kinds), color and class are categorical
-	if p, _, _ := profile(records, cfg); p.Numeric != 1 || p.Categorical != 3 || p.Rows != 200 {
+	// b is numeric; a (by Kinds) and color are categorical, class (low and
+	// high) is ordinal
+	if p, _, _ := profile(records, cfg); p.Numeric != 1 || p.Categorical != 2 || p.Ordinals != 1 || p.Rows != 200 {
 		t.Fatalf("profile %+v", p)
 	}
 }

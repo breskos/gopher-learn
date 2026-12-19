@@ -155,3 +155,68 @@ func OrdersRecords(n int, seed uint64) []model.Record {
 	}
 	return out
 }
+
+// TicketsRecords returns support tickets whose columns hide orders, tag
+// lists and vectors in text: the priority (low, medium, high, critical),
+// the customer size (S to XL), the experience of the customer (beginner
+// to expert), tags (billing; login; outage; …), an embedding of the
+// ticket text as 8 numbers in brackets (sometimes NA) and a tier in an
+// order only the caller knows (bronze, silver, gold). A ticket is
+// "escalated" or "resolved" by a score of priority, tier, tags, experience
+// and one direction of the embedding, with 3 % of the labels flipped. They
+// are generated in memory and not part of the data catalog.
+func TicketsRecords(n int, seed uint64) []model.Record {
+	rng := rand.New(rand.NewPCG(seed, seed^0x71))
+	priorities := []string{"low", "medium", "high", "critical"}
+	sizes := []string{"S", "M", "L", "XL"}
+	experience := []string{"beginner", "intermediate", "advanced", "expert"}
+	tiers := []string{"bronze", "silver", "gold"}
+	tags := []string{"billing", "login", "outage", "mobile", "api", "data export", "invoice", "password reset"}
+	out := make([]model.Record, n)
+	for i := range out {
+		p, sz, ex, tr := rng.IntN(4), rng.IntN(4), rng.IntN(4), rng.IntN(3)
+		var chosen []string
+		has := map[string]bool{}
+		for range 1 + rng.IntN(3) {
+			t := tags[rng.IntN(len(tags))]
+			if !has[t] {
+				has[t] = true
+				chosen = append(chosen, t)
+			}
+		}
+		emb := make([]string, 8)
+		dir := 0.0
+		for k := range emb {
+			x := rng.NormFloat64()
+			if k < 2 {
+				dir += x
+			}
+			emb[k] = strconv.FormatFloat(x, 'f', 3, 64)
+		}
+		score := 0.9*float64(p) + 0.6*float64(tr) - 0.4*float64(ex) + 0.8*dir
+		if has["outage"] {
+			score += 1.5
+		}
+		if has["billing"] && has["invoice"] {
+			score += 1
+		}
+		late := score > 1.6
+		if rng.Float64() < 0.03 {
+			late = !late
+		}
+		r := model.Record{
+			"priority":   priorities[p],
+			"size":       sizes[sz],
+			"experience": experience[ex],
+			"tier":       tiers[tr],
+			"tags":       strings.Join(chosen, "; "),
+			"embedding":  "[" + strings.Join(emb, ", ") + "]",
+			"status":     map[bool]string{true: "escalated", false: "resolved"}[late],
+		}
+		if rng.IntN(25) == 0 {
+			r["embedding"] = "NA"
+		}
+		out[i] = r
+	}
+	return out
+}

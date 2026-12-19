@@ -316,10 +316,10 @@ func (c Column) parseTime(s string) (time.Time, float64, bool) {
 	return t, float64(t.UnixNano()) / 1e9, true
 }
 
-// Parse returns the value of a raw value of a column that is not
-// categorical: the number (Numeric), the seconds since 1970 or, for a time
-// of day, since midnight (Date), the seconds (Duration) or 1 and 0
-// (Boolean). It fails with ErrInvalid for values that do not fit the
+// Parse returns the value of a raw value of a column that is neither
+// categorical nor a vector: the number (Numeric), the seconds since 1970
+// or, for a time of day, since midnight (Date), the seconds (Duration), 1
+// and 0 (Boolean) or the position among the levels (Ordinal). It fails with ErrInvalid for values that do not fit the
 // column's format.
 func (c Column) Parse(s string) (float64, error) {
 	var (
@@ -335,8 +335,12 @@ func (c Column) Parse(s string) (float64, error) {
 		v, ok = parseDuration(s)
 	case Boolean:
 		v, ok = parseBool(s)
+	case Ordinal:
+		var i int
+		i = slices.Index(c.Levels, level(s))
+		v, ok = float64(i), i >= 0
 	default:
-		return 0, fmt.Errorf("%w: column %q is categorical", ErrInvalid, c.Name)
+		return 0, fmt.Errorf("%w: column %q is %v, not a single number", ErrInvalid, c.Name, c.Kind)
 	}
 	if !ok {
 		return 0, fmt.Errorf("%w: column %q: %q is not %s", ErrInvalid, c.Name, s, c.describe())
@@ -352,6 +356,10 @@ func (c Column) describe() string {
 		return "a duration"
 	case Boolean:
 		return "yes or no"
+	case Ordinal:
+		return "one of " + strings.Join(c.Levels, ", ")
+	case Vector:
+		return fmt.Sprintf("a list of %d numbers", c.Size)
 	}
 	if c.Unit != "" || c.Decimal != "" {
 		return fmt.Sprintf("a number with decimal separator %q and unit %q", c.decimal(), c.Unit)
@@ -378,9 +386,17 @@ func (c Column) parseNumber(s string) (float64, bool) {
 	return parseDecimal(num, c.decimal())
 }
 
+// Width returns the number of features of a column that is not
+// categorical, its missing-value indicator included; categorical columns
+// get theirs from the encoder.
+func (c Column) Width() int { return c.width() }
+
 // width returns the number of features of a column that is not categorical.
 func (c Column) width() int {
 	n := 1
+	if c.Kind == Vector {
+		n = c.Size
+	}
 	if c.Kind == Date {
 		n = 0
 		if hasDate(c.Layout) {
@@ -463,6 +479,146 @@ func (c Column) value(s string) (v float64, t time.Time, missing bool, err error
 	return v, t, false, err
 }
 
+// features appends the features of a raw value of a column that is not
+// categorical, followed by its missing-value indicator if it has one.
+func (c Column) features(out []float64, s string) ([]float64, error) {
+	var missing bool
+	if c.Kind == Vector {
+		missing = strings.TrimSpace(s) == "" || c.Fills != nil && IsMissing(s)
+		v := c.Fills
+		switch {
+		case missing && c.Fills == nil:
+			return nil, fmt.Errorf("%w: column %q", ErrMissing, c.Name)
+		case !missing:
+			var ok bool
+			if v, ok = parseVector(s); !ok || len(v) != c.Size {
+				return nil, fmt.Errorf("%w: column %q: %q is not %s", ErrInvalid, c.Name, s, c.describe())
+			}
+		}
+		out = append(out, v...)
+	} else {
+		v, t, m, err := c.value(s)
+		if err != nil {
+			return nil, err
+		}
+		out, missing = c.appendFeatures(out, v, t), m
+	}
+	if c.Indicator {
+		ind := 0.0
+		if missing {
+			ind = 1
+		}
+		out = append(out, ind)
+	}
+	return out, nil
+}
+
+// scales are the orders Train recognizes in Ordinal columns, from lowest to
+// highest; the first that holds every value of a column is taken.
+var scales = [][]string{
+	{"very low", "low", "medium", "high", "very high"},
+	{"very low", "low", "moderate", "high", "very high"},
+	{"low", "mid", "high"},
+	{"low", "medium", "high", "critical"},
+	{"trivial", "minor", "major", "critical", "blocker"},
+	{"xxs", "xs", "s", "m", "l", "xl", "xxl", "xxxl"},
+	{"extra small", "small", "medium", "large", "extra large"},
+	{"very poor", "poor", "fair", "good", "very good", "excellent"},
+	{"very bad", "bad", "neutral", "good", "very good"},
+	{"never", "rarely", "sometimes", "often", "always"},
+	{"never", "seldom", "sometimes", "usually", "always"},
+	{"strongly disagree", "disagree", "neutral", "agree", "strongly agree"},
+	{"strongly disagree", "disagree", "neither agree nor disagree", "agree", "strongly agree"},
+	{"very dissatisfied", "dissatisfied", "neutral", "satisfied", "very satisfied"},
+	{"very unlikely", "unlikely", "neutral", "likely", "very likely"},
+	{"beginner", "intermediate", "advanced", "expert"},
+	{"first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"},
+	{"sehr niedrig", "niedrig", "mittel", "hoch", "sehr hoch"},
+	{"sehr gering", "gering", "mittel", "hoch", "sehr hoch"},
+	{"klein", "mittel", "groß"},
+	{"sehr schlecht", "schlecht", "mittel", "gut", "sehr gut"},
+	{"ungenügend", "mangelhaft", "ausreichend", "befriedigend", "gut", "sehr gut"},
+	{"nie", "selten", "manchmal", "oft", "immer"},
+	{"trifft gar nicht zu", "trifft eher nicht zu", "teils teils", "trifft eher zu", "trifft voll zu"},
+	{"anfänger", "fortgeschritten", "experte"},
+}
+
+// level normalizes a level: lower case, runs of other characters than
+// letters and digits collapsed to one space, as in Column.Levels.
+func level(s string) string {
+	return strings.Join(strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}), " ")
+}
+
+// levelsOf returns the first scale that holds every value, for at least two
+// different values.
+func levelsOf(values []string) []string {
+	seen := map[string]bool{}
+	for _, v := range values {
+		seen[level(v)] = true
+	}
+	if len(seen) < 2 {
+		return nil
+	}
+	for _, sc := range scales {
+		if all := func() bool {
+			for l := range seen {
+				if !slices.Contains(sc, l) {
+					return false
+				}
+			}
+			return true
+		}(); all {
+			return slices.Clone(sc)
+		}
+	}
+	return nil
+}
+
+// parseVector parses a list of at least two plain numbers, separated by
+// commas, semicolons or bars, optionally in brackets ([1, 2] or (1, 2));
+// inside brackets spaces separate too ([1 2 3]).
+func parseVector(s string) ([]float64, bool) {
+	s = strings.TrimSpace(s)
+	brackets := len(s) >= 2 && (s[0] == '[' && s[len(s)-1] == ']' || s[0] == '(' && s[len(s)-1] == ')')
+	if brackets {
+		s = s[1 : len(s)-1]
+	}
+	sep := func(r rune) bool { return r == ',' || r == ';' || r == '|' }
+	var fields []string
+	if brackets && !strings.ContainsFunc(s, sep) {
+		fields = strings.Fields(s)
+	} else {
+		fields = strings.FieldsFunc(s, sep)
+	}
+	if len(fields) < 2 {
+		return nil, false
+	}
+	out := make([]float64, len(fields))
+	for i, f := range fields {
+		v, ok := parseNumber(f)
+		if !ok {
+			return nil, false
+		}
+		out[i] = v
+	}
+	return out, true
+}
+
+// vectorSize returns the size every value has as a vector, or 0.
+func vectorSize(values []string) int {
+	size := 0
+	for _, s := range values {
+		v, ok := parseVector(s)
+		if !ok || size != 0 && len(v) != size {
+			return 0
+		}
+		size = len(v)
+	}
+	return size
+}
+
 // detectColumn returns the column name with its kind and format: Boolean,
 // Numeric (plain or formatted), Date, Duration or Categorical, the first
 // that fits every value that is not missing (blank, or with impute
@@ -508,6 +664,12 @@ func detectColumn(records []Record, name string, impute bool) Column {
 			if f, ok := formatOf(values, name, kind); ok {
 				return f
 			}
+		}
+		if n := vectorSize(values); n > 0 {
+			return Column{Name: name, Kind: Vector, Size: n}
+		}
+		if l := levelsOf(values); l != nil {
+			return Column{Name: name, Kind: Ordinal, Levels: l}
 		}
 	}
 	return c
@@ -605,6 +767,9 @@ func fitFormat(records []Record, name string, kind Kind, impute bool) (Column, e
 		}
 	}
 	if len(values) == 0 {
+		if kind == Vector || kind == Ordinal {
+			return c, fmt.Errorf("model: column %q has no values to find its %v format", name, kind)
+		}
 		return c, nil
 	}
 	if kind == Numeric {
@@ -621,8 +786,17 @@ func fitFormat(records []Record, name string, kind Kind, impute bool) (Column, e
 	if f, ok := formatOf(values, name, kind); ok {
 		return f, nil
 	}
-	if kind == Date {
+	switch kind {
+	case Date:
 		return c, fmt.Errorf("model: column %q: no date format fits all values", name)
+	case Vector:
+		if c.Size = vectorSize(values); c.Size == 0 {
+			return c, fmt.Errorf("model: column %q: not every value is a list of numbers of the same length", name)
+		}
+	case Ordinal:
+		if c.Levels = levelsOf(values); c.Levels == nil {
+			return c, fmt.Errorf("model: column %q: no known order fits all values; set Config.Levels", name)
+		}
 	}
 	return c, nil
 }
@@ -642,8 +816,13 @@ func readableLayout(layout string) string {
 // ("DD.MM.YYYY hh:mm"), the decimal separator and the unit of a number
 // ("decimal comma, unit €"), "" for plain numbers and text.
 func (c Column) Format() string {
-	if c.Layout != "" {
+	switch {
+	case c.Layout != "":
 		return readableLayout(c.Layout)
+	case c.Kind == Ordinal:
+		return strings.Join(c.Levels, " < ")
+	case c.Kind == Vector:
+		return fmt.Sprintf("%d numbers", c.Size)
 	}
 	var parts []string
 	switch c.Decimal {

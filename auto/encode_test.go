@@ -236,7 +236,7 @@ func TestProfileMissing(t *testing.T) {
 		t.Fatalf("%+v", p)
 	}
 	rep := &Report{Profile: p}
-	if !strings.Contains(rep.String(), "5 missing numbers are filled") {
+	if !strings.Contains(rep.String(), "5 missing values outside text columns are filled") {
 		t.Fatal(rep.String())
 	}
 }
@@ -298,5 +298,60 @@ func TestIgnoredAndFormats(t *testing.T) {
 	}
 	if got := (Profile{Categorical: 2}).kinds(); got != "2 categorical" {
 		t.Fatal(got)
+	}
+}
+
+func TestOrdinalTagsVectors(t *testing.T) {
+	rng := rand.New(rand.NewPCG(9, 9))
+	tags := []string{"go", "ml", "web", "api"}
+	var records []model.Record
+	for i := range 300 {
+		p := rng.IntN(3)
+		a := rng.Float64()
+		tg := tags[rng.IntN(4)] + "; " + tags[rng.IntN(4)]
+		y := "no"
+		if float64(p)+2*a+map[bool]float64{true: 1}[strings.Contains(tg, "ml")] > 2 {
+			y = "yes"
+		}
+		records = append(records, model.Record{"prio": []string{"low", "medium", "high"}[p], "v": fmt.Sprintf("[%.3f, %.3f]", a, rng.Float64()),
+			"tags": tg, "tier": []string{"bronze", "silver", "gold"}[i%3], "y": y})
+	}
+	m, rep, err := Fit(context.Background(), records, Config{Target: "y", Folds: 3, Learners: quick, Levels: map[string][]string{"tier": {"bronze", "silver", "gold"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := rep.Profile
+	if p.Ordinals != 2 || p.Vectors != 1 || p.Categorical != 1 {
+		t.Fatalf("profile %+v", p)
+	}
+	s := rep.String()
+	for _, want := range []string{"2 ordinal, 1 vector and 1 categorical columns", "prio (ordinal, very low < low < medium < high < very high)", "tier (ordinal, bronze < silver < gold)", "v (vector, 2 numbers)", "string-tags"} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("missing %q in\n%s", want, s)
+		}
+	}
+	for _, ce := range rep.Encodings {
+		if ce.Column == "tier" || ce.Column == "v" {
+			t.Fatalf("searched %s", ce.Column)
+		}
+	}
+	if got := dimensions(m, "v"); got != 2 {
+		t.Fatalf("vector dimensions %d", got)
+	}
+	if got := dimensions(m, "nope"); got != 0 {
+		t.Fatalf("unknown column dimensions %d", got)
+	}
+	// a fixed ordinal kind is not tried as categories
+	_, rep, err = Fit(context.Background(), records, Config{Target: "y", Folds: 3, Learners: quick, Ignore: []string{"tier"}, Kinds: map[string]model.Kind{"prio": model.Ordinal}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ce := range rep.Encodings {
+		if ce.Column == "prio" {
+			t.Fatal("searched a fixed ordinal column")
+		}
+	}
+	if opts := options(ColumnProfile{Kind: model.Vector}); opts != nil {
+		t.Fatalf("vector options %v", opts)
 	}
 }

@@ -42,18 +42,18 @@ The rank orders the candidates from simple to complex; the goal Balanced prefers
 
 ## Formats and IDs
 
-Text columns often hide something else. `auto.Fit` reads them like [`model.Train`](model.md#formats-in-text): dates and times (`14.03.2026 08:30`, `2026-03-14T08:30:00Z`, `08:30`) become the days since the first date, month, day, weekday, weekend and hour, also as points on a circle; durations (`35 min`, `1:30:00`, `PT1H30M`) seconds; yes/no words (`ja`/`nein`, `true`/`false`) 1 or 0; formatted numbers (`1.234,56`, `12 %`, `€ 9,99`, `2,5 kg`) numbers. A format is taken only when every value that is not missing fits it.
+Text columns often hide something else. `auto.Fit` reads them like [`model.Train`](model.md#formats-in-text): dates and times (`14.03.2026 08:30`, `2026-03-14T08:30:00Z`, `08:30`) become the days since the first date, month, day, weekday, weekend and hour, also as points on a circle; durations (`35 min`, `1:30:00`, `PT1H30M`) seconds; yes/no words (`ja`/`nein`, `true`/`false`) 1 or 0; formatted numbers (`1.234,56`, `12 %`, `€ 9,99`, `2,5 kg`) numbers; lists of numbers such as embeddings (`[0.12, -0.5, 0.33]`) one feature per position; levels of a known order (`low`/`medium`/`high`, `S`/`M`/`L`, `never` … `always`) their position, and tag lists (`billing; login`) one feature per tag. A format is taken only when every value that is not missing fits it. `Config.Levels` sets orders that are not known, such as `bronze`, `silver`, `gold`.
 
-Columns that cannot help are left out: a column with a single value or none, text without spaces whose values are almost all different (order numbers, UUIDs, user names), and running numbers (whole numbers, all different, without gaps). Set the kind of such a column in `Config.Kinds`, or its encoder in `Config.Encodings`, to keep it. The report says what it read and what it left out:
+Columns that cannot help are left out: a column with a single value or none, text without spaces whose values are almost all different (order numbers, UUIDs, user names), and running numbers (whole numbers, all different, without gaps). Set the kind of such a column in `Config.Kinds`, its levels in `Config.Levels` or its encoder in `Config.Encodings` to keep it. The report says what it read and what it left out:
 
 ```
 data:   4000 rows, 3 numeric, 1 date, 1 duration and 1 boolean columns, 204 missing values, classification with 2 classes (balanced)
         read as: discount (numeric, decimal comma, unit %), express (boolean), ordered (date, D.M.YYYY hh:mm), packing (duration), price (numeric, decimal comma, unit €), weight (numeric, decimal comma, unit kg)
         left out: nr (a running number, like an ID), order (every value is different, like an ID), shop (a single value)
-        204 missing numbers are filled with the median of their column, plus an indicator feature
+        204 missing values outside text columns are filled with the median of their column, plus an indicator feature
 ```
 
-On these orders of an online shop (`synth.OrdersRecords`: late on weekends, at night or when heavy and not express, 3 % of the labels flipped), the chosen model reaches 0.969 on 1,000 held-out orders; with the same columns read as text it reaches 0.900.
+On these orders of an online shop (`synth.OrdersRecords`: late on weekends, at night or when heavy and not express, 3 % of the labels flipped), the chosen model reaches 0.969 on 1,000 held-out orders; with the same columns read as text it reaches 0.900. On support tickets with a priority, a customer size and experience, a tier in a custom order, tag lists and an embedding of 8 numbers (`synth.TicketsRecords`), it reaches 0.932 on 1,000 held-out tickets, and 0.733 with the levels and the embedding read as text and the tags split into words.
 
 ## Encoding
 
@@ -66,13 +66,15 @@ Before the models compete, `auto.Fit` decides how every column becomes features.
 | text with several words | `string-tfidf` (words weighted by how rare they are, at most 1,000) |
 | text with several words or more than 200 distinct values | `string-hashing` (words hashed into 256 features, no vocabulary) |
 | any text | `string-ngrams` (character trigrams, at most 100; robust to typos) |
+| tag lists (`go; ml`) | `string-tags` (one feature per tag), besides the encodings above |
+| levels of a known order | `ordinal` (one feature, the position) or `categories` (one feature per level) |
 | whole numbers with 3 to 30 distinct values | `numeric` or `categories` (one feature per code, like 1 = red, 2 = green) |
 
-Other numeric columns stay numbers, dates, durations and yes/no have their features, and a column with only one suitable encoding gets it without a comparison. The encodings are compared like the models: cross-validated on the same folds, with up to 3,000 rows, by two quick probes, logistic or linear regression and small trees (`trees-s`). An encoding scores as well as the better probe does with it. The encoding with the best score wins; among those within one standard deviation of it, the one with the fewest features. Columns are decided one after another, text columns first, each with the choices made so far.
+Other numeric columns stay numbers, dates, durations, yes/no and lists of numbers have their features, and a column with only one suitable encoding gets it without a comparison. The encodings are compared like the models: cross-validated on the same folds, with up to 3,000 rows, by two quick probes, logistic or linear regression and small trees (`trees-s`). An encoding scores as well as the better probe does with it. The encoding with the best score wins; among those within one standard deviation of it, the one with the fewest features. Columns are decided one after another, text columns first, each with the choices made so far.
 
-**Missing values:** empty fields and the values `NA`, `N/A`, `NaN`, `null`, `None` and `?` (any case) count as missing (`model.IsMissing`). A missing number is filled with the median of the column in the training part of each fold; a column with missing values gets an indicator feature (1 if the value was missing), so a model can learn from the gap itself. The final model does the same when it predicts, for every numeric column (`model.Config.Impute`). Missing text encodes to zeros.
+**Missing values:** empty fields and the values `NA`, `N/A`, `NaN`, `null`, `None` and `?` (any case) count as missing (`model.IsMissing`). A missing value of a column that is not text is filled with the median of the column (of every position, for a list of numbers) in the training part of each fold; a column with missing values gets an indicator feature (1 if the value was missing), so a model can learn from the gap itself. The final model does the same when it predicts, for every column that is not text (`model.Config.Impute`). Missing text encodes to zeros.
 
-`Config.Encodings` fixes the encoder of a text column (`encoders.Automatic` uses the heuristic of the encoders package), and a column set to `model.Numeric` in `Config.Kinds` is not tried as categories.
+`Config.Encodings` fixes the encoder of a text column (`encoders.Automatic` uses the heuristic of the encoders package), and a column whose kind is set in `Config.Kinds` (other than `model.Categorical`) or whose levels are set in `Config.Levels` keeps it: a numeric or ordinal column is then not tried as categories.
 
 On customer reviews, short texts of random words with a price and a delivery time (`synth.ReviewsRecords`), the words decide the class:
 
@@ -93,7 +95,7 @@ The chosen model reaches 0.86 on 1,000 held-out reviews; with the heuristic of t
 
 ## How it decides
 
-1. **Profile the data:** rows, numeric and categorical columns, missing values, the task (a target whose values are all numbers with more than 20 distinct values is regression; set `Config.Task` to override) and the class balance. The metric is balanced accuracy when the rarest class has less than half of an even share, accuracy for other classification and RMSE for regression; `Config.Metric` overrides it. Candidates that cannot win on so few rows are dropped.
+1. **Profile the data:** rows, columns by kind and format, missing values, the task (a target whose values are all numbers with more than 20 distinct values is regression; set `Config.Task` to override) and the class balance. The metric is balanced accuracy when the rarest class has less than half of an even share, accuracy for other classification and RMSE for regression; `Config.Metric` overrides it. Candidates that cannot win on so few rows are dropped.
 2. **Encode:** read formats, leave out IDs, choose the encoding of every column and fill missing values, as described in [Formats and IDs](#formats-and-ids) and [Encoding](#encoding).
 3. **Fair comparison:** every candidate is cross-validated on the same stratified folds (`Config.Folds`, default 5). Each fold trains with `model.Train` on the training part only, so encoders and scalers never see the test part.
 4. **Successive halving:** with enough rows, all candidates first train on a third or a ninth of the data (at least 500 rows). After each round, the best third and every candidate close to the best (within twice the tolerance plus the standard deviations) move on; the last round uses all rows. Cheap models that are about as good survive for the goals that prefer them.

@@ -113,13 +113,17 @@ type Config struct {
 	// they are in Kinds or Encodings; Report.Profile.Ignored says which.
 	Ignore []string
 	// Kinds overrides the detected kind of columns; see model.Config. A
-	// numeric column set here is not tried as categories.
+	// column set here keeps its kind: a numeric or ordinal column is not
+	// tried as categories.
 	Kinds map[string]model.Kind
 	// Encodings fixes the encoder of text columns; see model.Config. A
 	// column without an entry gets the encoder that separates the data best
 	// (see Report.Encodings); an entry encoders.Automatic uses the
 	// heuristic of the encoders package instead.
 	Encodings map[string]encoders.Type
+	// Levels sets the order of ordinal columns, lowest first, for orders
+	// that are not recognized (see model.Config.Levels).
+	Levels map[string][]string
 
 	// Goal says what makes a model the best fit. Default Balanced.
 	Goal Goal

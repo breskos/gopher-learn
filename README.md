@@ -20,7 +20,7 @@ Neural networks in pure Go, with no dependencies outside the standard library. F
 - Gradient-boosted decision trees: histogram-based, deterministic, on all cores; usually the strongest model for tabular data
 - Classic models as fast, exact baselines: linear and logistic regression, k-means clustering and PCA
 - Model selection and explainability: grid and random hyperparameter search with cross-validation, permutation feature importance
-- Automatic model choice and encoding: raw records in, a finished model out. Dates, durations, yes/no and formatted numbers hidden in text (14.03.2026 08:30, 35 min, ja/nein, € 1.234,50, 12 %, 2,5 kg) are read as such, IDs and constant columns left out, and every other column gets the encoding that separates the data best (dictionary, words, TF-IDF, hashing or n-grams for text, numbers or codes for integers, missing numbers filled), then linear models, trees and networks of several sizes compete on the same folds, and the best fit for accuracy, size, speed or simplicity wins, with a report that explains why
+- Automatic model choice and encoding: raw records in, a finished model out. Dates, durations, yes/no, formatted numbers, levels, tag lists and number lists hidden in text (14.03.2026 08:30, 35 min, ja/nein, € 1.234,50, 12 %, 2,5 kg, low/medium/high, go; ml, [0.12, -0.5]) are read as such, IDs and constant columns left out, and every other column gets the encoding that separates the data best (dictionary, words, TF-IDF, hashing or n-grams for text, numbers or codes for integers, missing values filled), then linear models, trees and networks of several sizes compete on the same folds, and the best fit for accuracy, size, speed or simplicity wins, with a report that explains why
 - Versioned JSON persistence for models, networks, data sets, online learners, encoders and scalers
 - ONNX export for networks, trees and linear models, and a `gopher-learn` command to train, evaluate, export and serve models from CSV files
 
@@ -79,7 +79,7 @@ m, report, err := auto.Fit(ctx, records, auto.Config{Target: "price", Goal: auto
 fmt.Print(report) // ranking, size, latency, Pareto front and why the winner was chosen
 ```
 
-First every column gets the encoding that separates the data best, and missing numbers are filled with the median plus an indicator. Every candidate is then cross-validated on the same folds with preprocessing fitted inside each fold; successive halving keeps large data sets within the budget. On rule-like business data small trees win, on a linear relation linear regression, on curved spirals a network. `gopher-learn auto data.csv -target price -goal size` does the same on the command line.
+First formats hidden in text are read, IDs left out, every column gets the encoding that separates the data best, and missing values are filled with the median plus an indicator. Every candidate is then cross-validated on the same folds with preprocessing fitted inside each fold; successive halving keeps large data sets within the budget. On rule-like business data small trees win, on a linear relation linear regression, on curved spirals a network. `gopher-learn auto data.csv -target price -goal size` does the same on the command line.
 
 ## Command line and ONNX
 
@@ -186,7 +186,7 @@ func main() {
 }
 ```
 
-Numeric columns are scaled, text columns are encoded, and the network trains with Adam and early stopping. Use `model.Config{Task: nn.Regression}` to predict numbers. See [Models](docs/model.md).
+Numbers, dates and other formats in text become scaled features, text columns are encoded, and the network trains with Adam and early stopping. Use `model.Config{Task: nn.Regression}` to predict numbers. See [Models](docs/model.md).
 
 ### Using the engine
 

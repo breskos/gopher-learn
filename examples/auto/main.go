@@ -46,6 +46,7 @@ func main() {
 		{"text and numbers", synth.ReviewsRecords(3000, 1), auto.Config{Target: "label"}},
 		{"missing values", catalog("loading/missing-values.csv", 1000), auto.Config{Target: "label"}},
 		{"formats in text", synth.OrdersRecords(3000, 1), auto.Config{Target: "late"}},
+		{"orders, tags, lists", synth.TicketsRecords(3000, 1), auto.Config{Target: "status", Levels: map[string][]string{"tier": {"bronze", "silver", "gold"}}}},
 	} {
 		m, report, err := auto.Fit(context.Background(), c.records, c.cfg)
 		if err != nil {
@@ -72,7 +73,7 @@ func main() {
 			fmt.Printf("  column %s: left out, %s\n", col.Name, col.Reason)
 		}
 		if n := report.Profile.MissingNumbers; n > 0 {
-			fmt.Printf("  %d missing numbers filled with the median of their column\n", n)
+			fmt.Printf("  %d missing values filled with the median of their column\n", n)
 		}
 		fmt.Printf("  %s\n", report.Reason)
 	}

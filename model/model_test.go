@@ -151,7 +151,7 @@ func TestTrainOptions(t *testing.T) {
 	if m.Scaler != nil || len(m.Network.Layers) != 1 || len(h.Epochs) != 3 || h.Epochs[0].HasVal {
 		t.Fatalf("options not applied: scaler %v, %d layers, %d epochs", m.Scaler, len(m.Network.Layers), len(h.Epochs))
 	}
-	if m.Columns[2] != (Column{Name: "x", Kind: Categorical}) || m.Encoder.Dimensions["color"].Type != encoders.StringDictionary {
+	if c := m.Columns[2]; c.Name != "x" || c.Kind != Categorical || m.Encoder.Dimensions["color"].Type != encoders.StringDictionary {
 		t.Fatalf("kinds or encodings not applied: %v", m.Columns)
 	}
 
@@ -352,7 +352,7 @@ func TestJSONRoundTrip(t *testing.T) {
 }
 
 func TestKindText(t *testing.T) {
-	for _, k := range []Kind{Numeric, Categorical} {
+	for _, k := range []Kind{Numeric, Categorical, Date, Duration, Boolean, Ordinal, Vector} {
 		b, err := k.MarshalText()
 		if err != nil {
 			t.Fatal(err)
@@ -362,11 +362,11 @@ func TestKindText(t *testing.T) {
 			t.Fatalf("%v: %v, %v", k, got, err)
 		}
 	}
-	if _, err := Kind(5).MarshalText(); err == nil {
+	if _, err := Kind(7).MarshalText(); err == nil {
 		t.Error("expected error")
 	}
-	if Kind(5).String() != "Kind(5)" {
-		t.Error(Kind(5).String())
+	if Kind(7).String() != "Kind(7)" {
+		t.Error(Kind(7).String())
 	}
 	var k Kind
 	if err := k.UnmarshalText([]byte("nope")); err == nil {

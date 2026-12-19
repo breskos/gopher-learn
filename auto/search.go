@@ -76,7 +76,7 @@ func newSearch(records []model.Record, groups [][]int, cfg Config, p Profile, me
 // config returns the model configuration of a candidate.
 func (s *search) config(c candidate, seed uint64, workers int) model.Config {
 	mc := model.Config{Target: s.cfg.Target, Task: s.profile.Task, Ignore: s.cfg.Ignore, Learner: c.learner,
-		Kinds: maps.Clone(s.kinds), Encodings: maps.Clone(s.encodings), Impute: true}
+		Kinds: maps.Clone(s.kinds), Encodings: maps.Clone(s.encodings), Levels: s.cfg.Levels, Impute: true}
 	c.apply(&mc)
 	mc.Rand = rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
 	mc.Fit.Workers, mc.Trees.Workers = workers, workers

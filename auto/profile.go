@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/breskos/gopher-learn/encoders"
 	"github.com/breskos/gopher-learn/evaluation"
 	"github.com/breskos/gopher-learn/gbdt"
 	"github.com/breskos/gopher-learn/model"
@@ -19,13 +20,16 @@ import (
 // Profile describes the data.
 type Profile struct {
 	Rows int `json:"rows"`
-	// Numeric, Categorical, Dates, Durations and Booleans count the input
+	// Numeric, Categorical, Dates, Durations, Booleans, Ordinals and
+	// Vectors count the input
 	// columns by kind (see model.Kind).
 	Numeric     int `json:"numeric"`
 	Categorical int `json:"categorical"`
 	Dates       int `json:"dates,omitempty"`
 	Durations   int `json:"durations,omitempty"`
 	Booleans    int `json:"booleans,omitempty"`
+	Ordinals    int `json:"ordinals,omitempty"`
+	Vectors     int `json:"vectors,omitempty"`
 	Missing     int `json:"missing"` // missing values in the input columns
 	// MissingNumbers is the number of missing values in the columns that
 	// are not categorical, which are filled with the median of the column.
@@ -75,14 +79,15 @@ type ColumnProfile struct {
 	Tokens    int `json:"tokens,omitempty"`
 	// spaces reports whether a text value contains white space; min and max
 	// are the smallest and largest value of a numeric column.
-	spaces   bool
-	min, max float64
+	// tags reports whether a text column looks like lists of tags.
+	spaces, tags bool
+	min, max     float64
 }
 
 // describe profiles one input column, with the kind and format model.Train
 // gives it.
 func describe(records []model.Record, name string, cfg Config) (ColumnProfile, error) {
-	c, err := model.DetectColumn(records, name, model.Config{Kinds: cfg.Kinds, Impute: true})
+	c, err := model.DetectColumn(records, name, model.Config{Kinds: cfg.Kinds, Levels: cfg.Levels, Impute: true})
 	if err != nil {
 		return ColumnProfile{}, fmt.Errorf("auto: %w", err)
 	}
@@ -121,6 +126,13 @@ func describe(records []model.Record, name string, cfg Config) (ColumnProfile, e
 	}
 	delete(values, "")
 	cp.Distinct, cp.Tokens = len(values), len(tokens)
+	if c.Kind == model.Categorical {
+		raw := make([]string, len(records))
+		for i, r := range records {
+			raw[i] = r[name]
+		}
+		cp.tags = encoders.LooksLikeTags(raw)
+	}
 	return cp, nil
 }
 
@@ -211,7 +223,8 @@ func profile(records []model.Record, cfg Config) (Profile, [][]int, error) {
 			return p, nil, err
 		}
 		_, kept := cfg.Kinds[c]
-		if _, ok := cfg.Encodings[c]; !kept && !ok {
+		_, ordered := cfg.Levels[c]
+		if _, ok := cfg.Encodings[c]; !kept && !ordered && !ok {
 			if why := useless(cp, len(records)); why != "" {
 				p.Ignored = append(p.Ignored, IgnoredColumn{c, why})
 				continue
@@ -230,6 +243,10 @@ func profile(records []model.Record, cfg Config) (Profile, [][]int, error) {
 			p.Durations++
 		case model.Boolean:
 			p.Booleans++
+		case model.Ordinal:
+			p.Ordinals++
+		case model.Vector:
+			p.Vectors++
 		default:
 			p.Categorical++
 		}

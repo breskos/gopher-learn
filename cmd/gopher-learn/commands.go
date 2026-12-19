@@ -79,7 +79,7 @@ func train(args []string, stdout, stderr io.Writer) error {
 	task := fs.String("task", "auto", "classification, regression or auto (numbers with more than 20 distinct values are regression)")
 	learner := fs.String("learner", "network", "network, trees (gradient-boosted trees) or linear (linear or logistic regression)")
 	ignore := fs.String("ignore", "", "comma-separated columns that are not inputs, e.g. IDs")
-	impute := fs.Bool("impute", false, "fill missing numbers (empty, NA, ?) with the median of the column and add an indicator")
+	impute := fs.Bool("impute", false, "fill missing values of columns that are not text (empty, NA, ?) with the median of the column and add an indicator")
 	out := fs.String("out", "model.json", "file to write the model to")
 	test := fs.Float64("test", 0.2, "share of rows held out to report the quality; 0 trains on all rows")
 	seed := fs.Uint64("seed", 1, "random seed; the same seed gives the same model")

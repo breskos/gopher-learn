@@ -142,7 +142,7 @@ func (r *Report) String() string {
 		fmt.Fprintf(&b, "        left out: %s\n", strings.Join(ignored, ", "))
 	}
 	if p.MissingNumbers > 0 {
-		fmt.Fprintf(&b, "        %d missing numbers are filled with the median of their column, plus an indicator feature\n", p.MissingNumbers)
+		fmt.Fprintf(&b, "        %d missing values outside text columns are filled with the median of their column, plus an indicator feature\n", p.MissingNumbers)
 	}
 	if len(r.Encodings) > 0 {
 		r.writeEncodings(&b)
@@ -191,7 +191,7 @@ func (p Profile) kinds() string {
 	for _, k := range []struct {
 		n    int
 		name string
-	}{{p.Numeric, "numeric"}, {p.Dates, "date"}, {p.Durations, "duration"}, {p.Booleans, "boolean"}, {p.Categorical, "categorical"}} {
+	}{{p.Numeric, "numeric"}, {p.Dates, "date"}, {p.Durations, "duration"}, {p.Booleans, "boolean"}, {p.Ordinals, "ordinal"}, {p.Vectors, "vector"}, {p.Categorical, "categorical"}} {
 		if k.n > 0 || k.name == "numeric" && p.Categorical == 0 && len(parts) == 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", k.n, k.name))
 		}
