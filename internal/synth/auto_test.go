@@ -3,6 +3,8 @@ package synth_test
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/breskos/gopher-learn/auto"
@@ -220,5 +222,58 @@ func TestAutoOrdersTagsVectors(t *testing.T) {
 	t.Logf("held-out accuracy %.3f, read as text %.3f", e.CorrectRatio(), et.CorrectRatio())
 	if e.CorrectRatio() < 0.9 || e.CorrectRatio() < et.CorrectRatio()+0.05 {
 		t.Fatalf("held-out accuracy %.3f, as text %.3f", e.CorrectRatio(), et.CorrectRatio())
+	}
+}
+
+// TestAutoCatalogFiles checks that the auto data sets of the catalog keep
+// their formats when they go through a CSV file, as with gopher-learn auto,
+// and that the files in ../gopher-learn-data match the generators.
+func TestAutoCatalogFiles(t *testing.T) {
+	levels := map[string][]string{"tier": {"bronze", "silver", "gold"}}
+	want := map[string]map[string]string{
+		"auto/linear.csv":  {"a": "numeric", "b": "numeric", "c": "numeric"},
+		"auto/loans.csv":   {"age": "numeric", "income": "numeric", "city": "categorical", "job": "categorical"},
+		"auto/reviews.csv": {"text": "categorical", "price": "numeric", "days": "numeric"},
+		"auto/orders.csv": {"order": "categorical", "nr": "numeric", "shop": "categorical", "ordered": "date", "packing": "duration",
+			"price": "numeric", "discount": "numeric", "express": "boolean", "weight": "numeric"},
+		"auto/tickets.csv": {"priority": "ordinal", "size": "ordinal", "experience": "ordinal", "tier": "ordinal",
+			"tags": "categorical", "embedding": "vector"},
+	}
+	for _, d := range synth.All() {
+		if d.Folder() != "auto" {
+			continue
+		}
+		t.Run(d.Path, func(t *testing.T) {
+			records := catalog(t, d.Path, 1000)
+			got := map[string]string{}
+			for _, name := range d.Header {
+				if name == d.Target {
+					continue
+				}
+				c, err := model.DetectColumn(records, name, model.Config{Levels: levels, Impute: true})
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				got[name] = c.Kind.String()
+			}
+			if fmt.Sprint(got) != fmt.Sprint(want[d.Path]) {
+				t.Fatalf("columns %v, want %v", got, want[d.Path])
+			}
+			file := filepath.Join("..", "..", "..", "gopher-learn-data", "synthetic", filepath.FromSlash(d.Path))
+			if _, err := os.Stat(file); err != nil {
+				t.Skipf("%s not checked out", file)
+			}
+			fromFile, err := model.LoadRecords(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			full, err := d.Records(d.Rows, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(fromFile) != len(full) || fmt.Sprint(fromFile[:20]) != fmt.Sprint(full[:20]) {
+				t.Fatalf("%s differs from the generator; run gendata", file)
+			}
+		})
 	}
 }

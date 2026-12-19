@@ -60,6 +60,9 @@ type Dataset struct {
 	// RawTarget marks regression data sets whose target is in raw units
 	// instead of [0, 1].
 	RawTarget bool
+	// Text marks data sets whose feature columns hold text such as dates,
+	// prices, levels, tags or lists; read them with model.LoadRecords.
+	Text bool
 
 	generate func(rng *rand.Rand, n int, emit func([]string) error) error
 }

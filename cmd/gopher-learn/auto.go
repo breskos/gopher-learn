@@ -51,6 +51,7 @@ func autoCmd(args []string, stdout, stderr io.Writer) error {
 	folds := fs.Int("folds", 5, "number of cross-validation folds")
 	seed := fs.Uint64("seed", 1, "random seed; the same seed gives the same choice")
 	sep := fs.String("comma", ",", "field delimiter of the CSV file")
+	lv := levelsFlag(fs)
 	pos, err := parse(fs, args, 1)
 	if err != nil {
 		return err
@@ -61,7 +62,7 @@ func autoCmd(args []string, stdout, stderr io.Writer) error {
 	}
 	cfg := auto.Config{
 		Target: *target, Ignore: list(*ignore), Budget: *budget, MaxLatency: *maxLatency, MaxTrainTime: *maxTrain,
-		Tolerance: *tolerance, Folds: *folds, Seed: *seed,
+		Tolerance: *tolerance, Folds: *folds, Seed: *seed, Levels: lv,
 		OnResult: func(r auto.Result) {
 			_, _ = fmt.Fprintf(stderr, "  %-10s %6d rows  %.4g\n", r.Name, r.Rows, r.Mean)
 		},

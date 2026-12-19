@@ -26,6 +26,17 @@ func TestDatasets(t *testing.T) {
 				targets[r.Target]++
 				switch d.Format {
 				case CSV:
+					if d.Text {
+						if len(r.Values) != len(d.Features()) {
+							t.Fatalf("row %d: %d values, want %d", rows, len(r.Values), len(d.Features()))
+						}
+						for _, v := range r.Values {
+							if v == "" {
+								missing++
+							}
+						}
+						break
+					}
 					if len(r.Features) != len(d.Features()) {
 						t.Fatalf("row %d: %d features, want %d", rows, len(r.Features), len(d.Features()))
 					}

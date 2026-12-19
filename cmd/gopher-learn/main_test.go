@@ -359,3 +359,40 @@ func TestAuto(t *testing.T) {
 		t.Error("negative size")
 	}
 }
+
+func TestLevels(t *testing.T) {
+	dir := t.TempDir()
+	var b strings.Builder
+	b.WriteString("tier,spend,churn\n")
+	for i := range 300 {
+		tier := []string{"bronze", "silver", "gold"}[i%3]
+		churn := "no"
+		if i%3 == 0 && i%2 == 0 {
+			churn = "yes"
+		}
+		fmt.Fprintf(&b, "%s,%d,%s\n", tier, i%17, churn)
+	}
+	data := filepath.Join(dir, "tiers.csv")
+	if err := os.WriteFile(data, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := cli(t, "train", data, "-target", "churn", "-learner", "linear", "-levels", "tier=bronze,silver,gold", "-out", filepath.Join(dir, "m.json"))
+	if err != nil || !strings.Contains(out, "bronze < silver < gold") {
+		t.Fatalf("train: %v\n%s", err, out)
+	}
+	out, err = cli(t, "auto", data, "-target", "churn", "-learners", "linear", "-folds", "3", "-levels", "tier=bronze, silver, gold", "-out", filepath.Join(dir, "a.json"))
+	if err != nil || !strings.Contains(out, "tier (ordinal, bronze < silver < gold)") {
+		t.Fatalf("auto: %v\n%s", err, out)
+	}
+	for name, args := range map[string][]string{
+		"one level":     {"train", data, "-target", "churn", "-levels", "tier=gold"},
+		"no column":     {"train", data, "-target", "churn", "-levels", "=a,b"},
+		"twice":         {"auto", data, "-target", "churn", "-levels", "tier=a,b", "-levels", "tier=c,d"},
+		"unknown level": {"train", data, "-target", "churn", "-levels", "tier=bronze,gold"},
+		"no such":       {"auto", data, "-target", "churn", "-levels", "plan=a,b"},
+	} {
+		if _, err := cli(t, args...); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

@@ -89,6 +89,7 @@ func train(args []string, stdout, stderr io.Writer) error {
 	depth := fs.Int("depth", 6, "trees: maximum depth")
 	rate := fs.Float64("rate", 0, "learning rate; 0 uses 0.01 for networks and 0.05 for trees")
 	sep := fs.String("comma", ",", "field delimiter of the CSV file")
+	lv := levelsFlag(fs)
 	pos, err := parse(fs, args, 1)
 	if err != nil {
 		return err
@@ -104,7 +105,7 @@ func train(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	cfg := model.Config{Target: *target, Ignore: list(*ignore), Impute: *impute, Rand: rand.New(rand.NewPCG(*seed, *seed^0x5eed))}
+	cfg := model.Config{Target: *target, Ignore: list(*ignore), Impute: *impute, Levels: lv, Rand: rand.New(rand.NewPCG(*seed, *seed^0x5eed))}
 	switch *task {
 	case "auto":
 		if cfg.Task, err = detectTask(records, *target); err != nil {

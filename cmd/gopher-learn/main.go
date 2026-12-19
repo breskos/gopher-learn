@@ -128,3 +128,29 @@ func list(s string) []string {
 	}
 	return out
 }
+
+// levels collects -levels flags of the form column=low,medium,high, one per
+// column, into the order of the levels of every column.
+type levels map[string][]string
+
+func (l levels) String() string { return "" }
+
+func (l levels) Set(s string) error {
+	name, vals, ok := strings.Cut(s, "=")
+	name = strings.TrimSpace(name)
+	if !ok || name == "" || len(list(vals)) < 2 {
+		return fmt.Errorf("want column=level1,level2,… with at least two levels, got %q", s)
+	}
+	if _, dup := l[name]; dup {
+		return fmt.Errorf("levels of %q given twice", name)
+	}
+	l[name] = list(vals)
+	return nil
+}
+
+// levelsFlag adds the -levels flag to fs.
+func levelsFlag(fs *flag.FlagSet) levels {
+	l := levels{}
+	fs.Var(l, "levels", "order of the levels of a column, lowest first, e.g. tier=bronze,silver,gold; repeat for more columns")
+	return l
+}

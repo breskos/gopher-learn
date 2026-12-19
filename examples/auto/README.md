@@ -1,6 +1,6 @@
 # Automatic model choice
 
-Lets [`auto.Fit`](../../docs/auto.md) choose the encoding and the model for nine differently structured data sets and shows that a different kind of model wins each time, and why. The data is generated in memory, so no data files are needed.
+Lets [`auto.Fit`](../../docs/auto.md) choose the encoding and the model for nine differently structured data sets and shows that a different kind of model wins each time, and why. The data is generated in memory, so no data files are needed; the same records are in the folder [auto](https://github.com/breskos/gopher-learn-data/tree/main/synthetic/auto) of gopher-learn-data for `gopher-learn auto`.
 
 ```
 go run .          # one line and the reason per data set

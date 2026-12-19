@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/breskos/gopher-learn/model"
+	"github.com/breskos/gopher-learn/nn"
 )
 
 // Records generates n rows of a CSV data set as raw records.
@@ -29,7 +30,7 @@ func (d Dataset) Records(n int, seed uint64) ([]model.Record, error) {
 
 // LinearRecords returns records whose target "y" is a linear function of
 // the columns a, b and c plus a little noise: a linear model fits them best.
-// They are generated in memory and not part of the data catalog.
+// The catalog holds them as auto/linear.csv.
 func LinearRecords(n int, seed uint64) []model.Record {
 	rng := rand.New(rand.NewPCG(seed, seed^0x11))
 	out := make([]model.Record, n)
@@ -43,8 +44,8 @@ func LinearRecords(n int, seed uint64) []model.Record {
 
 // RulesRecords returns loan decisions ("approve" or "reject") that follow
 // axis-aligned rules on age, income, city and job, with 3 % of the labels
-// flipped, as in many business data sets: trees fit them best. They are
-// generated in memory and not part of the data catalog.
+// flipped, as in many business data sets: trees fit them best. The catalog
+// holds them as auto/loans.csv.
 func RulesRecords(n int, seed uint64) []model.Record {
 	rng := rand.New(rand.NewPCG(seed, seed^0x22))
 	cities := []string{"berlin", "paris", "rome", "zurich", "oslo"}
@@ -71,7 +72,7 @@ func RulesRecords(n int, seed uint64) []model.Record {
 // the delivery time in days. The label ("satisfied" or "unsatisfied")
 // depends on the words and on both numbers. The words are random strings,
 // so only an encoding of whole words separates the classes, not character
-// n-grams. They are generated in memory and not part of the data catalog.
+// n-grams. The catalog holds them as auto/reviews.csv.
 func ReviewsRecords(n int, seed uint64) []model.Record {
 	rng := rand.New(rand.NewPCG(seed, seed^0x33))
 	vocab := rand.New(rand.NewPCG(0x77, 0x77)) // the same words for every seed
@@ -119,8 +120,7 @@ func ReviewsRecords(n int, seed uint64) []model.Record {
 // (35 min), the price (€ 12,50), the discount (12 %), express (ja/nein) and
 // the weight (2,5 kg, sometimes n/a). An order is late ("late" or
 // "on time") on weekends, at night, or when it is heavy and not express,
-// with 3 % of the labels flipped. They are generated in memory and not part
-// of the data catalog.
+// with 3 % of the labels flipped. The catalog holds them as auto/orders.csv.
 func OrdersRecords(n int, seed uint64) []model.Record {
 	rng := rand.New(rand.NewPCG(seed, seed^0x44))
 	start := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
@@ -163,8 +163,8 @@ func OrdersRecords(n int, seed uint64) []model.Record {
 // ticket text as 8 numbers in brackets (sometimes NA) and a tier in an
 // order only the caller knows (bronze, silver, gold). A ticket is
 // "escalated" or "resolved" by a score of priority, tier, tags, experience
-// and one direction of the embedding, with 3 % of the labels flipped. They
-// are generated in memory and not part of the data catalog.
+// and one direction of the embedding, with 3 % of the labels flipped. The
+// catalog holds them as auto/tickets.csv.
 func TicketsRecords(n int, seed uint64) []model.Record {
 	rng := rand.New(rand.NewPCG(seed, seed^0x71))
 	priorities := []string{"low", "medium", "high", "critical"}
@@ -219,4 +219,53 @@ func TicketsRecords(n int, seed uint64) []model.Record {
 		out[i] = r
 	}
 	return out
+}
+
+// autoSets returns the record generators above as catalog data sets, so
+// gopher-learn auto can be tried on files. The columns are written as
+// text, exactly as the generators produce them.
+func autoSets() []Dataset {
+	set := func(path, desc string, task nn.Task, rows int, header []string, target string, gen func(int, uint64) []model.Record) Dataset {
+		return Dataset{
+			Path: path, Description: desc, Task: task, Rows: rows, Header: header, Target: target,
+			generate: func(rng *rand.Rand, n int, emit func([]string) error) error {
+				row := make([]string, len(header))
+				for _, r := range gen(n, rng.Uint64()) {
+					for i, h := range header {
+						row[i] = r[h]
+					}
+					if err := emit(row); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+		}
+	}
+	linear := set("auto/linear.csv",
+		"y = 3a - 2b + 0.5c + 4 plus a little noise: linear regression fits it best, and auto.Fit chooses it.",
+		nn.Regression, 3_000, []string{"a", "b", "c", "y"}, "y", LinearRecords)
+	linear.Loadable, linear.RawTarget = true, true
+	loans := set("auto/loans.csv",
+		"Loan decisions (approve, reject) from axis-aligned rules on age, income, city and job, with 3 % of the labels flipped: small trees fit them best.",
+		nn.Classification, 3_000, []string{"age", "income", "city", "job", "decision"}, "decision", RulesRecords)
+	reviews := set("auto/reviews.csv",
+		"Customer reviews: a text of 8 to 25 made-up words, one to three of them positive or negative, plus price and delivery days. "+
+			"Only an encoding of whole words separates satisfied from unsatisfied, so auto.Fit should pick a word encoding for text.",
+		nn.Classification, 5_000, []string{"text", "price", "days", "label"}, "label", ReviewsRecords)
+	orders := set("auto/orders.csv",
+		"Orders of an online shop whose columns hide numbers, dates and flags in text: order number (an ID), running number, a constant shop, "+
+			"order time (14.03.2026 08:30), packing time (35 min), price (€ 12,50), discount (12 %), express (ja/nein) and weight (2,5 kg, sometimes n/a). "+
+			"An order is late on weekends, at night, or when it is heavy and not express. auto.Fit reads the formats and leaves out order, nr and shop.",
+		nn.Classification, 5_000, []string{"order", "nr", "shop", "ordered", "packing", "price", "discount", "express", "weight", "late"}, "late", OrdersRecords)
+	tickets := set("auto/tickets.csv",
+		"Support tickets with levels, tags and an embedding in text: priority (low to critical), customer size (S to XL), experience (beginner to expert), "+
+			"a tier in an order only the caller knows (bronze, silver, gold; pass it as Config.Levels), tags (billing; login; …) and 8 numbers in brackets (sometimes NA). "+
+			"The status (escalated, resolved) follows a score of priority, tier, tags, experience and the embedding.",
+		nn.Classification, 5_000, []string{"priority", "size", "experience", "tier", "tags", "embedding", "status"}, "status", TicketsRecords)
+	for _, d := range []*Dataset{&reviews, &orders, &tickets} {
+		d.Text = true
+	}
+	loans.Text = true // city and job are words
+	return []Dataset{linear, loans, reviews, orders, tickets}
 }

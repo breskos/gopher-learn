@@ -133,7 +133,7 @@ func writeCatalog(w io.Writer, sets []synth.Dataset, rows []int) error {
 		for _, flag := range []struct {
 			name string
 			on   bool
-		}{{"Ordered", d.Ordered}, {"Applied", d.Applied}, {"AllowMissing", d.AllowMissing}, {"RawTarget", d.RawTarget}} {
+		}{{"Ordered", d.Ordered}, {"Applied", d.Applied}, {"AllowMissing", d.AllowMissing}, {"RawTarget", d.RawTarget}, {"Text", d.Text}} {
 			if flag.on {
 				fmt.Fprintf(&b, "\t\t%s: true,\n", flag.name)
 			}
@@ -193,7 +193,8 @@ vector, _ := enc.EncodeString("text", "Wie wird das Wetter morgen?")`,
 err := data.LoadCSV("loading/semicolon.csv",
 	learn.WithComma(';'), learn.WithTarget("Art"), learn.WithIgnore("id"))
 err = learn.NewSet(nn.Classification).LoadSVM("loading/sparse.svm")
-// loading/missing-values.csv fails on purpose: "missing value" names the column`,
+// loading/missing-values.csv fails on purpose: "missing value" names the column;
+// model.Train with Config.Impute or auto.Fit fill the gaps`,
 	"benchmark": `data := learn.NewSet(nn.Classification)
 err := data.LoadCSV("benchmark/large.csv", learn.WithTarget("label"))`,
 }
@@ -260,6 +261,9 @@ func writeReadme(w io.Writer, sets []synth.Dataset, rows []int, seed uint64, sca
 				}
 				if d.Ordered {
 					b.WriteString(" Read in order.")
+				}
+				if d.Text {
+					b.WriteString(" Columns hold text.")
 				}
 				b.WriteString("\n")
 			}

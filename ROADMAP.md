@@ -192,9 +192,9 @@ gopher-learn auto data.csv -target price -goal size -budget 1m
 Status: implemented in the [`auto`](auto) package and `gopher-learn auto`, see [docs/auto.md](docs/auto.md). Deviations from the plan:
 
 - Friedman #1 goes to trees only with the full 20,000 rows of the catalog; on a few thousand rows the small network wins, because the function is smooth. The example and the tests use loan decisions from rules on numbers and categories for "trees win" instead.
-- The data for "linear wins" and "trees win" is generated in memory (`synth.LinearRecords`, `synth.RulesRecords`) and is not part of the data catalog, so gopher-learn-data needs no new files.
+- The data for "linear wins" and "trees win" is generated (`synth.LinearRecords`, `synth.RulesRecords`) instead of taken from the existing catalog; together with the reviews, orders and tickets it is in the new folder `auto` of gopher-learn-data, so `gopher-learn auto` can be tried on files.
 - No float32 networks among the candidates: `model.Model` holds float64 networks; the guide shows how to convert the chosen network.
-- Added during the release: the encoding of every column is chosen like the model (FR-07), missing numbers are imputed (FR-08) and formats, orders, tags and lists hidden in text are read (FR-09, FR-10), so the whole of gopher-learn-data runs through `auto.Fit`. The quality tests check that free text gets a word encoding (`synth.ReviewsRecords`) and that `loading/missing-values.csv` trains.
+- Added during the release: the encoding of every column is chosen like the model (FR-07), missing numbers are imputed (FR-08) and formats, orders, tags and lists hidden in text are read (FR-09, FR-10), so the whole of gopher-learn-data runs through `auto.Fit`. The quality tests check that free text gets a word encoding (`synth.ReviewsRecords`), that `loading/missing-values.csv` trains and that the formats of the files in `auto` survive the round trip through CSV; `gopher-learn train` and `auto` take `-levels`.
 
 ### Not in this release
 
