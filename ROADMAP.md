@@ -288,7 +288,7 @@ Goal: simple forecasting without another library, and a core that is measured to
 | FR-01 | Lags and windows | `model.Config.Series` names a time column and optionally an entity column (store, sensor); `Lags`, `Windows` (mean, minimum, maximum, standard deviation over the last n values or a duration) and `Differences` of chosen columns become features, computed from the past of the same entity only. | planned |
 | FR-02 | Predicting with history | `Model.PredictSeries` takes the recent history of an entity; a `model.History` keeps it in a service. Forecasting several steps ahead by feeding predictions back. | planned |
 | FR-03 | In `auto` | `auto.Fit` tries lags and windows of the target and the numeric columns on time folds (v0.14) and keeps what helps. | planned |
-| FR-04 | Profiling the core | Profiles of training and prediction for `gbdt`, `nn`, `linear`, the encoders and `model.Predict` on the data sets of gopher-learn-data; the hot spots found are optimized (for example histogram subtraction and fewer allocations in `gbdt`, batched prediction in `model`). | planned |
+| FR-04 | Profiling the core | Profiles of training and prediction for `gbdt`, `nn`, `linear`, the encoders and `model.Predict` on the data sets of gopher-learn-data; the hot spots found are optimized (for example allocations per record in `model.Predict` and the encoders, and the binning of `gbdt`; histogram subtraction is already there). | planned |
 | NFR-01 | No leakage | A feature at time t only uses values before t (tested on series where the future would be visible). | planned |
 | NFR-02 | Measured | Every optimization is shown by the benchmarks of CI (`benchcheck`), and the guide states training and prediction times on reference data. | planned |
 
