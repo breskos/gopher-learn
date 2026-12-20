@@ -25,19 +25,20 @@ func (m Metric) Better(a, b float64) bool {
 }
 
 // The predefined metrics. Classification: Accuracy, MacroF1,
-// BalancedAccuracy, MacroAUC, LogLoss. Regression: RMSE, MAE, R2.
+// BalancedAccuracy, MacroAUC, LogLoss, Brier. Regression: RMSE, MAE, R2.
 var (
 	Accuracy         = Metric{"accuracy", true, (*Evaluation).CorrectRatio}
 	MacroF1          = Metric{"macro-f1", true, (*Evaluation).OverallFMeasure}
 	BalancedAccuracy = Metric{"balanced-accuracy", true, (*Evaluation).OverallBalancedAccuracy}
 	MacroAUC         = Metric{"macro-auc", true, (*Evaluation).MacroAUC}
 	LogLoss          = Metric{"log-loss", false, (*Evaluation).LogLoss}
+	Brier            = Metric{"brier", false, (*Evaluation).Brier}
 	RMSE             = Metric{"rmse", false, (*Evaluation).RMSE}
 	MAE              = Metric{"mae", false, (*Evaluation).MAE}
 	R2               = Metric{"r2", true, (*Evaluation).R2}
 )
 
-var metrics = []Metric{Accuracy, MacroF1, BalancedAccuracy, MacroAUC, LogLoss, RMSE, MAE, R2}
+var metrics = []Metric{Accuracy, MacroF1, BalancedAccuracy, MacroAUC, LogLoss, Brier, RMSE, MAE, R2}
 
 // MetricByName returns the predefined metric with the given name.
 func MetricByName(name string) (Metric, error) {

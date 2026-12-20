@@ -32,6 +32,10 @@ leaks from the test part, and every training stops early on a held-out part
 of its training data ([Config.Patience]). [Trial] holds the score of every
 fold, their mean and standard deviation and the epochs trained.
 
+With [Config.Ordered], the records of the set are in time order and the
+folds grow: every fold trains on the records before the block it is scored
+on, optionally with [Config.Gap] records left out between them.
+
 # Speed and determinism
 
 Trials run in parallel ([Config.Workers]); the result does not depend on the

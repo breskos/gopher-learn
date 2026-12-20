@@ -69,6 +69,11 @@ the class proportions in both parts. [Set.KFold] returns k stratified
 [Fold] values for cross-validation. All take a *rand.Rand, so the same seed
 gives the same split.
 
+For data in time order, [Set.TimeFolds] returns growing windows (every fold
+trains on the blocks before its test block, with an optional gap) and
+[Set.SplitOrdered] holds out the most recent records. [Sample.Weight] gives a
+sample a weight; trees, linear models and networks use it.
+
 # Scaling
 
 Networks train best on features of similar size. [FitScaler] fits a [Scaler]

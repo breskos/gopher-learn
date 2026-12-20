@@ -67,6 +67,12 @@ concurrent use while no training runs. A [Predictor] from
 [Network.NewPredictor] predicts without allocating memory; use one per
 goroutine.
 
+# Weights
+
+[Data.W] gives every training sample a weight in [Fit], and
+[Network.TrainBatchWeighted] trains one batch with weights: the error of a
+sample counts in proportion to its weight.
+
 # Small devices
 
 [Network.Float32] converts a trained network to a [Network32] with float32

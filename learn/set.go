@@ -157,6 +157,9 @@ func (s *Set) Prepare(sample *Sample) error {
 	if math.IsNaN(sample.Value) || math.IsInf(sample.Value, 0) {
 		return fmt.Errorf("%w: target value is %v", ErrNonFinite, sample.Value)
 	}
+	if !(sample.Weight >= 0) || math.IsInf(sample.Weight, 0) {
+		return fmt.Errorf("%w: weight is %v; it must be finite and not negative", ErrNonFinite, sample.Weight)
+	}
 	switch s.Task {
 	case nn.Classification:
 		out, err := s.OneHot(sample.Label)
@@ -226,12 +229,21 @@ func (s *Set) subset(idx []int) *Set {
 	return sub
 }
 
-// Data returns the feature vectors and target vectors of the set for nn.Fit.
+// Data returns the feature vectors and target vectors of the set for nn.Fit,
+// and the weights of the samples if one is not 1.
 // The slices share memory with the samples.
 func (s *Set) Data() nn.Data {
 	d := nn.Data{X: make([][]float64, len(s.Samples)), Y: make([][]float64, len(s.Samples))}
+	weighted := false
 	for i, sm := range s.Samples {
 		d.X[i], d.Y[i] = sm.Vector, sm.Output
+		weighted = weighted || sm.W() != 1
+	}
+	if weighted {
+		d.W = make([]float64, len(s.Samples))
+		for i, sm := range s.Samples {
+			d.W[i] = sm.W()
+		}
 	}
 	return d
 }
@@ -272,6 +284,9 @@ func (s *Set) Validate(inputs, outputs int) error {
 		}
 		if !allFinite(sm.Vector) || !allFinite(sm.Output) || math.IsNaN(sm.Value) || math.IsInf(sm.Value, 0) {
 			return fmt.Errorf("%w: sample %d", ErrNonFinite, i)
+		}
+		if !(sm.Weight >= 0) || math.IsInf(sm.Weight, 0) {
+			return fmt.Errorf("%w: sample %d has the weight %v", ErrNonFinite, i, sm.Weight)
 		}
 		if s.Task == nn.Classification {
 			if sm.Class < 0 || sm.Class >= len(s.Labels) || s.Labels[sm.Class] != sm.Label {

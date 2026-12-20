@@ -115,11 +115,16 @@ func FitRegression(set *learn.Set, cfg RegressionConfig) (*Regression, error) {
 		return nil, err
 	}
 	n, d := set.Len(), set.InputSize()
+	weighted, total := weights(set)
+	if weighted {
+		// weighted least squares centers on the weighted means
+		mean = weightedMeans(set, total)
+	}
 	var ymean float64
 	for _, s := range set.Samples {
-		ymean += s.Value
+		ymean += s.W() * s.Value
 	}
-	ymean /= float64(n)
+	ymean /= total
 
 	// A = Zᵀ Z / n + L2·I and b = Zᵀ (y - ȳ) / n, accumulated per chunk of
 	// samples and summed in chunk order
@@ -132,12 +137,13 @@ func FitRegression(set *learn.Set, cfg RegressionConfig) (*Regression, error) {
 			for j, v := range s.Vector {
 				z[j] = (v - mean[j]) * inv[j]
 			}
-			y := s.Value - ymean
+			y, w := s.Value-ymean, s.W()
 			for i, zi := range z {
-				b[i] += zi * y
+				b[i] += w * zi * y
 				row := a[i*d : i*d+i+1]
+				wz := w * zi
 				for j := range row {
-					row[j] += zi * z[j]
+					row[j] += wz * z[j]
 				}
 			}
 		}
@@ -154,11 +160,11 @@ func FitRegression(set *learn.Set, cfg RegressionConfig) (*Regression, error) {
 	}
 	for i := range d {
 		for j := 0; j <= i; j++ {
-			A[i*d+j] /= float64(n)
+			A[i*d+j] /= total
 			A[j*d+i] = A[i*d+j]
 		}
 		A[i*d+i] += cfg.L2
-		b[i] /= float64(n)
+		b[i] /= total
 	}
 	w, err := solveSPD(A, b, d)
 	if err != nil {
@@ -273,4 +279,31 @@ func (r *Regression) Evaluate(set *learn.Set, threshold float64) (*evaluation.Ev
 		e.AddRegression(s.Value, y)
 	}
 	return e, nil
+}
+
+// weights reports whether a sample of the set has a weight other than 1,
+// and returns the sum of the weights (the number of samples without
+// weights).
+func weights(set *learn.Set) (bool, float64) {
+	weighted, total := false, 0.0
+	for _, s := range set.Samples {
+		weighted = weighted || s.W() != 1
+		total += s.W()
+	}
+	return weighted, total
+}
+
+// weightedMeans returns the mean of every feature, weighted by the weights
+// of the samples, which sum to total.
+func weightedMeans(set *learn.Set, total float64) []float64 {
+	mean := make([]float64, set.InputSize())
+	for _, s := range set.Samples {
+		for j, v := range s.Vector {
+			mean[j] += s.W() * v
+		}
+	}
+	for j := range mean {
+		mean[j] /= total
+	}
+	return mean
 }

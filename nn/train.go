@@ -25,6 +25,9 @@ type trainState struct {
 	istd      [][]float64
 	gradGain  [][]float64
 	gradShift [][]float64
+	// weights scales the loss and the output deltas of every sample of the
+	// batch; nil weighs every sample 1
+	weights []float64
 }
 
 func (n *Network) trainState(batch int) *trainState {
@@ -295,6 +298,27 @@ type Step struct {
 // result is the same for any number of workers. A network must not be
 // trained from several goroutines at the same time.
 func (n *Network) TrainBatchWith(xs, targets [][]float64, step Step) (float64, error) {
+	return n.trainBatch(xs, targets, nil, step)
+}
+
+// TrainBatchWeighted is TrainBatchWith with a weight per sample, which
+// scales its loss and its gradient: a sample of weight 2 counts like two
+// copies. The loss and the gradient are still averaged over the number of
+// samples, so weights with a mean of 1 keep the effect of the learning
+// rate; Fit scales them so.
+func (n *Network) TrainBatchWeighted(xs, targets [][]float64, weights []float64, step Step) (float64, error) {
+	if len(weights) != len(xs) {
+		return 0, fmt.Errorf("nn: %d inputs but %d weights", len(xs), len(weights))
+	}
+	for i, w := range weights {
+		if !(w >= 0) || math.IsInf(w, 0) {
+			return 0, fmt.Errorf("%w: weight %d is %v", ErrNonFinite, i, w)
+		}
+	}
+	return n.trainBatch(xs, targets, weights, step)
+}
+
+func (n *Network) trainBatch(xs, targets [][]float64, weights []float64, step Step) (float64, error) {
 	if len(xs) == 0 {
 		return 0, errors.New("nn: empty batch")
 	}
@@ -315,6 +339,8 @@ func (n *Network) TrainBatchWith(xs, targets [][]float64, step Step) (float64, e
 	}
 	b := len(xs)
 	s := n.trainState(b)
+	s.weights = weights
+	defer func() { s.weights = nil }()
 	for k, x := range xs {
 		copy(s.acts[0][k*in:], x)
 	}
@@ -452,18 +478,27 @@ func (n *Network) outputDeltas(s *trainState, b int, targets [][]float64) float6
 	var loss float64
 	for k := range b {
 		target := targets[k]
+		var l float64
 		for o, y := range outs[k*size : (k+1)*size] {
 			diff := y - target[o]
 			if act == Softmax {
 				deltas[k*size+o] = diff
 				if target[o] > 0 {
-					loss -= target[o] * math.Log(max(y, 1e-15))
+					l -= target[o] * math.Log(max(y, 1e-15))
 				}
 			} else {
 				deltas[k*size+o] = diff * act.derivative(y)
-				loss += 0.5 * diff * diff
+				l += 0.5 * diff * diff
 			}
 		}
+		if s.weights != nil {
+			w := s.weights[k]
+			for o := range size {
+				deltas[k*size+o] *= w
+			}
+			l *= w
+		}
+		loss += l
 	}
 	return loss
 }
@@ -508,6 +543,12 @@ const lossChunk = 64
 // changing it: cross-entropy for a Softmax output layer, half squared error
 // otherwise.
 func (n *Network) Loss(xs, targets [][]float64) (float64, error) {
+	return n.loss(xs, targets, nil)
+}
+
+// loss is Loss with optional weights per sample; the result is the
+// weighted mean, or the plain mean if all weights are 0.
+func (n *Network) loss(xs, targets [][]float64, weights []float64) (float64, error) {
 	if len(xs) != len(targets) {
 		return 0, fmt.Errorf("nn: %d inputs but %d targets", len(xs), len(targets))
 	}
@@ -523,7 +564,15 @@ func (n *Network) Loss(xs, targets [][]float64) (float64, error) {
 			return 0, fmt.Errorf("%w: target %d has %d values, network outputs %d", ErrDimension, i, len(targets[i]), out)
 		}
 	}
+	var total float64
+	for _, w := range weights {
+		total += w
+	}
+	if total == 0 {
+		weights = nil
+	}
 	s := n.trainState(min(len(xs), lossChunk))
+	defer func() { s.weights = nil }()
 	var loss float64
 	for lo := 0; lo < len(xs); lo += lossChunk {
 		hi := min(lo+lossChunk, len(xs))
@@ -531,7 +580,13 @@ func (n *Network) Loss(xs, targets [][]float64) (float64, error) {
 			copy(s.acts[0][k*in:], x)
 		}
 		n.forwardBatch(s, hi-lo, 0, nil)
+		if weights != nil {
+			s.weights = weights[lo:hi]
+		}
 		loss += n.outputDeltas(s, hi-lo, targets[lo:hi])
+	}
+	if weights != nil {
+		return loss / total, nil
 	}
 	return loss / float64(len(xs)), nil
 }

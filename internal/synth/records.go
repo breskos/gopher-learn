@@ -3,6 +3,7 @@ package synth
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"strconv"
 	"strings"
@@ -221,6 +222,93 @@ func TicketsRecords(n int, seed uint64) []model.Record {
 	return out
 }
 
+// DemandRecords returns the daily sales of a shop, one row per day from 4
+// January 2021: the date, the price, a promotion flag (yes/no), the outdoor
+// temperature and the units sold. The units follow a level that wanders
+// and grows over the years, a weekly pattern, the promotion, the price and
+// the temperature, plus noise. Because of the wandering level, random folds
+// learn from the future: they report a far lower error than the model has
+// on the days after the ones it trained on, which folds in time order by
+// the date show. The catalog holds them as auto/demand.csv.
+func DemandRecords(n int, seed uint64) []model.Record {
+	rng := rand.New(rand.NewPCG(seed, seed^0x81))
+	start := time.Date(2021, 1, 4, 0, 0, 0, 0, time.UTC)
+	week := []float64{-8, 0, 1, 2, 3, 9, 6} // Sunday to Saturday
+	level := 60.0
+	out := make([]model.Record, n)
+	for i := range out {
+		day := start.AddDate(0, 0, i)
+		level += 0.03 + 1.2*rng.NormFloat64()
+		price := 8 + rng.Float64()*4
+		promo := rng.IntN(7) == 0
+		temp := 12 - 10*math.Cos(2*math.Pi*float64(day.YearDay())/365) + 3*rng.NormFloat64()
+		units := level + week[day.Weekday()] - 4*(price-10) + 0.3*temp + 2*rng.NormFloat64()
+		if promo {
+			units += 12
+		}
+		out[i] = model.Record{
+			"date":        day.Format("2006-01-02"),
+			"price":       strconv.FormatFloat(price, 'f', 2, 64),
+			"promo":       map[bool]string{true: "yes", false: "no"}[promo],
+			"temperature": strconv.FormatFloat(temp, 'f', 1, 64),
+			"units":       strconv.Itoa(max(0, int(math.Round(units)))),
+		}
+	}
+	return out
+}
+
+// PaymentsRecords returns card payments of which about 3 % are fraud: the
+// amount, the hour, the country of the card, whether the device is new
+// (yes/no), the number of attempts and the age of the account in days.
+// Fraud is more likely for high amounts, at night, on a new device, after
+// several attempts, in two of the countries and on new accounts, but it is
+// drawn at random from that risk, so even the riskiest payments are mostly
+// fine: plain accuracy is 97 % by always saying "ok", the scores of a model
+// trained with balanced class weights are far from probabilities, and the
+// decision threshold is a trade-off between false alarms and missed fraud.
+// The catalog holds them as auto/payments.csv.
+func PaymentsRecords(n int, seed uint64) []model.Record {
+	rng := rand.New(rand.NewPCG(seed, seed^0x91))
+	countries := []string{"de", "fr", "nl", "it", "us", "br", "ng"}
+	out := make([]model.Record, n)
+	for i := range out {
+		amount := math.Round(rng.ExpFloat64()*6000) / 100
+		hour, country := rng.IntN(24), countries[rng.IntN(len(countries))]
+		newDevice, attempts, days := rng.IntN(5) == 0, 1, rng.IntN(3000)
+		if rng.IntN(10) == 0 {
+			attempts += 1 + rng.IntN(3)
+		}
+		z := -5.9 + 0.012*min(amount, 400)
+		if hour < 5 {
+			z += 1.2
+		}
+		if newDevice {
+			z += 1.4
+		}
+		z += 0.5 * float64(attempts-1)
+		if country == "br" || country == "ng" {
+			z += 1.1
+		}
+		if days < 30 {
+			z += 1.3
+		}
+		label := "ok"
+		if rng.Float64() < 1/(1+math.Exp(-z)) {
+			label = "fraud"
+		}
+		out[i] = model.Record{
+			"amount":       strconv.FormatFloat(amount, 'f', 2, 64),
+			"hour":         strconv.Itoa(hour),
+			"country":      country,
+			"new_device":   map[bool]string{true: "yes", false: "no"}[newDevice],
+			"attempts":     strconv.Itoa(attempts),
+			"account_days": strconv.Itoa(days),
+			"label":        label,
+		}
+	}
+	return out
+}
+
 // autoSets returns the record generators above as catalog data sets, so
 // gopher-learn auto can be tried on files. The columns are written as
 // text, exactly as the generators produce them.
@@ -263,9 +351,21 @@ func autoSets() []Dataset {
 			"a tier in an order only the caller knows (bronze, silver, gold; pass it as Config.Levels), tags (billing; login; …) and 8 numbers in brackets (sometimes NA). "+
 			"The status (escalated, resolved) follows a score of priority, tier, tags, experience and the embedding.",
 		nn.Classification, 5_000, []string{"priority", "size", "experience", "tier", "tags", "embedding", "status"}, "status", TicketsRecords)
-	for _, d := range []*Dataset{&reviews, &orders, &tickets} {
+	demand := set("auto/demand.csv",
+		"Daily sales of a shop over four years: date, price, promotion (yes/no), outdoor temperature and the units sold. The units follow a level that wanders "+
+			"and grows, a weekly pattern, the promotion, the price and the temperature. auto.Fit puts the days in time order by the date; with random folds "+
+			"(-time -) the models learn from the future and report a far lower error than they have on later days.",
+		nn.Regression, 1_460, []string{"date", "price", "promo", "temperature", "units"}, "units", DemandRecords)
+	demand.RawTarget = true
+	payments := set("auto/payments.csv",
+		"Card payments with about 3 % fraud: amount, hour, card country, new device (yes/no), attempts and account age in days. Fraud is drawn at random "+
+			"from a risk that grows with the amount, at night, on new devices and accounts, after several attempts and in two countries. auto.Fit scores "+
+			"balanced accuracy, tries every model with balanced class weights and calibrates the scores; -threshold chooses the trade-off between false "+
+			"alarms and missed fraud.",
+		nn.Classification, 20_000, []string{"amount", "hour", "country", "new_device", "attempts", "account_days", "label"}, "label", PaymentsRecords)
+	for _, d := range []*Dataset{&reviews, &orders, &tickets, &demand, &payments} {
 		d.Text = true
 	}
 	loans.Text = true // city and job are words
-	return []Dataset{linear, loans, reviews, orders, tickets}
+	return []Dataset{linear, loans, reviews, orders, tickets, demand, payments}
 }

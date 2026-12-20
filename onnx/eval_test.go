@@ -247,17 +247,53 @@ func unary(a value, fn func(float64) float64) value {
 	return out
 }
 
-// broadcast applies fn element-wise; b (or a) may be a row vector or a scalar.
-func broadcast(a, b value, fn func(x, y float64) float64) value {
-	if len(a.data) < len(b.data) {
-		r := broadcast(b, a, func(x, y float64) float64 { return fn(y, x) })
-		return r
+// dims returns the shape of v as rows and columns: a scalar is 1 × 1, a
+// vector one row.
+func dims(v value) (int, int) {
+	switch len(v.shape) {
+	case 0:
+		return 1, 1
+	case 1:
+		return 1, v.shape[0]
 	}
-	out := value{shape: a.shape, data: make([]float64, len(a.data))}
-	for i, v := range a.data {
-		out.data[i] = f32(fn(v, b.data[i%len(b.data)]))
+	return v.shape[0], v.shape[1]
+}
+
+// broadcast applies fn element-wise with the broadcasting of ONNX for
+// scalars, vectors and matrices.
+func broadcast(a, b value, fn func(x, y float64) float64) value {
+	return broadcastN([]value{a, b}, func(x []float64) float64 { return fn(x[0], x[1]) })
+}
+
+func broadcastN(in []value, fn func(x []float64) float64) value {
+	rows, cols, matrix := 1, 1, false
+	for _, v := range in {
+		r, c := dims(v)
+		rows, cols = max(rows, r), max(cols, c)
+		matrix = matrix || len(v.shape) == 2
+	}
+	out := value{shape: []int{rows, cols}}
+	if !matrix {
+		out.shape = []int{cols}
+	}
+	x := make([]float64, len(in))
+	for r := range rows {
+		for c := range cols {
+			for i, v := range in {
+				vr, vc := dims(v)
+				x[i] = v.data[(r%vr)*vc+c%vc]
+			}
+			out.data = append(out.data, f32(fn(x)))
+		}
 	}
 	return out
+}
+
+func boolean(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func eval(t testing.TB, n dnode, in []value) value {
@@ -297,6 +333,46 @@ func eval(t testing.TB, n dnode, in []value) value {
 		return broadcast(in[0], in[1], func(x, y float64) float64 { return x - y })
 	case "Mul":
 		return broadcast(in[0], in[1], func(x, y float64) float64 { return x * y })
+	case "Div":
+		return broadcast(in[0], in[1], func(x, y float64) float64 { return x / y })
+	case "Log":
+		return unary(in[0], math.Log)
+	case "Less": // booleans are 0 and 1
+		return broadcast(in[0], in[1], func(x, y float64) float64 { return boolean(x < y) })
+	case "Greater":
+		return broadcast(in[0], in[1], func(x, y float64) float64 { return boolean(x > y) })
+	case "Where":
+		return broadcastN(in, func(x []float64) float64 {
+			if x[0] != 0 {
+				return x[1]
+			}
+			return x[2]
+		})
+	case "Cast":
+		a := in[0]
+		switch n.attrs["to"].i {
+		case 1:
+			return value{shape: a.shape, data: slices.Clone(a.data)}
+		case 7:
+			out := value{shape: a.shape}
+			for _, v := range a.data {
+				out.ints = append(out.ints, int64(v))
+			}
+			return out
+		}
+		t.Fatalf("Cast to %d", n.attrs["to"].i)
+	case "Gather":
+		if n.attrs["axis"].i != 0 || len(in[0].shape) != 1 {
+			t.Fatal("Gather supported on vectors only")
+		}
+		out := value{shape: in[1].shape}
+		for _, i := range in[1].ints {
+			out.data = append(out.data, in[0].data[i])
+		}
+		return out
+	case "Clip":
+		lo, hi := in[1].data[0], in[2].data[0]
+		return unary(in[0], func(v float64) float64 { return min(max(v, lo), hi) })
 	case "Softmax", "LayerNormalization":
 		a := in[0]
 		w := a.shape[len(a.shape)-1]

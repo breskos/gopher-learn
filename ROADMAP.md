@@ -22,7 +22,7 @@ Until v1.0.0 minor versions may change the API; every breaking change is listed 
 | v0.12.0 | Interop and tooling | released |
 | v0.13.0 | Automatic model choice and encoding | released |
 | v0.13.1 | Formats in parts, ensembles and tuning | released |
-| v0.14.0 | Honest evaluation: time, weights and thresholds | planned |
+| v0.14.0 | Honest evaluation: time, weights and thresholds | done, not released yet |
 | v0.15.0 | Explanations, anomalies and intervals | planned |
 | v0.16.0 | Online trees | planned |
 | v0.17.0 | Trees with constraints, gaps and categories | planned |
@@ -228,17 +228,19 @@ Goal: the scores that `auto`, `tune` and `model` report are the scores a user ge
 
 | ID | Requirement | Description | Status |
 | --- | --- | --- | --- |
-| FR-01 | Folds in time order | `auto.Config.TimeColumn` and `tune.Config.Ordered` cross-validate with growing windows: every fold trains on the past and is scored on the period after it, optionally with a gap between them (`Gap`). The final model trains on all records. | planned |
-| FR-02 | Time order by default in `auto` | When exactly one column is a date (not only a time of day), `auto.Fit` uses it as `TimeColumn` and says so in the report; `TimeColumn: "-"` turns it off. With several date columns the report warns that the folds are random. | planned |
-| FR-03 | Sample and class weights | `gbdt`, `linear` (both models) and `nn.Fit` take a weight per record; `model.Config.Weight` names a weight column, `model.Config.ClassWeights` sets weights per class and `model.BalancedWeights` weights classes inversely to their frequency. Metrics in `evaluation` take weights too. | planned |
-| FR-04 | Rare classes in `auto` | For an imbalanced target, `auto.Fit` compares every candidate with and without balanced weights on the same folds and keeps the better; the report shows both. | planned |
-| FR-05 | Calibration | `model.Calibrate` fits Platt scaling or isotonic regression on out-of-fold predictions, so the scores of trees, networks and ensembles are probabilities; the model stores the calibration and applies it when it predicts. `evaluation` gains the Brier score and a reliability table. `auto.Fit` calibrates when it improves the log loss. | planned |
-| FR-06 | Decision threshold | Binary classifiers get `Model.Threshold`; `model.ChooseThreshold` and `auto.Config.Threshold` choose it on out-of-fold predictions for a target: best F1, best balanced accuracy, precision of at least x, false positive rate of at most x, or the lowest cost for a cost matrix. `Prediction` reports the label by the threshold and the calibrated score. | planned |
-| NFR-01 | No leakage | Calibration and threshold are fitted on out-of-fold predictions only; time folds never train on a record later than one they are scored on (tested). | planned |
-| NFR-02 | Deterministic | Same seed, same folds, weights, calibration and threshold on any number of cores. | planned |
-| NFR-03 | Compatible | Models saved before load and predict as before; without weights, calibration and threshold every result stays bit for bit the same. `onnx.Model` exports Platt scaling and thresholds and refuses isotonic calibration with a clear error. | planned |
+| FR-01 | Folds in time order | `auto.Config.TimeColumn` and `tune.Config.Ordered` cross-validate with growing windows: every fold trains on the past and is scored on the period after it, optionally with a gap between them (`Gap`). The final model trains on all records. | done |
+| FR-02 | Time order by default in `auto` | When exactly one column is a date (not only a time of day), `auto.Fit` uses it as `TimeColumn` and says so in the report; `TimeColumn: "-"` turns it off. With several date columns the report warns that the folds are random. | done |
+| FR-03 | Sample and class weights | `gbdt`, `linear` (both models) and `nn.Fit` take a weight per record; `model.Config.Weight` names a weight column, `model.Config.ClassWeights` sets weights per class and `model.BalancedWeights` weights classes inversely to their frequency. Metrics in `evaluation` take weights too. | done, except weighted metrics: `evaluation.Evaluation` counts records in exported `int` fields, so they would break the API; planned for v1.0 |
+| FR-04 | Rare classes in `auto` | For an imbalanced target, `auto.Fit` compares every candidate with and without balanced weights on the same folds and keeps the better; the report shows both. | done |
+| FR-05 | Calibration | `model.TrainCalibrated` and `model.FitCalibration` fit Platt scaling or isotonic regression on out-of-fold predictions, so the scores of trees, networks and ensembles are probabilities; the model stores the calibration and applies it when it predicts. `evaluation` gains the Brier score and a reliability table. `auto.Fit` calibrates when it improves the log loss. | done |
+| FR-06 | Decision threshold | Binary classifiers get `Model.Threshold`; `model.ChooseThreshold` and `auto.Config.Threshold` choose it on out-of-fold predictions for a target: best F1, best balanced accuracy, precision of at least x, false positive rate of at most x, or the lowest cost for a cost matrix. `Prediction` reports the label by the threshold and the calibrated score. | done |
+| NFR-01 | No leakage | Calibration and threshold are fitted on out-of-fold predictions only; time folds never train on a record later than one they are scored on (tested). | done |
+| NFR-02 | Deterministic | Same seed, same folds, weights, calibration and threshold on any number of cores. | done |
+| NFR-03 | Compatible | Models saved before load and predict as before; without weights, calibration and threshold every result of `model` stays bit for bit the same; `auto.Fit` changes by design (time folds, `+w` twins, calibration, see the change log). `onnx.Model` exports both calibrations and thresholds, checked against ONNX Runtime. | done |
 
-Data and tests: a synthetic data set with a trend over time on which random folds clearly overestimate the score and time folds do not (gopher-learn-data, `auto`), and a fraud-like data set with 1 % positives on which weights and the threshold clearly raise the balanced accuracy.
+Data and tests (done: `auto/demand.csv` and `auto/payments.csv` in gopher-learn-data with the quality test `TestAutoTimeAndRareFiles`, plus generators in the tests of `auto`, `tune` and `model`): a synthetic data set with a trend over time on which random folds clearly overestimate the score and time folds do not (RMSE 3.6 against 16.3), and a fraud-like data set with 3 % positives on which weights raise the balanced accuracy from 0.50 to 0.73 and the threshold holds its false positive rate on new records.
+
+Added during the release: `auto.Config.Calibration` chooses the calibration (best, Platt, isotonic or none), isotonic calibration is exported to ONNX, the threshold is for the rarer class by default, and tree thresholds in ONNX round to the nearest float32 (a fix for inputs that equal a threshold).
 
 ## v0.15.0 — Explanations, anomalies and intervals
 

@@ -49,7 +49,12 @@ func FuzzRead(f *testing.F) {
 	if err != nil {
 		f.Fatal(err)
 	}
-	for _, c := range []*model.Model{&lm, &rm, fm} {
+	// calibrated, with a decision threshold
+	im, pm := lm, lm
+	im.Calibration = &model.Calibration{Method: model.Isotonic, Labels: []string{"a", "b"}, Isotonic: []model.Steps{{X: []float64{0.2, 0.5, 0.5, 0.8}, Y: []float64{0.1, 0.4, 0.6, 0.9}}}}
+	im.Threshold = &model.Threshold{Positive: "b", Value: 0.3}
+	pm.Calibration = &model.Calibration{Method: model.Platt, Labels: []string{"a", "b"}, Platt: [][2]float64{{1.2, -0.1}}, KeepLabels: true}
+	for _, c := range []*model.Model{&lm, &rm, fm, &im, &pm} {
 		if err := c.Validate(); err != nil {
 			f.Fatal(err)
 		}
@@ -58,6 +63,8 @@ func FuzzRead(f *testing.F) {
 		func(b *bytes.Buffer) error { return WriteModel(b, &lm) },
 		func(b *bytes.Buffer) error { return WriteModel(b, &rm) },
 		func(b *bytes.Buffer) error { return WriteModel(b, fm) },
+		func(b *bytes.Buffer) error { return WriteModel(b, &im) },
+		func(b *bytes.Buffer) error { return WriteModel(b, &pm) },
 		func(b *bytes.Buffer) error { return WriteNetwork(b, n) },
 		func(b *bytes.Buffer) error { return WriteSet(b, set) },
 		func(b *bytes.Buffer) error { return WriteOnline(b, o) },

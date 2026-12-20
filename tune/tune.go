@@ -158,6 +158,17 @@ func (s Space) Random(n int, rng *rand.Rand) []Candidate {
 type Config struct {
 	// Folds is the number of cross-validation folds. Default 5.
 	Folds int
+	// Ordered treats the samples as being in time order: the folds have
+	// growing windows (learn.Set.TimeFolds), so every model is scored on
+	// samples after the ones it trained on, and early stopping holds out
+	// the most recent part of the training data instead of a random one.
+	// Use it whenever the samples are ordered by time; random folds then
+	// learn from the future and overestimate the score.
+	Ordered bool
+	// Gap is the number of samples left out between the training part and
+	// the test part of every fold when Ordered is set, for targets that
+	// become known only some time after the inputs.
+	Gap int
 	// Metric compares the candidates. Default: evaluation.Accuracy for
 	// classification, evaluation.RMSE for regression.
 	Metric evaluation.Metric
@@ -310,7 +321,7 @@ func prepare(train, test *learn.Set, cfg Config, rng *rand.Rand) (fold, *learn.S
 	}
 	if cfg.Patience > 0 && f.train.Len() >= 4 {
 		var err error
-		if f.train, f.val, err = f.train.StratifiedSplit(1-cfg.ValidationRatio, rng); err != nil {
+		if f.train, f.val, err = cfg.holdOut(f.train, rng); err != nil {
 			return f, nil, err
 		}
 	}
@@ -359,7 +370,7 @@ func Search(ctx context.Context, set *learn.Set, candidates []Candidate, cfg Con
 		return nil, fmt.Errorf("tune: need at least 2 folds, got %d", cfg.Folds)
 	}
 	rng := rand.New(rand.NewPCG(cfg.Seed, cfg.Seed+1))
-	splits, err := set.KFold(cfg.Folds, rng)
+	splits, err := cfg.folds(set, rng)
 	if err != nil {
 		return nil, fmt.Errorf("tune: %w", err)
 	}
@@ -473,4 +484,22 @@ func Fit(ctx context.Context, set *learn.Set, c Candidate, cfg Config) (*nn.Netw
 		return nil, nil, err
 	}
 	return n, sc, nil
+}
+
+// folds returns the cross-validation folds: stratified and random, or in
+// time order with Ordered.
+func (c Config) folds(set *learn.Set, rng *rand.Rand) ([]learn.Fold, error) {
+	if c.Ordered {
+		return set.TimeFolds(c.Folds, c.Gap)
+	}
+	return set.KFold(c.Folds, rng)
+}
+
+// holdOut splits the validation part for early stopping off a training
+// part: at random by class, or the most recent samples with Ordered.
+func (c Config) holdOut(train *learn.Set, rng *rand.Rand) (*learn.Set, *learn.Set, error) {
+	if c.Ordered {
+		return train.SplitOrdered(1 - c.ValidationRatio)
+	}
+	return train.StratifiedSplit(1-c.ValidationRatio, rng)
 }

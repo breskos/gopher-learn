@@ -123,6 +123,54 @@ m, err := model.TrainEnsemble(ctx, records, model.EnsembleConfig{
 
 The result is a `model.Model` whose `Learner` is `model.Combined`: it predicts, evaluates, saves and loads like any other model, its `Columns` are those of all members, and `Ensemble` holds the members, the weights or the meta model. It is as large and as slow as its members together. `onnx.Model` refuses ensembles; export a member instead. `auto.Fit` builds its ensembles from the out-of-fold predictions of its search and combines them with `Ensemble.Combine` (see [auto](auto.md#ensembles)).
 
+### Weights
+
+`Config.Weight` names a column with the weight of every record: a record of weight 2 counts as two records, one of weight 0 as none. It is not an input, and its values must be numbers of at least 0. `Config.ClassWeights` multiplies the weight of every record by the weight of its class, for a class that is rare in the data but matters; `model.BalancedWeights(records, target)` returns weights inversely proportional to the class frequencies (n / (k · n_c)), so every class counts as much as the others:
+
+```go
+cfg := model.Config{Target: "label", Learner: model.Trees}
+cfg.ClassWeights = model.BalancedWeights(records, "label") // e.g. fraud 12.5, ok 0.52
+m, _, err := model.Train(ctx, records, cfg)
+```
+
+All learners use them: trees weight gradients, hessians and the loss, linear and logistic regression the squared errors and the log loss, networks the error of every record (`nn.Data.W`, `nn.TrainBatchWeighted`). Integer weights give the same model as duplicated records (tested, within 1e-9 for linear models). Without weights every model stays bit for bit as before. With 263 of 925 records of the rare class, balanced weights raise its recall from 0.61 to 0.81 and the balanced accuracy from 0.75 to 0.79; with one fraud in 25, `auto` reports that the balanced accuracy of its candidates rises from 0.50 to 0.70–0.79 (see [auto](auto.md#rare-classes)). The probabilities of a weighted model are then too high for the rare class; [calibration](#calibration) corrects them. The metrics in `evaluation` count every record once.
+
+### Calibration
+
+The scores of trees and networks are not probabilities: deep trees trained to the noise give 0.99 where 70 % are right, and weighted models overrate the rare class. `model.TrainCalibrated` trains the model and maps its scores to probabilities that match the observed frequencies, learned from out-of-fold predictions (for every fold of `CalibrationConfig.Folds`, default 5, a model trained on the others predicts it; calibrating on predictions of the records a model trained on would make it even more confident):
+
+```go
+m, err := model.TrainCalibrated(ctx, records, cfg, model.CalibrationConfig{Method: model.Platt}) // or model.Isotonic
+```
+
+| Method | How | When |
+| --- | --- | --- |
+| `model.Platt` | logistic regression on the log odds of every score, two parameters per class | few records, smooth distortions |
+| `model.Isotonic` | non-decreasing step function (pool adjacent violators), linear between the steps | many records, any monotone distortion |
+
+For two classes the second label is calibrated and the first gets the rest; for more, every class is calibrated against the others and the probabilities are scaled to sum to 1. On noisy data with 300 deep trees, calibration lowers the log loss of new records from 0.77 to 0.53 (two classes) and from 1.81 to 1.01 (three classes), and the calibration error of a class from 0.16 to 0.03. The model stores it in `Model.Calibration`, applies it in `Predict` and saves it. By default the label is the most probable class after calibration; with `Calibration.KeepLabels` it stays the label of the model before calibration, and only the scores change. `model.FitCalibration` fits a calibration on out-of-fold predictions you already have, for example those of an ensemble, and `Calibration.Apply` applies it to a prediction.
+
+### Decision threshold
+
+A binary classifier calls a record positive when its score is above 0.5. For a rare class that finds almost nothing, and many decisions need something else: at most 1 % false alarms, or a missed fraud that costs five times a false alarm. `model.ChooseThreshold` chooses the threshold on out-of-fold predictions:
+
+```go
+th, err := model.ChooseThreshold(records, oof, "label", m.Labels(), model.ThresholdGoal{
+	Objective: model.MaxFalsePositiveRate, Value: 0.01, Positive: "fraud",
+})
+m.Threshold = th // fraud if its score is at least th.Value
+```
+
+| Objective | Threshold |
+| --- | --- |
+| `MaxF1` (default) | the best F1 of the positive class |
+| `MaxBalancedAccuracy` | the best mean recall of both classes |
+| `MinPrecision` | the most positives found with a precision of at least `Value` |
+| `MaxFalsePositiveRate` | the most positives found with at most `Value` of the negatives called positive |
+| `MinCost` | the lowest `CostFalsePositive` · false alarms + `CostFalseNegative` · missed positives |
+
+`Threshold` also holds the precision, recall, false positive rate, F1 and balanced accuracy on the predictions it was chosen on. With a threshold, `Predict` sets the label by it; the scores stay as they are (calibrated, if the model is). Without `Positive` the threshold is for the rarer class. `onnx.Model` exports both calibrations and the threshold.
+
 ### Missing values
 
 By default a missing value in a column that is not text (number, date, duration, yes/no, level or list) is an error. With `Config.Impute`, empty fields and the values `NA`, `N/A`, `NaN`, `null`, `None` and `?` (any case, see `model.IsMissing`) count as missing: they are filled with the median of the column in the training data, and every column that has missing values there gets an indicator feature right after its value (1 if the value was missing, 0 otherwise), so the model can learn from the gap itself. A vector gets the median of every position (`Column.Fills`). The model keeps the fill value of every column that is not text (`Column.Fill`, `Column.Fills`, `Column.Indicator`) and applies it when it predicts, also to columns that had no gaps in training. Missing text is always allowed and encodes to zeros. `auto.Fit` always imputes; on the command line, `gopher-learn train -impute`.

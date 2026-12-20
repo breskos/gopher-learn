@@ -1,6 +1,31 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] v0.14.0
+
+Honest evaluation: folds in time order, weights, calibration and decision thresholds. See [docs/auto.md](docs/auto.md#time-order), [docs/model.md](docs/model.md#weights) and [docs/evaluation.md](docs/evaluation.md#probabilities).
+
+No breaking API changes: new fields, functions and types only. Models saved before load and predict as before, and `model.Train` without weights gives the same models bit for bit. Behavior changes of `auto.Fit`: with exactly one date column (with a day, without gaps) it now cross-validates in time order, so scores on such data are lower and closer to what the model reaches on later records (`Config.TimeColumn: "-"` for random folds); for an imbalanced target every candidate competes a second time with balanced class weights (`+w`), which also changes the seeds and thus the scores of the other candidates on such data; and it calibrates the scores of a classifier when that lowers the log loss of the out-of-fold predictions by more than 1 % (`Config.Calibration: auto.CalibrateNone` turns it off). Calibration changes only the scores, not the labels. `onnx.Model` rounds tree thresholds to the nearest float32 instead of down (see Fixed).
+
+### Added
+- **Folds in time order:** `learn.Set.TimeFolds` (growing windows with a gap) and `learn.Set.SplitOrdered`; `tune.Config.Ordered` and `Gap`; `auto.Config.TimeColumn` and `Gap`, the only date column by default, `Profile.Time` and `Profile.Warnings` in the report. Stacking is left out in time order. On a target with a trend, random folds report an RMSE of 1.4 and time folds 10.8.
+- **Weights:** `learn.Sample.Weight`, used by `gbdt` (gradients, hessians, base and loss), `linear` (weighted least squares and weighted log loss) and `nn` (`Data.W`, `TrainBatchWeighted`); `model.Config.Weight` (a weight column) and `ClassWeights`, `model.BalancedWeights`; `auto.Config.Weight`. Integer weights give the same model as duplicated records.
+- **Rare classes in `auto`:** for an imbalanced target, a `+w` twin with balanced class weights after every candidate, on the same folds; on records with 4 % fraud their balanced accuracy is 0.70 to 0.79 against 0.50.
+- **Calibration:** `model.Calibration` with `model.Platt` and `model.Isotonic`, `model.TrainCalibrated` (out-of-fold predictions on stratified folds), `model.FitCalibration`, `Calibration.Apply` and `KeepLabels`; `Model.Calibration` is applied in `Predict` and saved. `auto` calibrates its winner with the better of both, or the one `auto.Config.Calibration` (`auto.Calibrate`) names (`auto.Calibration` in `Report.Calibration`); on the classification files of gopher-learn-data the log loss of the out-of-fold predictions falls by 4 to 21 %, on `auto/payments.csv` from 0.53 to 0.12.
+- **Decision threshold:** `model.ChooseThreshold` for a `model.ThresholdGoal` (`MaxF1`, `MaxBalancedAccuracy`, `MinPrecision`, `MaxFalsePositiveRate`, `MinCost`), by default for the rarer class, `Model.Threshold`; `auto.Config.Threshold` with `auto.ThresholdReport` in `Report.Threshold`.
+- **`evaluation`:** `Brier` (also a `Metric`, `"brier"`), `Reliability` and `CalibrationError`.
+- **`onnx`:** `onnx.Model` exports Platt scaling, isotonic calibration (a gather of the piece of the function, exact up to float32) and thresholds; checked against ONNX Runtime.
+- **`cmd/gopher-learn`:** `auto -time`, `-gap`, `-weight`, `-calibration`, `-threshold` and `-positive`; `-metric brier`.
+- **Example [evaluation](examples/evaluation):** daily sales scored on a later year (random folds promise an RMSE of 3.5 and the model is off by 20; time folds promise 10.5) and card payments with 3 % fraud scored on 20,000 new ones (balanced accuracy 0.52 without and 0.71 with weights, log loss 0.55 → 0.11 with Platt scaling, 4.7 % false alarms for a goal of 5 %). The output of [auto](examples/auto) is current again; a rare class is now won by `linear+w`.
+- **Data sets:** `auto/demand.csv` (daily sales with a wandering level: RMSE 3.6 on random folds, 16.3 in time order) and `auto/payments.csv` (3 % fraud) in gopher-learn-data, with a quality test.
+
+### Fixed
+- **`onnx`:** tree thresholds are values of the training data, such as amounts with two decimals, and were rounded down to float32; an input equal to such a threshold could take the other branch (16 of 20,000 payments, some with another label). They are now rounded to the nearest float32, as the inputs are.
+- **`learn`:** `Set.Validate` checks the sample weights, so a decoded set with negative weights is rejected.
+
+### Not done
+- Weighted metrics in `evaluation`: `Evaluation` counts records in exported `int` fields (`Confusion`, `Correct`, `Wrong`), so weighted counts would break the API. Metrics count every record once.
+
 ## [0.13.1] 2026-12-19
 
 Formats split into their parts, ensembles and tuning of the winner, the three parts v0.13.0 left out. See [docs/model.md](docs/model.md#formats-in-text), [docs/auto.md](docs/auto.md#ensembles) and [docs/selection.md](docs/selection.md#trees-and-linear-models).

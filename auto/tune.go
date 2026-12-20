@@ -178,13 +178,12 @@ func (s *search) tune(ctx context.Context, rep *Report) {
 		alive[i] = i
 	}
 	var models []*model.Model
+	// the outcomes and folds of the last rung, for the out-of-fold
+	// predictions of an adopted configuration
+	var lastOut [][]outcome
+	var lastFolds []split
 	for rung, size := range sizes {
-		groups := s.subset(size)
-		rows := 0
-		for _, g := range groups {
-			rows += len(g)
-		}
-		fs := folds(groups, s.cfg.Folds)
+		fs, rows := s.splits(size)
 		type job struct{ trial, fold int }
 		var jobs []job
 		for _, i := range alive {
@@ -200,8 +199,9 @@ func (s *search) tune(ctx context.Context, rep *Report) {
 			j := jobs[n]
 			mc := s.config(c, s.seed(16+rung, w*64+j.trial, j.fold), workers)
 			sets[j.trial].apply(&mc)
-			out[j.trial][j.fold] = s.trainConfig(ctx, mc, j.fold, fs, j.fold == 0)
+			out[j.trial][j.fold] = s.trainConfig(ctx, mc, fs[j.fold], j.fold == 0)
 		})
+		lastOut, lastFolds = out, fs
 		var finished []int
 		models = make([]*model.Model, len(sets))
 		for _, i := range alive {
@@ -222,7 +222,7 @@ func (s *search) tune(ctx context.Context, rep *Report) {
 				took += x.took
 			}
 			tr.Mean, tr.Std = meanStd(tr.Scores)
-			tr.TrainTime = time.Duration(float64(took) / float64(len(o)) * float64(s.profile.Rows) / float64(max(rows-len(fs[0]), 1)))
+			tr.TrainTime = trainTime(took, len(o), fs, s.profile.Rows)
 			models[i] = o[0].model
 			finished = append(finished, i)
 		}
@@ -280,6 +280,10 @@ func (s *search) tune(ctx context.Context, rep *Report) {
 	default:
 		t.Accepted, t.Status = true, "accepted"
 		s.cands[w].tuned = sets[best].apply
+		s.oof[w], s.oofFolds[w] = make([][]model.Prediction, len(lastFolds)), tests(lastFolds)
+		for f, x := range lastOut[best] {
+			s.oof[w][f] = x.preds
+		}
 	}
 }
 

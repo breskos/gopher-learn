@@ -42,10 +42,14 @@ A [Metric] turns an evaluation into one number with a direction, to compare
 models in [github.com/breskos/gopher-learn/tune],
 [github.com/breskos/gopher-learn/auto] or
 [github.com/breskos/gopher-learn/explain]. The predefined metrics are
-[Accuracy], [MacroF1], [BalancedAccuracy], [MacroAUC] and [LogLoss] for
+[Accuracy], [MacroF1], [BalancedAccuracy], [MacroAUC], [LogLoss] and [Brier] for
 classification and [RMSE], [MAE] and [R2] for regression; [MetricByName]
 finds them by name ("macro-f1", "rmse", …). [Metric.Better] compares two
 values the right way round.
+
+[Evaluation.Brier], [Evaluation.Reliability] and
+[Evaluation.CalibrationError] measure whether the recorded scores are
+probabilities that match the observed frequencies.
 
 # Streams
 

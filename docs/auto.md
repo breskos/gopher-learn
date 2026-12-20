@@ -111,7 +111,7 @@ The chosen model reaches 0.86 on 1,000 held-out reviews; with the heuristic of t
 
 1. **Profile the data:** rows, columns by kind and format, missing values, the task (a target whose values are all numbers with more than 20 distinct values is regression; set `Config.Task` to override) and the class balance. The metric is balanced accuracy when the rarest class has less than half of an even share, accuracy for other classification and RMSE for regression; `Config.Metric` overrides it. Candidates that cannot win on so few rows are dropped.
 2. **Encode:** read formats, leave out IDs, choose the encoding of every column and fill missing values, as described in [Formats and IDs](#formats-and-ids) and [Encoding](#encoding).
-3. **Fair comparison:** every candidate is cross-validated on the same stratified folds (`Config.Folds`, default 5). Each fold trains with `model.Train` on the training part only, so encoders and scalers never see the test part.
+3. **Fair comparison:** every candidate is cross-validated on the same folds (`Config.Folds`, default 5): stratified at random, or in time order if the data has a date column (see [Time order](#time-order)). Each fold trains with `model.Train` on the training part only, so encoders and scalers never see the test part. For an imbalanced target every candidate also competes with balanced class weights (see [Rare classes](#rare-classes)).
 4. **Successive halving:** with enough rows, all candidates first train on a third or a ninth of the data (at least 500 rows). After each round, the best third and every candidate close to the best (within twice the tolerance plus the standard deviations) move on; the last round uses all rows. Cheap models that are about as good survive for the goals that prefer them.
 5. **Measure:** for every candidate of the last round, the score (mean and standard deviation over the folds), the size of the saved model in bytes, the time to predict one raw record (measured, the fastest of three runs) and the estimated training time on all rows.
 6. **Choose by goal:** the hard limits `MaxSize`, `MaxLatency` and `MaxTrainTime` filter first. Then:
@@ -121,7 +121,8 @@ The chosen model reaches 0.86 on 1,000 held-out reviews; with the heuristic of t
    - **Balanced:** the model of the lowest rank whose score is within one standard deviation (over the folds) of the best.
 7. **Ensembles:** voting and stacking of the best model of every learner are scored on the out-of-fold predictions of the last round, without training of their own (see [Ensembles](#ensembles)), and compete like the others.
 8. **Tune the winner:** configurations around the winner are cross-validated on its folds, and one is adopted only if it is clearly better (see [Tuning the winner](#tuning-the-winner)).
-9. **Final fit:** the winner is trained on all records with the chosen encodings and returned as a `model.Model`.
+9. **Calibrate and threshold:** the scores of a classifier are calibrated if that clearly lowers the log loss of its out-of-fold predictions, and with `Config.Threshold` a decision threshold is chosen on them (see [Calibration and threshold](#calibration-and-threshold)).
+10. **Final fit:** the winner is trained on all records with the chosen encodings and returned as a `model.Model`.
 
 ## The report
 
@@ -226,6 +227,34 @@ Before accuracy 0.8798 ± 0.014, after 0.887 ± 0.0054 (trees=667 depth=5 lr=0.0
 ```
 
 This is `auto/reviews.csv`: on three sets of 5,000 new reviews, the tuned model is right 1.1 to 1.8 points more often than the one v0.13.0 chose (0.891, 0.883 and 0.887 instead of 0.880, 0.865 and 0.870), but it is four times as large. On the other files nothing is clearly better, and the model stays as it was. `Config.Trials: -1` (on the command line `-trials -1`) turns the tuning off. Tuning and ensembles together made `Fit` up to 85 % slower on the files of gopher-learn-data (reviews 22 s → 32 s, orders 1.5 s → 2.7 s, tickets unchanged at 2.1 s); `Config.Budget` bounds both.
+
+## Time order
+
+Random folds on data in time order learn from the future: a fold trains on records of March and is scored on records of February, and its score is better than what the model will reach on next month's records. `auto.Fit` therefore cross-validates in time order when the data has exactly one date column with a day (not only a time of day) and no missing values; the report says so (`5 folds in time order by ordered_at`). The rows are sorted by it and cut into `Folds` + 1 blocks: fold 1 trains on block 1 and is scored on block 2, fold 2 trains on blocks 1 and 2 and is scored on block 3, and so on. Rounds with fewer rows use the most recent ones. `Config.Gap` leaves out the records of a period before every test block, for targets that are known only later (a payment default after 30 days: `Gap: 30 * 24 * time.Hour`).
+
+`Config.TimeColumn` names the column, also one that is ignored as an input; `"-"` turns time order off. With several date columns, or gaps in the only one, the report warns that the folds are random, and `TimeColumn` decides. Stacking needs a meta model fitted on other folds and is left out in time order. On a target with a trend, random folds report an RMSE of 1.4 and time folds 10.8, which is what the model reaches on later records. On `auto/demand.csv` of gopher-learn-data (daily sales of four years) the best model has an RMSE of 3.6 units on random folds and 16.3 in time order. The final model trains on all records.
+
+`tune.Config.Ordered` does the same for `tune.Search`, `tune.SearchTrees` and `tune.SearchLinear`, with the records in the order of the set (see [selection](selection.md#how-a-candidate-is-evaluated)).
+
+## Rare classes
+
+When the target is imbalanced (the rarest class has less than half of an even share, so the metric is balanced accuracy), every candidate competes twice: as it is and with balanced class weights (`model.BalancedWeights`), as the `+w` row right after it, scored on the same folds. The twin without weights comes first and wins a tie. On `auto/payments.csv` (card payments with 3 % fraud) every model without weights stays at a balanced accuracy of 0.50, and the twins reach 0.66 to 0.73. `Config.Weight` names a column with a weight per record, which all candidates then use (on the command line `-weight`).
+
+## Calibration and threshold
+
+Classifiers that won on balanced accuracy, and deep trees, give scores that are not probabilities. After the choice, `auto.Fit` compares the log loss of the winner's out-of-fold predictions as they are, with Platt scaling and with isotonic regression, each fitted for a fold on the other folds (in time order on the earlier ones). If the better calibration lowers it by more than 1 %, the final model gets it, fitted on all out-of-fold predictions. Only the scores change: the model predicts the labels the search scored (`Calibration.KeepLabels`). `Config.Calibration` decides what is tried: `CalibrateBest` (the default) both, `CalibratePlatt` or `CalibrateIsotonic` only that one (Platt is more robust on a few hundred records), `CalibrateNone` nothing. On the four classification files of v0.13 the winner is calibrated, each time with isotonic regression (log loss of loans 0.166 → 0.158, orders 0.157 → 0.150, reviews 0.295 → 0.255, tickets 0.263 → 0.208); on `auto/payments.csv`, whose winner was trained with class weights, Platt scaling lowers it from 0.53 to 0.117. The labels and scores of the search stay the same. Both calibrations are part of an ONNX export.
+
+`Config.Threshold` chooses a decision threshold for a binary classifier on the calibrated out-of-fold predictions, for one of the goals of `model.ThresholdGoal` (see [model](model.md#decision-threshold)). The report shows both:
+
+```
+calibration: out-of-fold log loss 0.5325, with Platt scaling 0.1167, isotonic 0.1169: calibrated (platt).
+
+threshold: fraud if its score is at least 0.09421, for the most positives with at most 0.05 of the negatives called positive; out of fold precision 0.203, recall 0.392, false positive rate 0.050, F1 0.267.
+```
+
+This is `auto/payments.csv` with `-threshold max-false-positive-rate=0.05`. On 20,000 new payments the model calls 5.1 % of the honest ones fraud, finds 37 % of the fraud with a precision of 0.19, and its log loss is 0.121. Without `Positive` the threshold is for the rarer class.
+
+On the command line: `-calibration best|platt|isotonic|none`, `-threshold max-false-positive-rate=0.05` (also `max-f1`, `max-balanced-accuracy`, `min-precision=0.9`, `min-cost=1:5`) and `-positive fraud` for the class to find.
 
 ## Reproducibility and budget
 

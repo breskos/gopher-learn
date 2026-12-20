@@ -57,6 +57,13 @@ type Profile struct {
 	// Ignored lists the columns left out because they cannot help: IDs and
 	// columns with a single value.
 	Ignored []IgnoredColumn `json:"ignored,omitempty"`
+	// Time is the date column that puts the records in time order for the
+	// folds (see Config.TimeColumn), empty for random folds.
+	Time string `json:"time,omitempty"`
+	// Warnings says what may make the scores too optimistic, for example
+	// date columns while the folds are random.
+	Warnings []string `json:"warnings,omitempty"`
+	labels   []string // the classes, sorted
 }
 
 // IgnoredColumn is a column Fit leaves out, and why.
@@ -314,7 +321,7 @@ func profile(records []model.Record, cfg Config) (Profile, [][]int, error) {
 		c := index[strings.TrimSpace(r[cfg.Target])]
 		groups[c] = append(groups[c], i)
 	}
-	p.Classes = len(labels)
+	p.Classes, p.labels = len(labels), labels
 	if p.Classes < 2 {
 		return p, nil, fmt.Errorf("auto: classification needs at least two classes, got %d", p.Classes)
 	}
@@ -357,6 +364,10 @@ type candidate struct {
 	weights []float64
 	// tuned, if set, applies the configuration the tuning adopted.
 	tuned func(*model.Config)
+	// oof and oofFolds pass the out-of-fold predictions of an ensemble
+	// from scoreEnsemble to the search.
+	oof      [][]model.Prediction
+	oofFolds [][]int
 }
 
 // candidates returns the models that compete, from simple to complex.

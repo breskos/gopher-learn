@@ -122,6 +122,151 @@ func newGraph(kind string, inputs int, features []string) *graph {
 	return g
 }
 
+// finish adds the "probabilities" and "label" outputs of a model's class
+// scores: calibrated if the model is, the label decided by the threshold
+// if it has one.
+func (g *graph) finish(m *model.Model, raw string, labels []string) error {
+	probs, decide := raw, raw
+	if c := m.Calibration; c != nil {
+		switch c.Method {
+		case model.Platt:
+			probs = g.platt(c, raw, len(labels))
+		case model.Isotonic:
+			probs = g.isotonic(c, raw, len(labels))
+		default:
+			return fmt.Errorf("onnx: %v calibration cannot be exported", c.Method)
+		}
+		if !c.KeepLabels {
+			decide = probs
+		}
+	}
+	g.op("Identity", "probabilities", []string{probs})
+	if t := m.Threshold; t != nil {
+		g.threshold(t, probs, labels)
+	} else {
+		g.op("ArgMax", "label", []string{decide}, attr{name: "axis", kind: attrInt, i: 1}, attr{name: "keepdims", kind: attrInt, i: 0})
+	}
+	g.outputs = append(g.outputs,
+		valueInfo{name: "probabilities", elem: typeFloat, width: int64(len(labels))},
+		valueInfo{name: "label", elem: typeInt64})
+	g.metadata("labels", labels)
+	return nil
+}
+
+// column returns column j of the k columns of x, as a [N, 1] tensor.
+func (g *graph) column(x string, j, k int) string {
+	sel := make([]float64, k)
+	sel[j] = 1
+	return g.op("Gemm", "", []string{x, g.constant("select", []int64{1, int64(k)}, sel), g.constant("zero", []int64{1}, []float64{0})},
+		attr{name: "transB", kind: attrInt, i: 1})
+}
+
+// platt adds Platt scaling of the k class scores p (see model.Calibration).
+// The scores are kept within 1e-12 and the largest float32 below 1 before
+// their log odds are taken.
+func (g *graph) platt(c *model.Calibration, p string, k int) string {
+	one := g.constant("one", nil, []float64{1})
+	logit := func(x string) string {
+		x = g.op("Clip", "", []string{x, g.constant("low", nil, []float64{1e-12}), g.constant("high", nil, []float64{float64(math.Nextafter32(1, 0))})})
+		return g.op("Sub", "", []string{g.op("Log", "", []string{x}), g.op("Log", "", []string{g.op("Sub", "", []string{one, x})})})
+	}
+	if k == 2 {
+		z := g.op("Mul", "", []string{logit(g.column(p, 1, 2)), g.constant("platt_a", nil, []float64{c.Platt[0][0]})})
+		q := g.op("Sigmoid", "", []string{g.op("Add", "", []string{z, g.constant("platt_b", nil, []float64{c.Platt[0][1]})})})
+		return g.op("Concat", "", []string{g.op("Sub", "", []string{one, q}), q}, attr{name: "axis", kind: attrInt, i: 1})
+	}
+	a, b := make([]float64, k), make([]float64, k)
+	for i, ab := range c.Platt {
+		a[i], b[i] = ab[0], ab[1]
+	}
+	z := g.op("Mul", "", []string{logit(p), g.constant("platt_a", []int64{int64(k)}, a)})
+	q := g.op("Sigmoid", "", []string{g.op("Add", "", []string{z, g.constant("platt_b", []int64{int64(k)}, b)})})
+	return g.normalize(q, k)
+}
+
+// rowSum returns the sum of the k columns of x, as a [N, 1] tensor.
+func (g *graph) rowSum(x string, k int) string {
+	return g.op("Gemm", "", []string{x, g.constant("ones", []int64{1, int64(k)}, filled(k, 1)), g.constant("zero", []int64{1}, []float64{0})},
+		attr{name: "transB", kind: attrInt, i: 1})
+}
+
+func filled(k int, v float64) []float64 {
+	s := make([]float64, k)
+	for i := range s {
+		s[i] = v
+	}
+	return s
+}
+
+// normalize scales the k calibrated class probabilities q to sum to 1, or
+// makes them all 1/k if they sum to 0, as model.Calibration does.
+func (g *graph) normalize(q string, k int) string {
+	sum := g.rowSum(q, k)
+	pos := g.op("Greater", "", []string{sum, g.constant("zero", nil, []float64{0})})
+	return g.op("Where", "", []string{pos, g.op("Div", "", []string{q, sum}), g.constant("uniform", []int64{int64(k)}, filled(k, 1/float64(k)))})
+}
+
+// isotonic adds isotonic calibration of the k class scores p (see
+// model.Calibration). Per class, the number i of points below the score
+// picks the piece of the function, as model.Steps does: a gather of its
+// start value, slope and start point gives start value + slope · (score -
+// start point), constant before the first point and after the last.
+func (g *graph) isotonic(c *model.Calibration, p string, k int) string {
+	steps := func(s model.Steps, x string) string {
+		n := len(s.X)
+		y0, slope, x0 := make([]float64, n+1), make([]float64, n+1), make([]float64, n+1)
+		y0[0], y0[n] = s.Y[0], s.Y[n-1]
+		for i := 1; i < n; i++ {
+			if d := s.X[i] - s.X[i-1]; d > 0 {
+				y0[i], slope[i], x0[i] = s.Y[i-1], (s.Y[i]-s.Y[i-1])/d, s.X[i-1]
+			} else {
+				y0[i] = s.Y[i]
+			}
+		}
+		below := g.op("Cast", "", []string{g.op("Less", "", []string{g.constant("iso_x", []int64{int64(n)}, s.X), x})},
+			attr{name: "to", kind: attrInt, i: typeFloat})
+		i := g.op("Cast", "", []string{g.rowSum(below, n)}, attr{name: "to", kind: attrInt, i: typeInt64})
+		gather := func(prefix string, v []float64) string {
+			return g.op("Gather", "", []string{g.constant(prefix, []int64{int64(n + 1)}, v), i}, attr{name: "axis", kind: attrInt, i: 0})
+		}
+		rise := g.op("Mul", "", []string{gather("iso_slope", slope), g.op("Sub", "", []string{x, gather("iso_start", x0)})})
+		return g.op("Add", "", []string{gather("iso_y", y0), rise})
+	}
+	if k == 2 {
+		q := steps(c.Isotonic[0], g.column(p, 1, 2))
+		return g.op("Concat", "", []string{g.op("Sub", "", []string{g.constant("one", nil, []float64{1}), q}), q}, attr{name: "axis", kind: attrInt, i: 1})
+	}
+	cols := make([]string, k)
+	for j := range k {
+		cols[j] = steps(c.Isotonic[j], g.column(p, j, k))
+	}
+	return g.normalize(g.op("Concat", "", cols, attr{name: "axis", kind: attrInt, i: 1}), k)
+}
+
+// threshold adds the "label" output of a binary classifier with a decision
+// threshold: the positive class if its probability is at least the
+// threshold, rounded up to float32. The ArgMax of (d, -d) or (-d, d), with
+// d the probability minus the float32 just below the threshold, picks it.
+func (g *graph) threshold(t *model.Threshold, probs string, labels []string) {
+	pos := 0
+	if labels[1] == t.Positive {
+		pos = 1
+	}
+	v := float32(t.Value)
+	if float64(v) < t.Value {
+		v = math.Nextafter32(v, float32(math.Inf(1)))
+	}
+	below := math.Nextafter32(v, float32(math.Inf(-1)))
+	d := g.op("Sub", "", []string{g.column(probs, pos, 2), g.constant("threshold", nil, []float64{float64(below)})})
+	neg := g.op("Mul", "", []string{d, g.constant("minus", nil, []float64{-1})})
+	pair := []string{neg, d}
+	if pos == 0 {
+		pair = []string{d, neg}
+	}
+	g.op("ArgMax", "label", []string{g.op("Concat", "", pair, attr{name: "axis", kind: attrInt, i: 1})},
+		attr{name: "axis", kind: attrInt, i: 1}, attr{name: "keepdims", kind: attrInt, i: 0})
+}
+
 // classify adds the "probabilities" and "label" outputs.
 func (g *graph) classify(probs string, labels []string) {
 	g.op("Identity", "probabilities", []string{probs})
@@ -220,13 +365,12 @@ func Logistic(w io.Writer, m *linear.Logistic) error {
 		return errors.New("onnx: invalid logistic regression")
 	}
 	g := newGraph("logistic-regression", len(m.Weights[0]), m.Features)
-	g.logistic(m, "input")
+	g.classify(g.logistic(m, "input"), m.Labels)
 	return write(w, g, "logistic-regression")
 }
 
-// logistic adds a logistic regression on x with the outputs
-// "probabilities" and "label".
-func (g *graph) logistic(m *linear.Logistic, x string) {
+// logistic adds a logistic regression on x and returns its probabilities.
+func (g *graph) logistic(m *linear.Logistic, x string) string {
 	k, d := len(m.Labels), len(m.Weights[0])
 	flat := make([]float64, 0, k*d)
 	for _, row := range m.Weights {
@@ -236,18 +380,7 @@ func (g *graph) logistic(m *linear.Logistic, x string) {
 		g.constant("W", []int64{int64(k), int64(d)}, flat),
 		g.constant("B", []int64{int64(k)}, m.Biases)},
 		attr{name: "transB", kind: attrInt, i: 1})
-	g.classify(g.op("Softmax", "", []string{z}, attr{name: "axis", kind: attrInt, i: 1}), m.Labels)
-}
-
-// float32Below returns the largest float32 that is not above v. A tree
-// compares x <= threshold; for float32 inputs, this threshold gives exactly
-// the decisions of the float64 one.
-func float32Below(v float64) float32 {
-	f := float32(v)
-	if float64(f) > v {
-		f = math.Nextafter32(f, float32(math.Inf(-1)))
-	}
-	return f
+	return g.op("Softmax", "", []string{z}, attr{name: "axis", kind: attrInt, i: 1})
 }
 
 // trees adds a TreeEnsembleRegressor on x with the raw scores of a model.
@@ -277,7 +410,7 @@ func (g *graph) trees(m *gbdt.Model, x string) string {
 			}
 			featureIDs = append(featureIDs, int64(f))
 			modes = append(modes, "BRANCH_LEQ")
-			values = append(values, float32Below(tr.Threshold[n]))
+			values = append(values, float32(tr.Threshold[n]))
 			trueIDs = append(trueIDs, int64(tr.Left[n]))
 			falseIDs = append(falseIDs, int64(tr.Right[n]))
 		}
@@ -351,7 +484,10 @@ func (g *graph) link(scores string, outputs int) string {
 // plain number, and of a column with different units of one quantity (500
 // g, 1,2 kg) the number in its base unit (500, 1200; see
 // model.Column.Family). The fill values of
-// imputation are not part of the graph: it needs every input.
+// imputation are not part of the graph: it needs every input. A calibration
+// (Platt scaling or isotonic regression) and a decision threshold are part
+// of the graph. The graph computes in float32, so a score within float32
+// rounding of the threshold may get the other label.
 func Model(w io.Writer, m *model.Model) error {
 	if m == nil {
 		return errors.New("onnx: nil model")
@@ -384,15 +520,17 @@ func Model(w io.Writer, m *model.Model) error {
 		if m.Task == nn.Regression {
 			g.op("Identity", "value", []string{s})
 			g.outputs = []valueInfo{{name: "value", elem: typeFloat, width: 1}}
-		} else {
-			g.classify(g.link(s, m.Trees.Outputs), m.Trees.Labels)
+		} else if err := g.finish(m, g.link(s, m.Trees.Outputs), m.Trees.Labels); err != nil {
+			return err
 		}
 		return write(w, g, "model")
 	case m.Linear != nil:
 		g.regression(m.Linear, x)
 		return write(w, g, "model")
 	case m.Logistic != nil:
-		g.logistic(m.Logistic, x)
+		if err := g.finish(m, g.logistic(m.Logistic, x), m.Logistic.Labels); err != nil {
+			return err
+		}
 		return write(w, g, "model")
 	}
 	out, err := g.layers(m.Network, x)
@@ -406,8 +544,8 @@ func Model(w io.Writer, m *model.Model) error {
 		}
 		g.op("Identity", "value", []string{out})
 		g.outputs = []valueInfo{{name: "value", elem: typeFloat, width: 1}}
-	} else {
-		g.classify(out, m.Network.Labels)
+	} else if err := g.finish(m, out, m.Network.Labels); err != nil {
+		return err
 	}
 	return write(w, g, "model")
 }

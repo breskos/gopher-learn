@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/breskos/gopher-learn/auto"
@@ -238,6 +239,9 @@ func TestAutoCatalogFiles(t *testing.T) {
 			"price": "numeric", "discount": "numeric", "express": "boolean", "weight": "numeric"},
 		"auto/tickets.csv": {"priority": "ordinal", "size": "ordinal", "experience": "ordinal", "tier": "ordinal",
 			"tags": "categorical", "embedding": "vector"},
+		"auto/demand.csv": {"date": "date", "price": "numeric", "promo": "boolean", "temperature": "numeric"},
+		"auto/payments.csv": {"amount": "numeric", "hour": "numeric", "country": "categorical", "new_device": "boolean",
+			"attempts": "numeric", "account_days": "numeric"},
 	}
 	for _, d := range synth.All() {
 		if d.Folder() != "auto" {
@@ -275,5 +279,61 @@ func TestAutoCatalogFiles(t *testing.T) {
 				t.Fatalf("%s differs from the generator; run gendata", file)
 			}
 		})
+	}
+}
+
+// TestAutoTimeAndRareFiles checks the data sets of v0.14 as auto.Fit sees
+// them: on auto/demand.csv the folds in time order report a far higher
+// error than random folds, and on auto/payments.csv only the models with
+// balanced class weights find fraud, their scores are calibrated, and the
+// threshold for at most 5 % false alarms holds on fresh payments.
+func TestAutoTimeAndRareFiles(t *testing.T) {
+	if testing.Short() {
+		t.Skip("quality tests train real models")
+	}
+	ctx := context.Background()
+	demand := catalog(t, "auto/demand.csv", 1460)
+	_, ordered, err := auto.Fit(ctx, demand, auto.Config{Target: "units"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, random, err := auto.Fit(ctx, demand, auto.Config{Target: "units", TimeColumn: "-"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, r := ordered.Results[ordered.Best].Mean, random.Results[random.Best].Mean
+	t.Logf("demand: best RMSE in time order %.2f, on random folds %.2f", o, r)
+	if ordered.Profile.Time != "date" || o < 3*r {
+		t.Errorf("time %q: RMSE in time order %.2f, random %.2f", ordered.Profile.Time, o, r)
+	}
+
+	payments := catalog(t, "auto/payments.csv", 20000)
+	m, rep, err := auto.Fit(ctx, payments, auto.Config{Target: "label",
+		Threshold: &model.ThresholdGoal{Objective: model.MaxFalsePositiveRate, Value: 0.05}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("\n%s", rep)
+	w, _ := rep.Chosen()
+	c, th := rep.Calibration, rep.Threshold
+	if !strings.HasSuffix(w.Name, "+w") && w.Name != "voting" {
+		t.Errorf("winner %s without class weights", w.Name)
+	}
+	if c == nil || c.Method == "" || th == nil || th.Positive != "fraud" || th.FalsePositiveRate > 0.05 {
+		t.Fatalf("calibration %+v, threshold %+v", c, th)
+	}
+	d, _ := synth.ByPath("auto/payments.csv")
+	fresh, err := d.Records(20000, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := m.Evaluate(fresh, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fpr := 1 - e.Recall("ok")
+	t.Logf("payments, fresh: false positive rate %.3f, recall of fraud %.3f, log loss %.3f", fpr, e.Recall("fraud"), e.LogLoss())
+	if fpr > 0.07 || e.Recall("fraud") < 0.2 || e.LogLoss() > 0.15 {
+		t.Errorf("fresh payments: false positive rate %.3f, recall %.3f, log loss %.3f", fpr, e.Recall("fraud"), e.LogLoss())
 	}
 }

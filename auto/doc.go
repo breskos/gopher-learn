@@ -101,6 +101,17 @@ levels, [Config.Encodings] its encoder and [Config.Ignore] leaves it out; a
 column set this way is not tried otherwise. [Config.Task] and
 [Config.Metric] override the detected task and metric.
 
+# Time order, rare classes and probabilities
+
+With exactly one date column (with a day, without gaps), Fit cross-validates
+in time order: every fold trains on the past and is scored on the period
+after it ([Config.TimeColumn], [Config.Gap]). For an imbalanced target every
+candidate also competes with balanced class weights, as the "+w" twin; a
+weight column is [Config.Weight]. After the choice, Fit calibrates the scores
+of a classifier if that lowers the log loss of its out-of-fold predictions
+([Calibration], [Config.Calibration]), keeping its labels, and with
+[Config.Threshold] chooses a decision threshold on them ([ThresholdReport]).
+
 # The report
 
 [Report] prints as text (fmt.Print) and marshals to JSON. It holds the

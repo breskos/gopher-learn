@@ -420,6 +420,10 @@ func (c Column) parseNumber(s string) (float64, bool) {
 	return parseDecimal(num, c.decimal())
 }
 
+// HasDate reports whether the column is a Date with a calendar date, not
+// only a time of day, so that its values put the records in time order.
+func (c Column) HasDate() bool { return c.Kind == Date && hasDate(c.Layout) }
+
 // Width returns the number of number features of a column, its
 // missing-value indicator included; categorical columns and the text parts
 // of e-mail addresses, URLs and the other kinds with parts get theirs from
