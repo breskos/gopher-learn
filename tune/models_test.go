@@ -172,3 +172,74 @@ func TestSearchLinearByHand(t *testing.T) {
 		t.Error("no data accepted")
 	}
 }
+
+// walk returns n samples in time order whose target is a random walk over
+// time: the input is the time, so models fitted on random folds look up
+// the neighbors of a test sample and models fitted on the past cannot.
+func walk(n int, seed uint64) *learn.Set {
+	rng := rand.New(rand.NewPCG(seed, 3))
+	set := learn.NewSet(nn.Regression)
+	level := 0.0
+	for i := range n {
+		level += rng.NormFloat64()
+		if err := set.Add(learn.NewRegressionSample([]float64{float64(i), rng.Float64()}, level+0.1*rng.NormFloat64())); err != nil {
+			panic(err)
+		}
+	}
+	return set
+}
+
+func TestSearchOrderedByHand(t *testing.T) {
+	set := walk(600, 1)
+	configs := TreesSpace{MaxDepth: []int{4}, Trees: []int{60}}.Grid()
+	cfg := Config{Folds: 4, Seed: 3, Ordered: true, Gap: 10}
+	out, err := SearchTrees(context.Background(), set, configs, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// by hand: growing windows, the last 10 % of every training part for
+	// early stopping
+	full := cfg.withDefaults(set.Task)
+	folds, err := set.TimeFolds(4, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, f := range folds {
+		tr, val, err := f.Train.SplitOrdered(0.9)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := configs[0]
+		c.Validation, c.Seed = val, full.Seed^uint64(0)<<20^uint64(k+1)*0x9e3779b97f4a7c15
+		m, err := gbdt.Fit(tr, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, _ := m.Evaluate(f.Test, 0)
+		if got := out.Trials[0].Scores[k]; got != evaluation.RMSE.Value(e) {
+			t.Fatalf("fold %d: %v, by hand %v", k, got, evaluation.RMSE.Value(e))
+		}
+	}
+	// random folds overestimate: they score the interpolation between
+	// neighbors in time, not the forecast
+	random, err := SearchTrees(context.Background(), set, configs, Config{Folds: 4, Seed: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordered, shuffled := out.Trials[0].Mean, random.Trials[0].Mean
+	t.Logf("RMSE on random folds %.3f, in time order %.3f", shuffled, ordered)
+	if ordered < 3*shuffled {
+		t.Errorf("random folds %.3f are not clearly too optimistic against %.3f", shuffled, ordered)
+	}
+	// linear models too
+	lin, err := SearchLinear(context.Background(), set, LinearSpace{L2: []float64{0.1}}.Grid(), Config{Folds: 4, Ordered: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lin.Trials[0].Scores) != 4 {
+		t.Fatalf("linear: %d folds", len(lin.Trials[0].Scores))
+	}
+	if _, err := SearchTrees(context.Background(), walk(20, 1), configs, Config{Folds: 4, Ordered: true, Gap: 5}); err == nil {
+		t.Error("gap larger than the first block accepted")
+	}
+}

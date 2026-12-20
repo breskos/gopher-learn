@@ -15,6 +15,11 @@ type Data struct {
 	X [][]float64
 	// Y holds the target vectors, one per input.
 	Y [][]float64
+	// W optionally holds a weight per input (see Network.TrainBatchWeighted);
+	// nil weighs every input 1. Fit scales the weights to a mean of 1, and
+	// the validation loss is the weighted mean (the plain mean if all
+	// validation weights are 0).
+	W []float64
 }
 
 // Len returns the number of samples.
@@ -120,6 +125,18 @@ func Fit(ctx context.Context, n *Network, train, val Data, cfg FitConfig) (*Hist
 	if len(train.X) != len(train.Y) || len(val.X) != len(val.Y) {
 		return nil, errors.New("nn: inputs and targets differ in length")
 	}
+	if train.W != nil && len(train.W) != train.Len() || val.W != nil && len(val.W) != val.Len() {
+		return nil, errors.New("nn: inputs and weights differ in length")
+	}
+	weights, err := meanOne(train.W)
+	if err != nil {
+		return nil, err
+	}
+	for i, v := range val.W {
+		if !(v >= 0) || math.IsInf(v, 0) {
+			return nil, fmt.Errorf("%w: validation weight %d is %v", ErrNonFinite, i, v)
+		}
+	}
 	if cfg.Patience > 0 && val.Len() == 0 {
 		return nil, errors.New("nn: early stopping needs validation data")
 	}
@@ -146,6 +163,10 @@ func Fit(ctx context.Context, n *Network, train, val Data, cfg FitConfig) (*Hist
 	sinceBest := 0
 	xs := make([][]float64, 0, cfg.BatchSize)
 	ys := make([][]float64, 0, cfg.BatchSize)
+	var ws []float64
+	if weights != nil {
+		ws = make([]float64, 0, cfg.BatchSize)
+	}
 	for epoch := range cfg.Epochs {
 		start := time.Now()
 		lr := cfg.LearningRate
@@ -158,13 +179,23 @@ func Fit(ctx context.Context, n *Network, train, val Data, cfg FitConfig) (*Hist
 		order := rng.Perm(train.Len())
 		for i, idx := range order {
 			xs, ys = append(xs, train.X[idx]), append(ys, train.Y[idx])
+			if weights != nil {
+				ws = append(ws, weights[idx])
+			}
 			if len(xs) < cfg.BatchSize && i < len(order)-1 {
 				continue
 			}
 			if err := ctx.Err(); err != nil {
 				return h, err
 			}
-			loss, err := n.TrainBatchWith(xs, ys, step)
+			var loss float64
+			var err error
+			if weights != nil {
+				loss, err = n.TrainBatchWeighted(xs, ys, ws, step)
+				ws = ws[:0]
+			} else {
+				loss, err = n.TrainBatchWith(xs, ys, step)
+			}
 			if errors.Is(err, ErrNonFinite) {
 				diverged = true
 				break
@@ -182,7 +213,7 @@ func Fit(ctx context.Context, n *Network, train, val Data, cfg FitConfig) (*Hist
 		}
 		stats := EpochStats{Epoch: epoch, LearningRate: lr, TrainLoss: total / float64(train.Len())}
 		if val.Len() > 0 {
-			vl, err := n.Loss(val.X, val.Y)
+			vl, err := n.loss(val.X, val.Y, val.W)
 			if err != nil {
 				return h, fmt.Errorf("nn: validation: %w", err)
 			}
@@ -225,4 +256,26 @@ func Fit(ctx context.Context, n *Network, train, val Data, cfg FitConfig) (*Hist
 		}
 	}
 	return h, nil
+}
+
+// meanOne returns the weights scaled to a mean of 1, nil for nil.
+func meanOne(w []float64) ([]float64, error) {
+	if w == nil {
+		return nil, nil
+	}
+	var sum float64
+	for i, v := range w {
+		if !(v >= 0) || math.IsInf(v, 0) {
+			return nil, fmt.Errorf("%w: weight %d is %v", ErrNonFinite, i, v)
+		}
+		sum += v
+	}
+	if sum == 0 {
+		return nil, errors.New("nn: all weights are zero")
+	}
+	out := make([]float64, len(w))
+	for i, v := range w {
+		out[i] = v * float64(len(w)) / sum
+	}
+	return out, nil
 }

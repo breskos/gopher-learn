@@ -49,6 +49,79 @@ type search struct {
 	// that rung; ensembles combine them.
 	oof      [][][]model.Prediction
 	oofFolds [][][]int
+	// times holds the time of every record in seconds, in time order by
+	// Config.TimeColumn; nil for random folds.
+	times []float64
+	order []int // record indices sorted by time
+}
+
+// split is one fold of a cross-validation: the records to train on and
+// the records to score on.
+type split struct{ train, test []int }
+
+// tests returns the test records of the folds, in fold order.
+func tests(sp []split) [][]int {
+	out := make([][]int, len(sp))
+	for f, x := range sp {
+		out[f] = x.test
+	}
+	return out
+}
+
+// trainTime estimates the training time on all n records from the mean
+// time took of the folds.
+func trainTime(took time.Duration, folds int, sp []split, n int) time.Duration {
+	train := 0
+	for _, x := range sp {
+		train += len(x.train)
+	}
+	mean := float64(train) / float64(len(sp))
+	return time.Duration(float64(took) / float64(folds) * float64(n) / max(mean, 1))
+}
+
+// splits returns the folds on about size records and the number of
+// records they use. Random folds take the same share of every class and
+// deal the records of every class in turn to the folds. Folds in time
+// order take the most recent size records, cut them into Folds+1 blocks
+// and train fold f on the records of blocks 0 to f that are earlier than
+// the start of block f+1 by more than Config.Gap, and score it on block
+// f+1.
+func (s *search) splits(size int) ([]split, int) {
+	k := s.cfg.Folds
+	if s.times == nil {
+		groups := s.subset(size)
+		rows := 0
+		for _, g := range groups {
+			rows += len(g)
+		}
+		fs := folds(groups, k)
+		sp := make([]split, k)
+		for f := range fs {
+			for g, idx := range fs {
+				if g != f {
+					sp[f].train = append(sp[f].train, idx...)
+				}
+			}
+			sp[f].test = fs[f]
+		}
+		return sp, rows
+	}
+	idx := s.order[len(s.order)-min(size, len(s.order)):]
+	n := len(idx)
+	block := func(b int) int { return b * n / (k + 1) }
+	gap := s.cfg.Gap.Seconds()
+	sp := make([]split, k)
+	for f := range k {
+		lo, hi := block(f+1), block(f+2)
+		start := s.times[idx[lo]]
+		for _, i := range idx[:lo] {
+			if s.times[i] < start-gap {
+				sp[f].train = append(sp[f].train, i)
+			}
+		}
+		sp[f].test = idx[lo:hi]
+	}
+	return sp, n
 }
 
 func newSearch(records []model.Record, groups [][]int, cfg Config, p Profile, metric evaluation.Metric) *search {
@@ -82,7 +155,7 @@ func newSearch(records []model.Record, groups [][]int, cfg Config, p Profile, me
 
 // config returns the model configuration of a candidate.
 func (s *search) config(c candidate, seed uint64, workers int) model.Config {
-	mc := model.Config{Target: s.cfg.Target, Task: s.profile.Task, Ignore: s.cfg.Ignore, Learner: c.learner,
+	mc := model.Config{Target: s.cfg.Target, Task: s.profile.Task, Ignore: s.cfg.Ignore, Weight: s.cfg.Weight, Learner: c.learner,
 		Kinds: maps.Clone(s.kinds), Encodings: maps.Clone(s.encodings), Levels: s.cfg.Levels, Impute: true}
 	c.apply(&mc)
 	if c.tuned != nil {
@@ -165,13 +238,8 @@ func (s *search) run(ctx, searchCtx context.Context, rep *Report) error {
 	}
 	sizes := rungSizes(s.profile.Rows, len(alive))
 	for rung, size := range sizes {
-		groups := s.subset(size)
-		rows := 0
-		for _, g := range groups {
-			rows += len(g)
-		}
-		fs := folds(groups, s.cfg.Folds)
-		out := s.rung(searchCtx, rung, fs, alive)
+		sp, rows := s.splits(size)
+		out := s.rung(searchCtx, rung, sp, alive)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -191,7 +259,7 @@ func (s *search) run(ctx, searchCtx context.Context, rep *Report) error {
 			}
 			r.Status, r.Rows, r.Scores = "", rows, make([]float64, len(o))
 			var took time.Duration
-			s.oof[i], s.oofFolds[i] = make([][]model.Prediction, len(o)), fs
+			s.oof[i], s.oofFolds[i] = make([][]model.Prediction, len(o)), tests(sp)
 			for f, x := range o {
 				r.Scores[f] = x.score
 				took += x.took
@@ -199,8 +267,7 @@ func (s *search) run(ctx, searchCtx context.Context, rep *Report) error {
 			}
 			r.Mean, r.Std = meanStd(r.Scores)
 			// training time on all records, from the mean time per fold
-			train := rows - len(fs[0])
-			r.TrainTime = time.Duration(float64(took) / float64(len(o)) * float64(s.profile.Rows) / float64(max(train, 1)))
+			r.TrainTime = trainTime(took, len(o), sp, s.profile.Rows)
 			s.models[i] = o[0].model
 			finished = append(finished, i)
 			if s.cfg.OnResult != nil {
@@ -232,20 +299,20 @@ func (s *search) run(ctx, searchCtx context.Context, rep *Report) error {
 
 // rung trains every alive candidate on every fold, a candidate's folds one
 // after another, cheap candidates first.
-func (s *search) rung(ctx context.Context, rung int, fs [][]int, alive []int) map[int][]outcome {
+func (s *search) rung(ctx context.Context, rung int, sp []split, alive []int) map[int][]outcome {
 	type job struct{ cand, fold int }
 	var jobs []job
 	out := make(map[int][]outcome, len(alive))
 	for _, c := range alive {
-		out[c] = make([]outcome, len(fs))
-		for f := range fs {
+		out[c] = make([]outcome, len(sp))
+		for f := range sp {
 			jobs = append(jobs, job{c, f})
 		}
 	}
 	var mu sync.Mutex
 	s.parallel(ctx, len(jobs), func(i, workers int) {
 		j := jobs[i]
-		o := s.train(ctx, rung, j.cand, j.fold, fs, workers)
+		o := s.train(ctx, rung, j.cand, j.fold, sp, workers)
 		mu.Lock()
 		out[j.cand][j.fold] = o
 		mu.Unlock()
@@ -287,22 +354,19 @@ func (s *search) parallel(ctx context.Context, n int, fn func(job, workers int))
 }
 
 // train trains a candidate on all folds but one and scores it on that one.
-func (s *search) train(ctx context.Context, rung, cand, fold int, fs [][]int, workers int) outcome {
-	return s.trainConfig(ctx, s.config(s.cands[cand], s.seed(rung, cand, fold), workers), fold, fs, fold == 0)
+func (s *search) train(ctx context.Context, rung, cand, fold int, sp []split, workers int) outcome {
+	return s.trainConfig(ctx, s.config(s.cands[cand], s.seed(rung, cand, fold), workers), sp[fold], fold == 0)
 }
 
 // trainConfig trains a model configuration on all folds but one and scores
 // it on that one; with keep, the outcome holds the model.
-func (s *search) trainConfig(ctx context.Context, mc model.Config, fold int, fs [][]int, keep bool) outcome {
-	var train, test []model.Record
-	for f, idx := range fs {
-		for _, i := range idx {
-			if f == fold {
-				test = append(test, s.records[i])
-			} else {
-				train = append(train, s.records[i])
-			}
-		}
+func (s *search) trainConfig(ctx context.Context, mc model.Config, sp split, keep bool) outcome {
+	train, test := make([]model.Record, len(sp.train)), make([]model.Record, len(sp.test))
+	for j, i := range sp.train {
+		train[j] = s.records[i]
+	}
+	for j, i := range sp.test {
+		test[j] = s.records[i]
 	}
 	start := time.Now()
 	m, _, err := model.Train(ctx, train, mc)
@@ -316,7 +380,7 @@ func (s *search) trainConfig(ctx context.Context, mc model.Config, fold int, fs 
 	preds := make([]model.Prediction, len(test))
 	for i, r := range test {
 		if preds[i], err = m.Predict(r); err != nil {
-			return outcome{err: fmt.Errorf("record %d: %w", fs[fold][i], err), done: true}
+			return outcome{err: fmt.Errorf("record %d: %w", sp.test[i], err), done: true}
 		}
 	}
 	e, err := m.EvaluatePredictions(test, preds, 0)
@@ -475,4 +539,29 @@ func latency(m *model.Model, sample []model.Record) time.Duration {
 		best = min(best, time.Since(start)/time.Duration(n))
 	}
 	return best
+}
+
+// balance adds, after every candidate, the same model trained with class
+// weights that make every class count as much as the others, so that a
+// rare class is not ignored. Both compete on the same folds; at the same
+// rank the unweighted model comes first and wins ties.
+func (s *search) balance(weights map[string]float64) {
+	var cands []candidate
+	var results []Result
+	for i, c := range s.cands {
+		cands, results = append(cands, c), append(results, s.results[i])
+		w := c
+		w.name, w.desc = c.name+"+w", c.desc+", balanced class weights"
+		w.apply = func(mc *model.Config) {
+			c.apply(mc)
+			mc.ClassWeights = weights
+		}
+		r := s.results[i]
+		r.Name, r.Description = w.name, w.desc
+		cands, results = append(cands, w), append(results, r)
+	}
+	s.cands, s.results = cands, results
+	s.models = make([]*model.Model, len(cands))
+	s.oof = make([][][]model.Prediction, len(cands))
+	s.oofFolds = make([][][]int, len(cands))
 }

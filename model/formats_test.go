@@ -575,3 +575,19 @@ func TestValidateOrdinalVector(t *testing.T) {
 		}
 	}
 }
+
+func TestHasDate(t *testing.T) {
+	for _, c := range []struct {
+		col  Column
+		want bool
+	}{
+		{Column{Kind: Date, Layout: "2006-01-02"}, true},
+		{Column{Kind: Date, Layout: "02.01.2006 15:04"}, true},
+		{Column{Kind: Date, Layout: "15:04"}, false},
+		{Column{Kind: Numeric}, false},
+	} {
+		if got := c.col.HasDate(); got != c.want {
+			t.Errorf("%v %q: %v", c.col.Kind, c.col.Layout, got)
+		}
+	}
+}

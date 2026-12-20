@@ -74,6 +74,16 @@ type Config struct {
 	Task nn.Task
 	// Ignore lists columns that are not used as input, such as IDs.
 	Ignore []string
+	// Weight names a column with a weight per record, a number of at least
+	// 0: how much the record counts in training relative to the others (2
+	// like two copies). The column is not an input; a model predicts
+	// without it. Every learner uses the weights, also for early stopping.
+	Weight string
+	// ClassWeights multiplies the weight of every record of a class, for
+	// example {"fraud": 20} so that a rare class is not ignored;
+	// BalancedWeights weighs every class inversely to its frequency.
+	// Classification only; together with Weight both apply.
+	ClassWeights map[string]float64
 	// Kinds overrides the detected kind of columns. Without an entry, the
 	// kind is the first that fits every value that is not missing: Numeric
 	// for plain numbers, Boolean for yes/no words, Date for dates and times
@@ -193,6 +203,10 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 		return nil, nil, fmt.Errorf("model: classification needs at least two classes, got %d", len(labels))
 	}
 	slices.Sort(labels)
+	weights, err := recordWeights(records, classes, labels, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	ratio := cfg.ValidationRatio
 	if ratio == 0 {
@@ -210,6 +224,9 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 	}
 	if len(trainIdx) == 0 {
 		return nil, nil, errors.New("model: no records left for training")
+	}
+	if weights != nil && !slices.ContainsFunc(trainIdx, func(i int) bool { return weights[i] > 0 }) {
+		return nil, nil, errors.New("model: every record left for training has the weight 0")
 	}
 
 	m.fitFormats(records, trainIdx)
@@ -241,9 +258,9 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 	}
 	switch cfg.Learner {
 	case Trees:
-		return m, nil, m.fitTrees(records, trainIdx, valIdx, labels, classes, values, cfg)
+		return m, nil, m.fitTrees(records, trainIdx, valIdx, labels, classes, values, weights, cfg)
 	case Linear:
-		return m, nil, m.fitLinear(records, trainIdx, labels, classes, values, cfg)
+		return m, nil, m.fitLinear(records, trainIdx, labels, classes, values, weights, cfg)
 	}
 	hidden := cfg.Hidden
 	if hidden == nil {
@@ -261,6 +278,12 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 
 	data := func(idx []int) (nn.Data, error) {
 		var d nn.Data
+		if weights != nil {
+			d.W = make([]float64, len(idx))
+			for k, i := range idx {
+				d.W[k] = weights[i]
+			}
+		}
 		for _, i := range idx {
 			x, err := m.Encode(records[i])
 			if err != nil {
@@ -305,14 +328,14 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 
 // fitTrees trains gradient-boosted trees; the validation records stop the
 // training early.
-func (m *Model) fitTrees(records []Record, trainIdx, valIdx []int, labels, classes []string, values []float64, cfg Config) error {
-	train, err := m.set(records, trainIdx, labels, classes, values)
+func (m *Model) fitTrees(records []Record, trainIdx, valIdx []int, labels, classes []string, values, weights []float64, cfg Config) error {
+	train, err := m.set(records, trainIdx, labels, classes, values, weights)
 	if err != nil {
 		return err
 	}
 	tc := cfg.Trees
 	if len(valIdx) > 0 {
-		if tc.Validation, err = m.set(records, valIdx, labels, classes, values); err != nil {
+		if tc.Validation, err = m.set(records, valIdx, labels, classes, values, weights); err != nil {
 			return err
 		}
 	}
@@ -325,8 +348,8 @@ func (m *Model) fitTrees(records []Record, trainIdx, valIdx []int, labels, class
 
 // fitLinear trains linear regression or logistic regression on the encoded
 // records.
-func (m *Model) fitLinear(records []Record, idx []int, labels, classes []string, values []float64, cfg Config) error {
-	train, err := m.set(records, idx, labels, classes, values)
+func (m *Model) fitLinear(records []Record, idx []int, labels, classes []string, values, weights []float64, cfg Config) error {
+	train, err := m.set(records, idx, labels, classes, values, weights)
 	if err != nil {
 		return err
 	}
@@ -339,8 +362,13 @@ func (m *Model) fitLinear(records []Record, idx []int, labels, classes []string,
 }
 
 // set encodes the records with the given indices as a data set with the
-// model's task and, for classification, the given labels in their order.
-func (m *Model) set(records []Record, idx []int, labels, classes []string, values []float64) (*learn.Set, error) {
+// model's task and, for classification, the given labels in their order,
+// with the weights of the records unless weights is nil or they are all 0
+// (a validation part of records of weight 0 then counts every record once).
+func (m *Model) set(records []Record, idx []int, labels, classes []string, values, weights []float64) (*learn.Set, error) {
+	if weights != nil && !slices.ContainsFunc(idx, func(i int) bool { return weights[i] > 0 }) {
+		weights = nil
+	}
 	s := learn.NewSet(m.Task)
 	for _, l := range labels {
 		if err := s.AddClass(l); err != nil {
@@ -355,6 +383,12 @@ func (m *Model) set(records []Record, idx []int, labels, classes []string, value
 		sample := learn.NewClassificationSample(x, classes[i])
 		if m.Task == nn.Regression {
 			sample = learn.NewRegressionSample(x, values[i])
+		}
+		if weights != nil {
+			sample.Weight = weights[i]
+			if sample.Weight == 0 {
+				sample.Weight = math.SmallestNonzeroFloat64 // 0 would mean 1
+			}
 		}
 		if err := s.Add(sample); err != nil {
 			return nil, fmt.Errorf("model: record %d: %w", i, err)
@@ -379,6 +413,9 @@ func columns(records []Record, cfg Config) ([]Column, error) {
 			return nil, fmt.Errorf("model: ignored column %q not found", n)
 		}
 	}
+	if cfg.Weight != "" && !names[cfg.Weight] {
+		return nil, fmt.Errorf("model: weight column %q not found", cfg.Weight)
+	}
 	for n := range cfg.Kinds {
 		if !names[n] {
 			return nil, fmt.Errorf("model: column %q in Kinds not found", n)
@@ -391,7 +428,7 @@ func columns(records []Record, cfg Config) ([]Column, error) {
 	}
 	var cols []Column
 	for n := range names {
-		if n == cfg.Target || slices.Contains(cfg.Ignore, n) {
+		if n == cfg.Target || n == cfg.Weight || slices.Contains(cfg.Ignore, n) {
 			continue
 		}
 		c, err := DetectColumn(records, n, cfg)
@@ -670,4 +707,67 @@ func (m *Model) fitScaler(records []Record, idx []int, cfg Config) error {
 	}
 	m.Scaler = sc
 	return nil
+}
+
+// recordWeights returns the weight of every record from Config.Weight and
+// Config.ClassWeights, or nil if neither is set.
+func recordWeights(records []Record, classes, labels []string, cfg Config) ([]float64, error) {
+	if cfg.Weight == "" && cfg.ClassWeights == nil {
+		return nil, nil
+	}
+	if cfg.ClassWeights != nil && cfg.Task != nn.Classification {
+		return nil, errors.New("model: ClassWeights need classification")
+	}
+	for l, w := range cfg.ClassWeights {
+		if !slices.Contains(labels, l) {
+			return nil, fmt.Errorf("model: class %q in ClassWeights not found", l)
+		}
+		if !(w >= 0) || math.IsInf(w, 0) {
+			return nil, fmt.Errorf("model: weight %v of class %q must be finite and not negative", w, l)
+		}
+	}
+	weights := make([]float64, len(records))
+	var total float64
+	for i, r := range records {
+		w := 1.0
+		if cfg.Weight != "" {
+			s := strings.TrimSpace(r[cfg.Weight])
+			v, ok := parseNumber(s)
+			if !ok || !(v >= 0) || math.IsInf(v, 0) {
+				return nil, fmt.Errorf("model: record %d: %w: weight %q must be a number of at least 0", i, ErrInvalid, s)
+			}
+			w = v
+		}
+		if cw, ok := cfg.ClassWeights[classes[i]]; ok {
+			w *= cw
+		}
+		weights[i] = w
+		total += w
+	}
+	if total == 0 {
+		return nil, errors.New("model: every record has the weight 0")
+	}
+	return weights, nil
+}
+
+// BalancedWeights returns class weights for Config.ClassWeights that make
+// every class count as much as the others: the number of records divided
+// by the number of classes and by the number of records of the class. Two
+// classes of 900 and 100 records get 0.56 and 5.
+func BalancedWeights(records []Record, target string) map[string]float64 {
+	counts := map[string]int{}
+	for _, r := range records {
+		if v := strings.TrimSpace(r[target]); v != "" {
+			counts[v]++
+		}
+	}
+	n := 0
+	for _, c := range counts {
+		n += c
+	}
+	out := make(map[string]float64, len(counts))
+	for l, c := range counts {
+		out[l] = float64(n) / float64(len(counts)*c)
+	}
+	return out
 }

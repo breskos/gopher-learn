@@ -101,6 +101,18 @@ gap itself. The model stores the fill values and applies them when it
 predicts. Without Impute, a column whose values have gaps stays text, so data
 that trained before still trains. Missing text is always allowed.
 
+# Weights, calibration and threshold
+
+[Config.Weight] names a column with the weight of every record and
+[Config.ClassWeights] weights the classes; [BalancedWeights] makes every
+class count as much as the others. [TrainCalibrated] maps the scores of a
+classifier to probabilities with Platt scaling or isotonic regression
+([Calibration]), learned from out-of-fold predictions; [FitCalibration] fits
+one on predictions you have. [ChooseThreshold] chooses the decision threshold
+of a binary classifier for a [ThresholdGoal] such as at most 1 % false
+alarms; set it as [Model.Threshold]. The model applies calibration and
+threshold when it predicts and saves them.
+
 # Predictions
 
 [Model.Predict] returns a [Prediction]: the label and the score of every

@@ -69,6 +69,7 @@ func FitLogistic(set *learn.Set, cfg LogisticConfig) (*Logistic, error) {
 		return nil, err
 	}
 	n, d, k := set.Len(), set.InputSize(), len(set.Labels)
+	_, total := weights(set)
 	z := make([]float64, n*d)
 	for i, s := range set.Samples {
 		for j, v := range s.Vector {
@@ -105,13 +106,14 @@ func FitLogistic(set *learn.Set, cfg LogisticConfig) (*Logistic, error) {
 					p[c] = math.Exp(p[c] - m)
 					sum += p[c]
 				}
-				y := set.Samples[i].Class
-				loss -= math.Log(max(p[y]/sum, 1e-300))
+				y, sw := set.Samples[i].Class, set.Samples[i].W()
+				loss -= sw * math.Log(max(p[y]/sum, 1e-300))
 				for c := range k {
 					r := p[c] / sum
 					if c == y {
 						r--
 					}
+					r *= sw
 					gw := g[c*stride : c*stride+d]
 					for j, xv := range x {
 						gw[j] += r * xv
@@ -129,7 +131,7 @@ func FitLogistic(set *learn.Set, cfg LogisticConfig) (*Logistic, error) {
 				grad[i] += v
 			}
 		}
-		inv := 1 / float64(n)
+		inv := 1 / total
 		loss *= inv
 		for i := range grad {
 			grad[i] *= inv

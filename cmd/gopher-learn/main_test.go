@@ -346,6 +346,16 @@ func TestAuto(t *testing.T) {
 		"-task", "classification", "-metric", "macro-f1", "-out", filepath.Join(dir, "c.json")); err != nil || !strings.Contains(out, "macro-f1") {
 		t.Fatalf("classification: %v\n%s", err, out)
 	}
+	// calibration with Platt scaling only, and a decision threshold
+	if out, err = cli(t, "auto", data, "-target", "class", "-ignore", "id,y", "-comma", ";", "-learners", "linear", "-folds", "3",
+		"-task", "classification", "-calibration", "platt", "-threshold", "max-f1", "-out", filepath.Join(dir, "p.json")); err != nil ||
+		!strings.Contains(out, "with Platt scaling") || strings.Contains(out, "isotonic") || !strings.Contains(out, "threshold:") {
+		t.Fatalf("calibration and threshold: %v\n%s", err, out)
+	}
+	if out, err = cli(t, "auto", data, "-target", "class", "-ignore", "id,y", "-comma", ";", "-learners", "linear", "-folds", "3",
+		"-task", "classification", "-calibration", "none", "-out", filepath.Join(dir, "p.json")); err != nil || strings.Contains(out, "calibration:") {
+		t.Fatalf("no calibration: %v\n%s", err, out)
+	}
 	// no model meets the limits: the report is printed anyway
 	out, err = cli(t, "auto", data, "-target", "y", "-ignore", "id,class", "-comma", ";", "-learners", "linear", "-folds", "3", "-max-size", "10", "-task", "regression")
 	if err == nil || !strings.Contains(out, "larger than MaxSize") {
@@ -358,6 +368,9 @@ func TestAuto(t *testing.T) {
 		"size":        {"auto", data, "-target", "y", "-max-size", "big"},
 		"metric":      {"auto", data, "-target", "y", "-metric", "fun"},
 		"learner":     {"auto", data, "-target", "y", "-learners", "forest"},
+		"calibration": {"auto", data, "-target", "y", "-calibration", "sigmoid"},
+		"threshold":   {"auto", data, "-target", "y", "-threshold", "max-recall"},
+		"positive":    {"auto", data, "-target", "y", "-positive", "yes"},
 		"no file":     {"auto", filepath.Join(dir, "none.csv"), "-target", "y"},
 		"no argument": {"auto", "-target", "y"},
 	} {

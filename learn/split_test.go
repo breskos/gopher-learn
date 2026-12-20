@@ -136,3 +136,95 @@ func TestKFoldErrors(t *testing.T) {
 		}
 	}
 }
+
+// values returns the targets of a regression set, which the tests set to
+// the index of the sample.
+func values(s *Set) []int {
+	out := make([]int, s.Len())
+	for i, sm := range s.Samples {
+		out[i] = int(sm.Value)
+	}
+	return out
+}
+
+func indexSet(n int) *Set {
+	s := NewSet(nn.Regression)
+	for i := range n {
+		if err := s.Add(NewRegressionSample([]float64{float64(i)}, float64(i))); err != nil {
+			panic(err)
+		}
+	}
+	return s
+}
+
+func TestTimeFolds(t *testing.T) {
+	// 12 samples, 3 folds: blocks of 3, fold f trains on blocks 0..f
+	folds, err := indexSet(12).TimeFolds(3, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []struct{ train, test string }{
+		{"[0 1 2]", "[3 4 5]"},
+		{"[0 1 2 3 4 5]", "[6 7 8]"},
+		{"[0 1 2 3 4 5 6 7 8]", "[9 10 11]"},
+	}
+	for f, w := range want {
+		if got := fmt.Sprint(values(folds[f].Train)); got != w.train {
+			t.Errorf("fold %d trains on %s, want %s", f, got, w.train)
+		}
+		if got := fmt.Sprint(values(folds[f].Test)); got != w.test {
+			t.Errorf("fold %d tests on %s, want %s", f, got, w.test)
+		}
+	}
+	// with a gap of 2 the two samples before every test block are left out
+	folds, err = indexSet(12).TimeFolds(3, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for f, w := range []string{"[0]", "[0 1 2 3]", "[0 1 2 3 4 5 6]"} {
+		if got := fmt.Sprint(values(folds[f].Train)); got != w {
+			t.Errorf("gap: fold %d trains on %s, want %s", f, got, w)
+		}
+	}
+	// uneven sizes: every sample after block 0 is tested exactly once, and
+	// no training sample comes after a test sample
+	folds, err = indexSet(23).TimeFolds(5, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tested := map[int]int{}
+	for f, fold := range folds {
+		tr, te := values(fold.Train), values(fold.Test)
+		if tr[len(tr)-1] >= te[0]-1 {
+			t.Errorf("fold %d: training ends at %d, test starts at %d", f, tr[len(tr)-1], te[0])
+		}
+		for _, v := range te {
+			tested[v]++
+		}
+	}
+	for i := 23 / 6; i < 23; i++ {
+		if tested[i] != 1 {
+			t.Errorf("sample %d tested %d times", i, tested[i])
+		}
+	}
+	for _, c := range []struct{ n, k, gap int }{{12, 1, 0}, {12, 3, -1}, {5, 5, 0}, {12, 3, 3}} {
+		if _, err := indexSet(c.n).TimeFolds(c.k, c.gap); err == nil {
+			t.Errorf("%+v accepted", c)
+		}
+	}
+}
+
+func TestSplitOrdered(t *testing.T) {
+	a, b, err := indexSet(10).SplitOrdered(0.8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(values(a)) != "[0 1 2 3 4 5 6 7]" || fmt.Sprint(values(b)) != "[8 9]" {
+		t.Errorf("split %v %v", values(a), values(b))
+	}
+	for _, r := range []float64{0, 1, 0.01} {
+		if _, _, err := indexSet(10).SplitOrdered(r); err == nil {
+			t.Errorf("ratio %v accepted", r)
+		}
+	}
+}

@@ -51,8 +51,10 @@ model's metadata ("labels", "features", "gopher-learn").
 
 # Precision
 
-Tree thresholds are rounded down to the next float32, so for float32 inputs
-every split decides exactly as in Go. The tests compare every exported model
+Tree thresholds are values of the training data, rounded to the nearest
+float32 as the inputs are: an input equal to a threshold, or below it, takes
+the branch it takes in Go, and so does every input more than half a float32
+step above it. The tests compare every exported model
 with the Go model, and CI runs every export through the ONNX checker and
 ONNX Runtime. On the command line: "gopher-learn export model.json -out
 model.onnx".

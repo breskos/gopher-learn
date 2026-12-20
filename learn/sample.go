@@ -23,6 +23,19 @@ type Sample struct {
 	Class int `json:"class"`
 	// Value is the target value (regression).
 	Value float64 `json:"value,omitempty"`
+	// Weight is how much the sample counts in training, relative to the
+	// others: 2 counts it like two copies, 0.5 like half a sample. Zero
+	// means 1, so sets without weights train as before. gbdt, linear and
+	// nn.Fit (through Set.Data) use it.
+	Weight float64 `json:"weight,omitempty"`
+}
+
+// W returns the weight of the sample: Weight, or 1 if it is zero.
+func (s *Sample) W() float64 {
+	if s.Weight == 0 {
+		return 1
+	}
+	return s.Weight
 }
 
 // NewClassificationSample creates a sample for classification.

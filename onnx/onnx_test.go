@@ -9,6 +9,8 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -214,6 +216,86 @@ func cases(t testing.TB) []exported {
 			out = append(out, e)
 		}
 	}
+
+	// calibrated models, some with a decision threshold; three classes too
+	three := func(n int, seed uint64) []model.Record {
+		rs := records(n, seed)
+		for _, r := range rs {
+			if a, _ := strconv.ParseFloat(r["area"], 64); a > 80 && a < 120 {
+				r["buys"] = "maybe"
+			}
+		}
+		return rs
+	}
+	// steps set by hand: points that share a score (a jump), and functions
+	// that are 0 everywhere, where every class gets 1/3
+	hand := model.Steps{X: []float64{0.1, 0.3, 0.3, 0.6, 0.6, 0.6, 0.9}, Y: []float64{0.05, 0.2, 0.5, 0.55, 0.7, 0.8, 0.95}}
+	zero := model.Steps{X: []float64{0.5}, Y: []float64{0}}
+	for _, c := range []struct {
+		name      string
+		learner   model.Learner
+		records   []model.Record
+		method    model.CalibrationMethod
+		keep      bool
+		threshold *model.Threshold
+		steps     []model.Steps
+	}{
+		{"model-trees-platt-threshold", model.Trees, records(600, 15), model.Platt, false, &model.Threshold{Positive: "yes", Value: -1}, nil},
+		{"model-linear-platt-keep-threshold-no", model.Linear, records(600, 16), model.Platt, true, &model.Threshold{Positive: "no", Value: 0.8}, nil},
+		{"model-network-platt-3-classes", model.Network, three(600, 17), model.Platt, false, nil, nil},
+		{"model-trees-platt-3-classes-keep", model.Trees, three(600, 18), model.Platt, true, nil, nil},
+		{"model-trees-isotonic-threshold", model.Trees, records(600, 20), model.Isotonic, false, &model.Threshold{Positive: "yes", Value: -1}, nil},
+		{"model-linear-isotonic", model.Linear, records(600, 21), model.Isotonic, false, nil, nil},
+		{"model-network-isotonic-keep", model.Network, records(600, 22), model.Isotonic, true, nil, nil},
+		{"model-network-isotonic-3-classes", model.Network, three(600, 23), model.Isotonic, false, nil, nil},
+		{"model-trees-isotonic-3-classes-keep", model.Trees, three(600, 24), model.Isotonic, true, nil, nil},
+		{"model-linear-isotonic-jumps-3-classes", model.Linear, three(600, 25), model.Isotonic, false, nil, []model.Steps{hand, hand, hand}},
+		{"model-linear-isotonic-zero-3-classes", model.Linear, three(600, 26), model.Isotonic, false, nil, []model.Steps{zero, zero, zero}},
+	} {
+		m, err := model.TrainCalibrated(ctx, c.records, model.Config{
+			Target: "buys", Ignore: []string{"price"}, Learner: c.learner, Hidden: []int{8},
+			Fit: nn.FitConfig{Epochs: 20}, Rand: rand.New(rand.NewPCG(19, 19)),
+		}, model.CalibrationConfig{Method: c.method, Folds: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Calibration.KeepLabels, m.Threshold = c.keep, c.threshold
+		if c.steps != nil {
+			m.Calibration.Isotonic = c.steps
+		}
+		if c.threshold != nil && c.threshold.Value < 0 {
+			// halfway between the 75th percentile of the scores and the next
+			// higher one: some labels move, and none is so close to the
+			// threshold that float32 cannot tell them apart
+			var ys []float64
+			for _, x := range inputs(20) {
+				p, _ := m.Predict(model.Record{"area": fmt.Sprint(x[0]), "rooms": fmt.Sprint(x[1])})
+				ys = append(ys, p.Scores[c.threshold.Positive])
+			}
+			slices.Sort(ys)
+			q, next := ys[3*len(ys)/4], 1.0
+			for _, y := range ys {
+				if y > q {
+					next = min(next, y)
+				}
+			}
+			c.threshold.Value = (q + next) / 2
+		}
+		e := exported{name: c.name, onnx: export(t, func(b *bytes.Buffer) error { return Model(b, m) }), inputs: inputs(20), output: "probabilities"}
+		e.want = func(x []float64) ([]float64, int) {
+			p, err := m.Predict(model.Record{"area": fmt.Sprint(x[0]), "rooms": fmt.Sprint(x[1])})
+			if err != nil {
+				t.Fatal(err)
+			}
+			labels := m.Labels()
+			ps := make([]float64, len(labels))
+			for i, l := range labels {
+				ps[i] = p.Scores[l]
+			}
+			return ps, slices.Index(labels, p.Label)
+		}
+		out = append(out, e)
+	}
 	return out
 }
 
@@ -255,6 +337,18 @@ func TestExports(t *testing.T) {
 						t.Fatalf("row %d: label %d, want %d (%v)", r, l.ints[r], label, want)
 					}
 				}
+			}
+			if strings.Contains(c.name, "threshold") {
+				moved := 0
+				for _, x := range c.inputs {
+					if p, label := c.want(x); label != nn.ArgMax(p) {
+						moved++
+					}
+				}
+				if moved == 0 {
+					t.Fatal("the threshold changes no label of the inputs")
+				}
+				t.Logf("%s: the threshold changes %d of %d labels", c.name, moved, len(c.inputs))
 			}
 			t.Logf("%s: largest relative difference %.2g", c.name, worst)
 			if worst > 1e-4 {
@@ -368,9 +462,60 @@ func TestErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if float32Below(0.1) > 0.1 || float64(float32Below(0.5)) != 0.5 {
-		t.Fatal("float32Below")
+}
+
+// TestTreeThresholdsOnData checks inputs that equal a split threshold. The
+// thresholds of trees are values of the training data, such as amounts with
+// two decimals; the same values as float32 must take the same branch as in
+// Go, and so must the values next to them.
+func TestTreeThresholdsOnData(t *testing.T) {
+	rng := rand.New(rand.NewPCG(8, 8))
+	set := learn.NewSet(nn.Classification)
+	_ = set.AddClass("a")
+	_ = set.AddClass("b")
+	for range 2000 {
+		x := []float64{math.Round(rng.ExpFloat64()*6000) / 100, math.Round(rng.Float64()*1000) / 100}
+		label := "a"
+		if x[0]+3*x[1]+20*rng.NormFloat64() > 70 {
+			label = "b"
+		}
+		_ = set.Add(learn.NewClassificationSample(x, label))
 	}
+	m, err := gbdt.Fit(set, gbdt.Config{Trees: 40, MaxDepth: 4, Workers: 1, Seed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	if err := GBDT(&b, m); err != nil {
+		t.Fatal(err)
+	}
+	// every threshold, the values 0.01 below and above it, in both features
+	var inputs [][]float64
+	for _, tr := range m.Trees {
+		for n, f := range tr.Feature {
+			if f < 0 {
+				continue
+			}
+			for _, d := range []float64{-0.01, 0, 0.01} {
+				x := []float64{40, 5}
+				x[f] = tr.Threshold[n] + d
+				inputs = append(inputs, x)
+			}
+		}
+	}
+	got := decodeModel(t, b.Bytes()).run(t, inputs)["probabilities"]
+	for r, x := range inputs {
+		want, err := m.Probabilities(x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for j := range want {
+			if d := math.Abs(got.row(r)[j] - want[j]); d > 1e-5 {
+				t.Fatalf("input %v: onnx %v, go %v", x, got.row(r), want)
+			}
+		}
+	}
+	t.Logf("%d inputs on and next to the thresholds agree", len(inputs))
 }
 
 // TestUnitFamily exports a model whose column mixes g and kg: the graph

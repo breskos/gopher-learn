@@ -71,6 +71,10 @@ type Config struct {
 	Target string
 	// Task is detected from the target unless it is set.
 	Task Task
+	// Weight names a column with a weight per record (see
+	// model.Config.Weight); it is not an input. The scores of the
+	// comparison are not weighted.
+	Weight string
 	// Ignore lists columns that are not inputs. IDs (text without spaces
 	// whose values are almost all different, or running numbers) and
 	// columns with a single value are left out without an entry, unless
@@ -118,6 +122,19 @@ type Config struct {
 
 	// Folds is the number of cross-validation folds. Default 5.
 	Folds int
+	// TimeColumn puts the records in time order by a date column, so the
+	// folds have growing windows: every model is scored on records after
+	// the ones it trained on, as it will be used. Random folds on such data
+	// learn from the future and overestimate the score. Without an entry,
+	// Fit uses the only input column that is a date with a calendar day
+	// (not only a time of day) and has no gaps; "-" turns time order off.
+	// The column may be in Ignore: it then orders the records without
+	// being an input. Report.Profile.Time names the column used.
+	TimeColumn string
+	// Gap leaves out the records of this period before every test part of
+	// the folds in time order, for targets that are known only some time
+	// after the inputs (a payment default after 90 days).
+	Gap time.Duration
 	// Workers is the number of trainings run at the same time. Zero uses
 	// GOMAXPROCS. The scores do not depend on it.
 	Workers int
@@ -138,6 +155,20 @@ type Config struct {
 	// it is more than one standard deviation better and meets the limits
 	// and the goal. Default 12; negative turns the tuning off.
 	Trials int
+	// Calibration selects how Fit calibrates the scores of a classifier
+	// (see model.Calibration). By default it tries Platt scaling and
+	// isotonic regression and uses the better one if it lowers the log
+	// loss of the out-of-fold predictions of the winner by more than 1 %;
+	// CalibratePlatt or CalibrateIsotonic tries only that method,
+	// CalibrateNone keeps the scores. Report.Calibration says what was
+	// compared and done.
+	Calibration Calibrate
+	// Threshold, if set, chooses the decision threshold of a binary
+	// classifier on the out-of-fold predictions of the winner, after
+	// calibration, for a goal such as "at most 1 % false alarms" (see
+	// model.ThresholdGoal); Report.Threshold shows it with its precision
+	// and recall.
+	Threshold *model.ThresholdGoal
 }
 
 // ErrNoModel is returned when no candidate meets the limits or every
@@ -160,6 +191,12 @@ func (c Config) withDefaults() (Config, error) {
 		return c, errors.New("auto: limits must not be negative")
 	case c.Folds == 1 || c.Folds < 0:
 		return c, fmt.Errorf("auto: need at least 2 folds, got %d", c.Folds)
+	case c.Gap < 0:
+		return c, fmt.Errorf("auto: negative gap %v", c.Gap)
+	case c.Calibration < CalibrateBest || c.Calibration > CalibrateNone:
+		return c, fmt.Errorf("auto: invalid calibration %v", c.Calibration)
+	case c.TimeColumn != "" && c.TimeColumn == c.Target:
+		return c, errors.New("auto: the time column is the target")
 	}
 	for n, t := range c.Encodings {
 		if _, err := encoders.NewModel(t); err != nil && t != encoders.Automatic {
@@ -173,6 +210,12 @@ func (c Config) withDefaults() (Config, error) {
 		if _, err := model.ParseLearner(l.String()); err != nil {
 			return c, fmt.Errorf("auto: invalid learner %v", l)
 		}
+	}
+	if c.Weight != "" {
+		if c.Weight == c.Target {
+			return c, errors.New("auto: the weight column is the target")
+		}
+		c.Ignore = append(slices.Clone(c.Ignore), c.Weight)
 	}
 	if c.Tolerance == 0 {
 		c.Tolerance = defaultTolerance
@@ -206,6 +249,10 @@ func Fit(ctx context.Context, records []model.Record, cfg Config) (*model.Model,
 	if err != nil {
 		return nil, nil, err
 	}
+	times, err := timeOrder(records, &p, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
 	cfg.Ignore = slices.Clone(cfg.Ignore)
 	for _, c := range p.Ignored {
 		cfg.Ignore = append(cfg.Ignore, c.Name)
@@ -215,6 +262,10 @@ func Fit(ctx context.Context, records []model.Record, cfg Config) (*model.Model,
 		metric = defaultMetric(p)
 	}
 	s := newSearch(records, groups, cfg, p, metric)
+	if p.Imbalanced() {
+		s.balance(model.BalancedWeights(records, cfg.Target))
+	}
+	s.setTimes(times)
 	rep := &Report{Profile: p, Metric: metric.Name, Higher: metric.Higher, Goal: cfg.Goal, Folds: cfg.Folds, Winner: -1, Best: -1}
 	searchCtx := ctx
 	if cfg.Budget > 0 {
@@ -233,6 +284,8 @@ func Fit(ctx context.Context, records []model.Record, cfg Config) (*model.Model,
 	s.measure()
 	s.choose(rep)
 	s.tune(searchCtx, rep)
+	cal, calibrated := s.calibrate(rep)
+	th := s.threshold(rep, calibrated)
 	rep.Results = s.results
 	if rep.Winner < 0 {
 		rep.Duration = time.Since(start)
@@ -249,5 +302,6 @@ func Fit(ctx context.Context, records []model.Record, cfg Config) (*model.Model,
 	if err != nil {
 		return nil, rep, fmt.Errorf("auto: training %s on all records: %w", w.name, err)
 	}
+	m.Calibration, m.Threshold = cal, th
 	return m, rep, nil
 }

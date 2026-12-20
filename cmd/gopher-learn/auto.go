@@ -46,11 +46,17 @@ func autoCmd(args []string, stdout, stderr io.Writer) error {
 	maxLatency := fs.Duration("max-latency", 0, "longest time per prediction, e.g. 5us")
 	maxTrain := fs.Duration("max-train", 0, "longest training time on all rows, e.g. 30s")
 	tolerance := fs.Float64("tolerance", 0.01, "goals speed and size: how much worse than the best score counts as about as good (0.01 = 1 %)")
-	metric := fs.String("metric", "", "accuracy, macro-f1, balanced-accuracy, macro-auc, log-loss, rmse, mae or r2; default chosen from the data")
+	metric := fs.String("metric", "", "accuracy, macro-f1, balanced-accuracy, macro-auc, log-loss, brier, rmse, mae or r2; default chosen from the data")
 	learners := fs.String("learners", "", "comma-separated learners that compete: linear, trees, network, ensemble (voting and stacking of the best of the others); default all")
 	trials := fs.Int("trials", 12, "configurations tried around the winner after the choice; -1 turns the tuning off")
 	folds := fs.Int("folds", 5, "number of cross-validation folds")
+	timeCol := fs.String("time", "", "date column that puts the rows in time order, so every fold is scored on rows after the ones it trained on; default the only date column, - for random folds")
+	gap := fs.Duration("gap", 0, "with folds in time order: period before every test part left out of its training, e.g. 720h for a target known 30 days later")
 	seed := fs.Uint64("seed", 1, "random seed; the same seed gives the same choice")
+	weight := fs.String("weight", "", "column with the weight of every row (not an input); rows of weight 2 count twice")
+	calibration := fs.String("calibration", "best", "calibration of a classifier's scores: best (Platt scaling or isotonic regression, whichever lowers the log loss more), platt, isotonic or none")
+	threshold := fs.String("threshold", "", "decision threshold of a binary classifier: max-f1, max-balanced-accuracy, min-precision=0.9, max-false-positive-rate=0.01 or min-cost=1:5 (cost of a false alarm : of a missed positive)")
+	positive := fs.String("positive", "", "with -threshold: the class to find, e.g. fraud; default the rarer class")
 	sep := fs.String("comma", ",", "field delimiter of the CSV file")
 	lv := levelsFlag(fs)
 	pos, err := parse(fs, args, 1)
@@ -61,9 +67,21 @@ func autoCmd(args []string, stdout, stderr io.Writer) error {
 		fs.Usage()
 		return errors.New("-target is required")
 	}
+	var goalTh *model.ThresholdGoal
+	if *threshold != "" {
+		g, err := parseThreshold(*threshold)
+		if err != nil {
+			return err
+		}
+		g.Positive = *positive
+		goalTh = &g
+	} else if *positive != "" {
+		return errors.New("-positive needs -threshold")
+	}
 	cfg := auto.Config{
 		Target: *target, Ignore: list(*ignore), Budget: *budget, MaxLatency: *maxLatency, MaxTrainTime: *maxTrain,
-		Tolerance: *tolerance, Folds: *folds, Seed: *seed, Levels: lv, Trials: *trials,
+		Tolerance: *tolerance, Folds: *folds, Seed: *seed, Levels: lv, Trials: *trials, TimeColumn: *timeCol, Gap: *gap,
+		Weight: *weight, Threshold: goalTh,
 		OnResult: func(r auto.Result) {
 			_, _ = fmt.Fprintf(stderr, "  %-10s %6d rows  %.4g\n", r.Name, r.Rows, r.Mean)
 		},
@@ -72,6 +90,9 @@ func autoCmd(args []string, stdout, stderr io.Writer) error {
 		},
 	}
 	if cfg.Goal, err = auto.ParseGoal(*goal); err != nil {
+		return err
+	}
+	if cfg.Calibration, err = auto.ParseCalibrate(*calibration); err != nil {
 		return err
 	}
 	switch *task {
@@ -117,4 +138,41 @@ func autoCmd(args []string, stdout, stderr io.Writer) error {
 	}
 	_, err = fmt.Fprintf(stdout, "\nsaved %s (%v)\n", *out, m.Learner())
 	return err
+}
+
+// parseThreshold reads the -threshold flag: an objective, with a value
+// after "=" for min-precision and max-false-positive-rate, and two costs
+// "a:b" for min-cost.
+func parseThreshold(s string) (model.ThresholdGoal, error) {
+	name, value, hasValue := strings.Cut(s, "=")
+	o, err := model.ParseObjective(name)
+	if err != nil {
+		return model.ThresholdGoal{}, err
+	}
+	g := model.ThresholdGoal{Objective: o}
+	switch o {
+	case model.MinPrecision, model.MaxFalsePositiveRate:
+		if !hasValue {
+			return g, fmt.Errorf("-threshold %s needs a value, e.g. %s=0.9", name, name)
+		}
+		if g.Value, err = strconv.ParseFloat(value, 64); err != nil {
+			return g, fmt.Errorf("-threshold %s: %w", name, err)
+		}
+	case model.MinCost:
+		fp, fn, ok := strings.Cut(value, ":")
+		if !ok {
+			return g, errors.New("-threshold min-cost needs two costs, e.g. min-cost=1:5")
+		}
+		if g.CostFalsePositive, err = strconv.ParseFloat(fp, 64); err == nil {
+			g.CostFalseNegative, err = strconv.ParseFloat(fn, 64)
+		}
+		if err != nil {
+			return g, fmt.Errorf("-threshold min-cost: %w", err)
+		}
+	default:
+		if hasValue {
+			return g, fmt.Errorf("-threshold %s takes no value", name)
+		}
+	}
+	return g, nil
 }

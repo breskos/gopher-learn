@@ -78,6 +78,10 @@ func (s *search) ensembles() {
 			r.Status, c.desc = "not among the learners", "ensemble of the best of every learner"
 		case len(members) < 2:
 			r.Status, c.desc = "needs finished candidates of two kinds of learners", "ensemble of the best of every learner"
+		case method == model.Stacking && s.times != nil:
+			// the meta model of a fold would have to learn from the folds
+			// after it
+			r.Status = "not with folds in time order"
 		default:
 			var err error
 			if m, err = s.scoreEnsemble(&c, &r, rows); err != nil {
@@ -90,8 +94,9 @@ func (s *search) ensembles() {
 		s.cands = append(s.cands, c)
 		s.results = append(s.results, r)
 		s.models = append(s.models, m)
-		s.oof = append(s.oof, nil)
-		s.oofFolds = append(s.oofFolds, nil)
+		s.oof = append(s.oof, c.oof)
+		s.oofFolds = append(s.oofFolds, c.oofFolds)
+		c.oof, c.oofFolds = nil, nil
 	}
 }
 
@@ -162,6 +167,7 @@ func (s *search) scoreEnsemble(c *candidate, r *Result, rows int) (*model.Model,
 	}
 	start := time.Now()
 	r.Scores = make([]float64, len(fs))
+	oof := make([][]model.Prediction, len(fs))
 	for f := range fs {
 		e := final.Ensemble
 		if c.method == model.Stacking {
@@ -175,6 +181,7 @@ func (s *search) scoreEnsemble(c *candidate, r *Result, rows int) (*model.Model,
 		}
 		test, member := recs(f), preds(f)
 		out := make([]model.Prediction, len(test))
+		oof[f] = out
 		for j := range test {
 			p := make([]model.Prediction, len(c.members))
 			for k := range c.members {
@@ -193,6 +200,7 @@ func (s *search) scoreEnsemble(c *candidate, r *Result, rows int) (*model.Model,
 	r.TrainTime += time.Since(start) / time.Duration(len(fs))
 	r.Rows = rows
 	r.Mean, r.Std = meanStd(r.Scores)
+	c.oof, c.oofFolds = oof, fs
 	return final, nil
 }
 

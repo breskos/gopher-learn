@@ -156,6 +156,36 @@ Flags:
     standard deviation better. The report shows the score before and
     after. -1 turns this off.
   - -folds 5: the number of cross-validation folds.
+  - -time column: the date column that puts the rows in time order, so
+    every fold trains on the past and is scored on the rows after it, as
+    the model will be used. Without it, auto uses the only input column
+    that is a date with a day and has no gaps and says so in the report;
+    -time - turns it off. Random folds on data in time order learn from
+    the future and look better than they are.
+  - -gap 0: with folds in time order, the period before every test part
+    that is left out of its training, for targets that are known only
+    later, e.g. -gap 720h for a payment default after 30 days.
+  - -weight column: the weight of every row, e.g. an amount or how much
+    a row is to be trusted; a row of weight 2 counts as two rows, 0 as
+    none. The column is not an input. For an imbalanced target auto also
+    tries every candidate with balanced class weights (the "+w" rows of
+    the report).
+  - -calibration method: how auto calibrates the scores of a classifier,
+    so that a score of 0.8 means about 80 %. best (the default) tries
+    Platt scaling and isotonic regression and uses the one that lowers
+    the log loss of the out-of-fold predictions more, if by more than
+    1 %; platt or isotonic tries only that method (platt is more robust
+    on a few hundred rows); none keeps the scores. The labels stay those
+    the search scored.
+  - -threshold goal: the decision threshold of a binary classifier,
+    chosen on the out-of-fold predictions: max-f1,
+    max-balanced-accuracy, min-precision=0.9 (the most positives found
+    with at least 90 % of the alarms right), max-false-positive-rate=0.01
+    (at most 1 % false alarms) or min-cost=1:5 (a missed positive costs
+    five times a false alarm). The report shows the threshold with its
+    precision and recall.
+  - -positive class: with -threshold, the class to find, e.g. fraud;
+    default the rarer class.
   - -task, -ignore, -levels, -out, -seed, -comma: as for train. The same
     seed gives the same choice on any number of cores.
 

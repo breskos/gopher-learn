@@ -248,7 +248,7 @@ func searchModels[C any](ctx context.Context, set *learn.Set, configs []C, cfg C
 		return nil, fmt.Errorf("tune: need at least 2 folds, got %d", cfg.Folds)
 	}
 	rng := rand.New(rand.NewPCG(cfg.Seed, cfg.Seed+1))
-	splits, err := set.KFold(cfg.Folds, rng)
+	splits, err := cfg.folds(set, rng)
 	if err != nil {
 		return nil, fmt.Errorf("tune: %w", err)
 	}
@@ -257,7 +257,7 @@ func searchModels[C any](ctx context.Context, set *learn.Set, configs []C, cfg C
 	for i, s := range splits {
 		parts[i] = part{train: s.Train, test: s.Test}
 		if val && cfg.Patience > 0 && s.Train.Len() >= 4 {
-			if parts[i].train, parts[i].val, err = s.Train.StratifiedSplit(1-cfg.ValidationRatio, rng); err != nil {
+			if parts[i].train, parts[i].val, err = cfg.holdOut(s.Train, rng); err != nil {
 				return nil, fmt.Errorf("tune: fold %d: %w", i, err)
 			}
 		}

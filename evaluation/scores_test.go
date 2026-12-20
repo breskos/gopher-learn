@@ -112,3 +112,45 @@ func TestEvaluateRecordsScores(t *testing.T) {
 		t.Fatalf("round trip: %v %+v", err, back)
 	}
 }
+
+func TestBrierAndReliability(t *testing.T) {
+	e := New(nn.Classification, []string{"a", "b"})
+	// (probability of b, actual): b at 0.9, 0.8, 0.3; a at 0.2, 0.7
+	for _, c := range []struct {
+		pb     float64
+		actual int
+	}{{0.9, 1}, {0.8, 1}, {0.3, 1}, {0.2, 0}, {0.7, 0}} {
+		if err := e.AddScores([]float64{1 - c.pb, c.pb}, c.actual); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// per prediction 2·(pb - y)²: 2·(0.01 + 0.04 + 0.49 + 0.04 + 0.49) / 5
+	if got, want := e.Brier(), 2*(0.01+0.04+0.49+0.04+0.49)/5; math.Abs(got-want) > 1e-12 {
+		t.Errorf("Brier %v, want %v", got, want)
+	}
+	rel := e.Reliability("b", 2)
+	// [0, 0.5): 0.3 (b), 0.2 (a); [0.5, 1): 0.9 (b), 0.8 (b), 0.7 (a)
+	want := []ReliabilityBin{{0, 0.5, 2, 0.25, 0.5}, {0.5, 1, 3, 0.8, 2.0 / 3}}
+	for i, w := range want {
+		r := rel[i]
+		if r.Low != w.Low || r.High != w.High || r.Count != w.Count || math.Abs(r.Predicted-w.Predicted) > 1e-12 || math.Abs(r.Observed-w.Observed) > 1e-12 {
+			t.Errorf("bin %d: %+v, want %+v", i, r, w)
+		}
+	}
+	// (2·0.25 + 3·(0.8 - 2/3)) / 5
+	if got, want := e.CalibrationError("b", 2), (2*0.25+3*(0.8-2.0/3))/5; math.Abs(got-want) > 1e-12 {
+		t.Errorf("calibration error %v, want %v", got, want)
+	}
+	if e.Reliability("c", 2) != nil || New(nn.Classification, []string{"a"}).Brier() != 0 || New(nn.Classification, []string{"a"}).CalibrationError("a", 5) != 0 {
+		t.Error("unknown class or no scores")
+	}
+	// scores that are not finite are left out
+	_ = e.AddScores([]float64{math.NaN(), 0.5}, 1)
+	_ = e.AddScores([]float64{0.5, math.Inf(1)}, 1)
+	if got := e.Reliability("b", 2); len(got) != 2 || got[0].Count+got[1].Count != 5 {
+		t.Errorf("with NaN: %+v", got)
+	}
+	if m, err := MetricByName("brier"); err != nil || m.Higher {
+		t.Errorf("metric %+v %v", m, err)
+	}
+}

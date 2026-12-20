@@ -111,12 +111,7 @@ func (s *search) encode(ctx context.Context, rep *Report) {
 			probeIdx = append(probeIdx, i)
 		}
 	}
-	groups := s.subset(min(s.profile.Rows, probeRows))
-	rows := 0
-	for _, g := range groups {
-		rows += len(g)
-	}
-	fs := folds(groups, s.cfg.Folds)
+	fs, rows := s.splits(min(s.profile.Rows, probeRows))
 	// text first: its encoding matters most for the other choices
 	order := make([]int, 0, len(s.profile.Columns))
 	for pass := range 2 {
@@ -168,7 +163,7 @@ func (s *search) encode(ctx context.Context, rep *Report) {
 			cand := probeIdx[j.probe]
 			mc := s.config(s.cands[cand], s.seed(-2-col, j.opt*len(probeIdx)+j.probe, j.fold), workers)
 			apply(mc.Kinds, mc.Encodings, c.Name, opts[j.opt])
-			out[j.opt][j.probe][j.fold] = s.trainConfig(ctx, mc, j.fold, fs, true)
+			out[j.opt][j.probe][j.fold] = s.trainConfig(ctx, mc, fs[j.fold], true)
 		})
 		for o, opt := range opts {
 			t := EncodingTrial{Encoding: opt.name, Mean: math.NaN()}

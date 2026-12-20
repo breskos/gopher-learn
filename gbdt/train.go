@@ -247,17 +247,20 @@ func newTrainer(set *learn.Set, cfg Config, m *Model, workers int) *trainer {
 // base returns the best constant score: the mean for regression, the log
 // odds or log priors of the classes for classification.
 func (t *trainer) base() []float64 {
-	n := float64(t.set.Len())
+	var n float64
+	for _, s := range t.set.Samples {
+		n += s.W()
+	}
 	if t.set.Task == nn.Regression {
 		var sum float64
 		for _, s := range t.set.Samples {
-			sum += s.Value
+			sum += s.W() * s.Value
 		}
 		return []float64{sum / n}
 	}
 	counts := make([]float64, len(t.m.Labels))
 	for _, s := range t.set.Samples {
-		counts[s.Class]++
+		counts[s.Class] += s.W()
 	}
 	clamp := func(p float64) float64 { return min(max(p, 1e-6), 1-1e-6) }
 	if t.k == 1 {
@@ -273,23 +276,25 @@ func (t *trainer) base() []float64 {
 
 // gradients computes the first and second derivatives of the loss with
 // respect to the scores: squared error for regression, cross-entropy with
-// the logistic or softmax link for classification.
+// the logistic or softmax link for classification, both multiplied by the
+// weight of the sample.
 func (t *trainer) gradients() {
 	samples := t.set.Samples
 	parallel(len(samples), t.workers, len(samples)*t.k*8, func(lo, hi int) {
 		p := make([]float64, t.k)
 		for i := lo; i < hi; i++ {
 			s := samples[i]
+			w := s.W()
 			switch {
 			case t.set.Task == nn.Regression:
-				t.gh[0][2*i], t.gh[0][2*i+1] = float32(t.scores[0][i]-s.Value), 1
+				t.gh[0][2*i], t.gh[0][2*i+1] = float32(w*(t.scores[0][i]-s.Value)), float32(w)
 			case t.k == 1:
 				q := sigmoid(t.scores[0][i])
 				y := 0.0
 				if s.Class == 1 {
 					y = 1
 				}
-				t.gh[0][2*i], t.gh[0][2*i+1] = float32(q-y), float32(max(q*(1-q), 1e-16))
+				t.gh[0][2*i], t.gh[0][2*i+1] = float32(w*(q-y)), float32(w*max(q*(1-q), 1e-16))
 			default:
 				for c := range p {
 					p[c] = t.scores[c][i]
@@ -300,38 +305,43 @@ func (t *trainer) gradients() {
 					if s.Class == c {
 						y = 1
 					}
-					t.gh[c][2*i], t.gh[c][2*i+1] = float32(q-y), float32(max(q*(1-q), 1e-16))
+					t.gh[c][2*i], t.gh[c][2*i+1] = float32(w*(q-y)), float32(w*max(q*(1-q), 1e-16))
 				}
 			}
 		}
 	})
 }
 
-// loss returns the mean loss of scores for a set.
+// loss returns the mean loss of scores for a set, weighted by the weights
+// of the samples.
 func loss(task nn.Task, k int, set *learn.Set, scores [][]float64) float64 {
-	var sum float64
+	var sum, total float64
 	p := make([]float64, k)
 	for i, s := range set.Samples {
+		var l float64
 		switch {
 		case task == nn.Regression:
 			d := scores[0][i] - s.Value
-			sum += d * d
+			l = d * d
 		case k == 1:
 			q := sigmoid(scores[0][i])
 			if s.Class == 1 {
-				sum -= math.Log(max(q, 1e-15))
+				l = -math.Log(max(q, 1e-15))
 			} else {
-				sum -= math.Log(max(1-q, 1e-15))
+				l = -math.Log(max(1-q, 1e-15))
 			}
 		default:
 			for c := range p {
 				p[c] = scores[c][i]
 			}
 			softmax(p)
-			sum -= math.Log(max(p[s.Class], 1e-15))
+			l = -math.Log(max(p[s.Class], 1e-15))
 		}
+		w := s.W()
+		sum += w * l
+		total += w
 	}
-	return sum / float64(set.Len())
+	return sum / total
 }
 
 func (t *trainer) run() {

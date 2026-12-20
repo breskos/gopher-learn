@@ -20,7 +20,7 @@ var Folders = []struct{ Name, Purpose string }{
 	{"text", "Short texts for the string encoders (encoders.New with dictionary, split dictionary or n-grams)."},
 	{"loading", "Edge cases for the loaders: delimiters, ignored columns, missing values and sparse LIBSVM files."},
 	{"benchmark", "Larger files for performance measurements."},
-	{"auto", "Raw records for auto.Fit and gopher-learn auto: each data set is won by a different model or hides dates, prices, levels, tags or lists of numbers in text. Load them with model.LoadRecords."},
+	{"auto", "Raw records for auto.Fit and gopher-learn auto: each data set is won by a different model, hides dates, prices, levels, tags or lists of numbers in text, needs folds in time order or has a rare class. Load them with model.LoadRecords."},
 }
 
 // All returns every data set, grouped by folder.

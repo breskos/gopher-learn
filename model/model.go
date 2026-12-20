@@ -217,6 +217,13 @@ type Model struct {
 	Linear   *linear.Regression `json:"linear,omitempty"`
 	Logistic *linear.Logistic   `json:"logistic,omitempty"`
 	Ensemble *Ensemble          `json:"ensemble,omitempty"`
+	// Calibration, if set, maps the class scores to calibrated
+	// probabilities when the model predicts (see TrainCalibrated).
+	Calibration *Calibration `json:"calibration,omitempty"`
+	// Threshold, if set, decides the label of a binary classifier: the
+	// positive class if its score, after calibration, is at least the
+	// threshold (see ChooseThreshold). The scores stay as they are.
+	Threshold *Threshold `json:"threshold,omitempty"`
 }
 
 // Learner returns the kind of learner that makes the predictions.
@@ -320,6 +327,24 @@ func (m *Model) width() (int, error) {
 // Validate checks that the parts of the model fit together, e.g. after
 // decoding.
 func (m *Model) Validate() error {
+	if err := m.validate(); err != nil {
+		return err
+	}
+	if (m.Calibration != nil || m.Threshold != nil) && m.Task != nn.Classification {
+		return errors.New("model: calibration and threshold need classification")
+	}
+	if m.Calibration != nil {
+		if err := m.Calibration.validate(m.labels()); err != nil {
+			return err
+		}
+	}
+	if m.Threshold != nil {
+		return m.Threshold.validate(m.labels())
+	}
+	return nil
+}
+
+func (m *Model) validate() error {
 	switch {
 	case m.learners() != 1:
 		return errors.New("model: needs exactly one of network, trees, linear or logistic regression, or an ensemble")
@@ -524,6 +549,27 @@ func (m *Model) Encode(r Record) ([]float64, error) {
 
 // Predict encodes a raw record and runs the learner.
 func (m *Model) Predict(r Record) (Prediction, error) {
+	p, err := m.predict(r)
+	if err != nil {
+		return p, err
+	}
+	if c := m.Calibration; c != nil {
+		if err := c.check(m.labels()); err != nil {
+			return Prediction{}, err
+		}
+		c.apply(&p)
+	}
+	if t := m.Threshold; t != nil {
+		if err := t.validate(m.labels()); err != nil {
+			return Prediction{}, err
+		}
+		t.apply(&p, m.labels())
+	}
+	return p, nil
+}
+
+// predict returns the prediction before calibration.
+func (m *Model) predict(r Record) (Prediction, error) {
 	if m.Ensemble != nil {
 		return m.Ensemble.predict(r)
 	}

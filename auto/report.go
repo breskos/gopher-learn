@@ -111,6 +111,11 @@ type Report struct {
 	// Tuning describes the second phase, which tunes the winner; nil if
 	// it was turned off or there is no winner.
 	Tuning *Tuning `json:"tuning,omitempty"`
+	// Calibration says whether the scores of the winner were calibrated;
+	// nil for regression or with CalibrateNone.
+	Calibration *Calibration `json:"calibration,omitempty"`
+	// Threshold is the decision threshold chosen for Config.Threshold.
+	Threshold *ThresholdReport `json:"threshold,omitempty"`
 	// Duration is the time of the whole of Fit, the final training included.
 	Duration time.Duration `json:"duration"`
 }
@@ -159,6 +164,9 @@ func (r *Report) String() string {
 	if p.MissingNumbers > 0 {
 		fmt.Fprintf(&b, "        %d missing values outside text columns are filled with the median of their column, plus an indicator feature\n", p.MissingNumbers)
 	}
+	for _, w := range p.Warnings {
+		fmt.Fprintf(&b, "        warning: %s\n", w)
+	}
 	if len(r.Encodings) > 0 {
 		r.writeEncodings(&b)
 	}
@@ -166,7 +174,11 @@ func (r *Report) String() string {
 	for i, g := range r.Rungs {
 		rows[i] = fmt.Sprint(g.Rows)
 	}
-	fmt.Fprintf(&b, "search: metric %s, goal %v, %d folds, rows per round %s, %v", r.Metric, r.Goal, r.Folds, strings.Join(rows, " → "), r.Duration.Round(time.Millisecond))
+	folds := fmt.Sprintf("%d folds", r.Folds)
+	if p.Time != "" {
+		folds += " in time order by " + p.Time
+	}
+	fmt.Fprintf(&b, "search: metric %s, goal %v, %s, rows per round %s, %v", r.Metric, r.Goal, folds, strings.Join(rows, " → "), r.Duration.Round(time.Millisecond))
 	if r.Stopped {
 		b.WriteString(", stopped by the budget")
 	}
@@ -198,6 +210,32 @@ func (r *Report) String() string {
 	b.WriteString("\n" + r.Reason + "\n")
 	if r.Tuning != nil {
 		r.writeTuning(&b)
+	}
+	if c := r.Calibration; c != nil {
+		if c.Before > 0 {
+			fmt.Fprintf(&b, "\ncalibration: out-of-fold log loss %.4f", c.Before)
+			if c.Platt > 0 {
+				fmt.Fprintf(&b, ", with Platt scaling %.4f", c.Platt)
+			}
+			if c.Isotonic > 0 {
+				fmt.Fprintf(&b, ", isotonic %.4f", c.Isotonic)
+			}
+			fmt.Fprintf(&b, ": %s", c.Status)
+			if c.Method != "" {
+				fmt.Fprintf(&b, " (%s)", c.Method)
+			}
+			b.WriteString(".\n")
+		} else {
+			fmt.Fprintf(&b, "\ncalibration: %s.\n", c.Status)
+		}
+	}
+	if t := r.Threshold; t != nil {
+		if t.Status != "" {
+			fmt.Fprintf(&b, "\nthreshold: for %s, %s.\n", t.Goal, t.Status)
+		} else {
+			fmt.Fprintf(&b, "\nthreshold: %s if its score is at least %.4g, for %s; out of fold precision %.3f, recall %.3f, false positive rate %.3f, F1 %.3f.\n",
+				t.Positive, t.Value, t.Goal, t.Precision, t.Recall, t.FalsePositiveRate, t.F1)
+		}
 	}
 	return b.String()
 }
