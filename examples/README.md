@@ -45,6 +45,10 @@ Trains gradient-boosted trees on synthetic data sets (spirals, imbalanced classe
 
 Lets `auto.Fit` choose the encoding and between linear models, trees and networks of several sizes for nine differently structured data sets, free text, missing values, formats, orders, tags and number lists hidden in text included: a different kind of model wins each time, and the report says why. Needs no data files. See [auto](auto) and [docs/auto.md](../docs/auto.md).
 
+## Honest evaluation
+
+Checks the promises of the search on records it never saw: daily sales with folds in time order against random folds, and card payments with 3 % fraud with class weights, calibrated scores and a threshold for at most 5 % false alarms. Needs no data files. See [evaluation](evaluation) and [docs/auto.md](../docs/auto.md#time-order).
+
 ## Online service (production online learning)
 
 Trains a model on the history of an event log, then runs it as a live service with delayed, wrong and corrupt feedback, corrections and a concept drift, and compares it with the frozen model. Also serves the model over HTTP. Needs no data files. See [online-service](online-service) and [docs/service.md](../docs/service.md).

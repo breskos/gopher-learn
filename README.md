@@ -21,6 +21,7 @@ Neural networks in pure Go, with no dependencies outside the standard library. F
 - Classic models as fast, exact baselines: linear and logistic regression, k-means clustering and PCA
 - Model selection and explainability: grid and random hyperparameter search with cross-validation, permutation feature importance
 - Automatic model choice and encoding: raw records in, a finished model out. Dates, durations, yes/no, formatted numbers, levels, tag lists and number lists hidden in text (14.03.2026 08:30, 35 min, ja/nein, € 1.234,50, 12 %, 2,5 kg, low/medium/high, go; ml, [0.12, -0.5]) are read as such, IDs and constant columns left out, and every other column gets the encoding that separates the data best (dictionary, words, TF-IDF, hashing or n-grams for text, numbers or codes for integers, missing values filled), then linear models, trees and networks of several sizes compete on the same folds, and the best fit for accuracy, size, speed or simplicity wins, with a report that explains why
+- Honest evaluation: folds in time order for data with a date, sample and class weights for rare classes, calibrated probabilities (Platt scaling or isotonic regression) and a decision threshold for a goal such as at most 5 % false alarms, all chosen on out-of-fold predictions and exported to ONNX
 - Versioned JSON persistence for models, networks, data sets, online learners, encoders and scalers
 - ONNX export for networks, trees and linear models, and a `gopher-learn` command to train, evaluate, export and serve models from CSV files
 
@@ -80,6 +81,19 @@ fmt.Print(report) // ranking, size, latency, Pareto front and why the winner was
 ```
 
 First formats hidden in text are read, IDs left out, every column gets the encoding that separates the data best, and missing values are filled with the median plus an indicator. Every candidate is then cross-validated on the same folds with preprocessing fitted inside each fold; successive halving keeps large data sets within the budget. On rule-like business data small trees win, on a linear relation linear regression, on curved spirals a network. `gopher-learn auto data.csv -target price -goal size` does the same on the command line.
+
+## Honest evaluation
+
+A score from random folds on data in time order is a promise the model will not keep, and accuracy on 3 % fraud is a model that always says "ok". `auto.Fit` cross-validates in time order when the data has one date column, lets every candidate compete a second time with balanced class weights on a rare class, calibrates the scores of the winner and chooses a decision threshold for your goal, all on out-of-fold predictions ([guide](docs/auto.md#time-order), [example](examples/evaluation)):
+
+```go
+m, report, err := auto.Fit(ctx, payments, auto.Config{
+	Target:    "label",
+	Threshold: &model.ThresholdGoal{Objective: model.MaxFalsePositiveRate, Value: 0.05},
+})
+```
+
+On card payments with 3 % fraud, every model without weights stays at a balanced accuracy of 0.52, the weighted ones reach 0.71, Platt scaling lowers the log loss from 0.55 to 0.11, and on 20,000 new payments the model raises 4.7 % false alarms and finds 36 % of the fraud. On daily sales, random folds promise an RMSE of 3.5 and the model is off by 20 on the next year; time folds promise 10.5. `model.TrainCalibrated`, `model.ChooseThreshold` and `model.Config.Weight` do the same without `auto`; `gopher-learn auto data.csv -target label -threshold max-false-positive-rate=0.05` on the command line.
 
 ## Command line and ONNX
 

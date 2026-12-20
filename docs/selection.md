@@ -38,6 +38,8 @@ You can also build the `[]tune.Candidate` list yourself.
 3. A network is trained with `nn.Fit` (Adam by default) on the training part. `Config.ValidationRatio` (default 10 %) of it is held out for early stopping after `Config.Patience` epochs without improvement (default 10; negative disables it).
 4. The network is evaluated on the test fold with `Config.Metric`.
 
+With `Config.Ordered`, the records are in time order (sort the set first) and the folds grow: fold 1 trains on block 1 of `Folds` + 1 and is scored on block 2, fold 2 trains on blocks 1 and 2 and is scored on block 3, so no fold learns from records after those it is scored on. `Config.Gap` leaves out that many records before every test block, and the validation part for early stopping is the most recent part of the training part. On a target with a trend, random folds report an RMSE of 1.66 and ordered folds 7.50, which is what the model reaches on later records. `learn.Set.TimeFolds` and `learn.Set.SplitOrdered` do the splitting.
+
 A `tune.Trial` holds the score of every fold, their mean and standard deviation and the number of epochs trained. A small standard deviation means the result is stable; if two candidates differ by less than their standard deviations, prefer the simpler one.
 
 ### Trees and linear models
