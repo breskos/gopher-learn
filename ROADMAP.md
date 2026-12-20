@@ -23,7 +23,7 @@ Until v1.0.0 minor versions may change the API; every breaking change is listed 
 | v0.13.0 | Automatic model choice and encoding | released |
 | v0.13.1 | Formats in parts, ensembles and tuning | released |
 | v0.14.0 | Honest evaluation: time, weights and thresholds | released |
-| v0.15.0 | Explanations, anomalies and intervals | planned |
+| v0.15.0 | Explanations, intervals and anomalies in streams | planned |
 | v0.16.0 | Online trees | planned |
 | v0.17.0 | Trees with constraints, gaps and categories | planned |
 | v0.18.0 | Time series features and performance | planned |
@@ -242,19 +242,28 @@ Data and tests (done: `auto/demand.csv` and `auto/payments.csv` in gopher-learn-
 
 Added during the release: `auto.Config.Calibration` chooses the calibration (best, Platt, isotonic or none), isotonic calibration is exported to ONNX, the threshold is for the rarer class by default, and tree thresholds in ONNX round to the nearest float32 (a fix for inputs that equal a threshold).
 
-## v0.15.0 — Explanations, anomalies and intervals
+## v0.15.0 — Explanations, intervals and anomalies in streams
 
-Goal: answers to the three questions a service is asked after "what is the prediction": *why?*, *is this record normal?* and *how sure is it?*
+Goal: answers to the three questions a service is asked after "what is the prediction": *why?*, *how sure is it?* and *is this record normal?* All three serve models that run inside a Go service, the focus of gopher-learn; the anomaly detector learns from the stream like the online learners, instead of being one more batch model.
 
 | ID | Requirement | Description | Status |
 | --- | --- | --- | --- |
 | FR-01 | Explaining single predictions | `Model.Explain(record)` returns the contribution of every raw column to one prediction plus the base value, so that they add up to the prediction (raw score for classification). Exact for trees (TreeSHAP) and linear models (coefficient times the distance to the mean), approximated for networks and ensembles (sampling Shapley values with a fixed seed). The features of one column (one-hot, parts, dates) are summed to that column. | planned |
 | FR-02 | Explanations in the service and the CLI | `POST /explain` in `service` and `gopher-learn serve`, `gopher-learn explain model.json record.json`. | planned |
-| FR-03 | Anomaly detection | A new package `anomaly` with an Isolation Forest on a `learn.Set`, and on raw records through `model.Config.Learner = model.Anomaly` without a target: `Prediction.Anomaly` is a score between 0 and 1 and `Config.Contamination` sets the share that counts as anomalous. Saved, loaded and served like every model. | planned |
-| FR-04 | Prediction intervals | `gbdt.Config.Loss = gbdt.Quantile` with `Alpha` trains quantile regression; `model.Config.Intervals = []float64{0.1, 0.9}` trains the quantile models next to the model, and `Prediction.Low`, `Prediction.High` give the interval. `auto.Fit` reports the coverage of the interval on its folds. | planned |
+| FR-03 | Prediction intervals | `gbdt.Config.Loss = gbdt.Quantile` with `Alpha` trains quantile regression; `model.Config.Intervals = []float64{0.1, 0.9}` trains the quantile models next to the model, and `Prediction.Low`, `Prediction.High` give the interval. `auto.Fit` reports the coverage of the interval on its folds (in time order where it uses them). | planned |
+| FR-04 | Anomalies in a stream | A new package `anomaly` with Half-Space Trees: a detector that learns one record at a time with bounded memory and forgets the old normal when the data drifts, with `Learn`, `Score` (between 0 and 1) and a threshold for a share of anomalies. A first pass over a `learn.Set` starts it on history. Saved and loaded like the online learners. | planned |
+| FR-05 | Anomalies in the service | `service.Config.Anomaly` scores every record sent to `/predict` (`"anomaly"` in the answer) and keeps the detector learning from the records it sees; `gopher-learn serve -anomaly`. A record far outside the training data is flagged instead of getting a confident prediction without comment. | planned |
 | NFR-01 | Additive explanations | Tests check that contributions add up to the prediction (exactly for trees and linear models, within a tolerance for the approximation) and that TreeSHAP matches a brute-force computation over all subsets on small trees. | planned |
 | NFR-02 | Calibrated intervals | On synthetic data with known noise, an 80 % interval covers between 75 % and 85 % of new records (tested). | planned |
-| NFR-03 | Fast enough to serve | Explaining one prediction of a model with 200 trees of depth 5 takes below 1 ms. | planned |
+| NFR-03 | Anomalies found before and after a drift | On a synthetic stream with injected anomalies and a concept drift, the detector reaches an AUC of at least 0.9 before the drift and again within a bounded number of records after it; memory and time per record stay bounded on a million records (tested). | planned |
+| NFR-04 | Fast enough to serve | Explaining one prediction of a model with 200 trees of depth 5 takes below 1 ms; scoring a record for anomalies below 10 µs. | planned |
+| NFR-05 | Small API | Everything is opt-in, and results without it stay bit for bit the same: one method (`Model.Explain`), one field per feature in `model.Config` and `service.Config`, one package (`anomaly`), no new field in `auto.Config`. | planned |
+
+Data and tests (with generators in `internal/synth` and files in gopher-learn-data): a regression data set with known, uneven noise for the intervals, and a stream with injected anomalies and a drift in the folder `online`. The existing `anomaly/transactions.csv` gets a generator or is replaced by it.
+
+### Not in this release
+
+- A batch Isolation Forest (planned here before): a detector fitted once does not notice when the normal changes, which is what a service needs; Half-Space Trees cover a fixed data set with one pass, too.
 
 ## v0.16.0 — Online trees
 

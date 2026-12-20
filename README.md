@@ -7,23 +7,23 @@
 
 ![The gopher-learn logo](https://breskos.com/wp-content/uploads/2026/11/gopher.png)
 
-Neural networks in pure Go, with no dependencies outside the standard library. Fast enough for services and small enough for embedded devices.
+Machine learning for tabular data and streams in pure Go, with no dependencies outside the standard library: from raw CSV records to a model that runs inside your Go service, keeps learning from what it sees and fits on small devices. gopher-learn does not compete with PyTorch or GoMLX: no GPUs, no deep learning, but small and medium models that are honest about how good they are and easy to embed.
 
-- Models that go from raw CSV records to predictions: column detection, encoders, scaling and the network saved as one file
+- Automatic model choice from raw records: dates, durations, yes/no, formatted numbers, levels, tag lists and number lists hidden in text (14.03.2026 08:30, 35 min, ja/nein, € 1.234,50, 12 %, 2,5 kg, low/medium/high, go; ml, [0.12, -0.5]) are read as such, IDs and constant columns left out, every column gets the encoding that separates the data best, and linear models, trees, networks and their ensembles compete on the same folds; the best fit for accuracy, size, speed or simplicity wins, with a report that explains why
+- Honest evaluation: folds in time order for data with a date, sample and class weights for rare classes, calibrated probabilities and a decision threshold for a goal such as at most 5 % false alarms, all chosen on out-of-fold predictions
+- Models that go from raw CSV records to predictions: column detection, encoders, scaling and the model saved as one file
+- Gradient-boosted decision trees: histogram-based, deterministic, on all cores; usually the strongest model for tabular data
+- Linear and logistic regression, k-means clustering and PCA as fast, exact baselines
 - Feed-forward networks (multi-layer perceptrons) with sigmoid, tanh, ReLU, linear and softmax activations, SGD, momentum and Adam, dropout, layer normalization and early stopping
-- Fast: batched training on all CPU cores with bit-identical results, allocation-free inference, and float32 models with a compact binary format for small devices
 - A training engine that decays the learning rate and keeps the best network according to a criterion of your choice
 - Online learning for streams: test-then-train evaluation, bounded memory and concept drift detection (ADWIN, Page-Hinkley)
 - A production online learning service: delayed feedback and corrections by event ID, experience replay, outlier filter, gradient clipping, guardrail with automatic rollback and lock-free live predictions
-- Encoders that turn strings and float vectors into feature vectors, including the hashing trick and TF-IDF for text streams
-- Rich evaluation: confusion matrix, precision, recall, F1, balanced accuracy, ROC-AUC, log loss, RMSE, R² and more
-- Gradient-boosted decision trees: histogram-based, deterministic, on all cores; usually the strongest model for tabular data
-- Classic models as fast, exact baselines: linear and logistic regression, k-means clustering and PCA
+- Fast: batched training on all CPU cores with bit-identical results, allocation-free inference, and float32 models with a compact binary format for small devices
+- Rich evaluation: confusion matrix, precision, recall, F1, balanced accuracy, ROC-AUC, log loss, Brier score, reliability, RMSE, R² and more
 - Model selection and explainability: grid and random hyperparameter search with cross-validation, permutation feature importance
-- Automatic model choice and encoding: raw records in, a finished model out. Dates, durations, yes/no, formatted numbers, levels, tag lists and number lists hidden in text (14.03.2026 08:30, 35 min, ja/nein, € 1.234,50, 12 %, 2,5 kg, low/medium/high, go; ml, [0.12, -0.5]) are read as such, IDs and constant columns left out, and every other column gets the encoding that separates the data best (dictionary, words, TF-IDF, hashing or n-grams for text, numbers or codes for integers, missing values filled), then linear models, trees and networks of several sizes compete on the same folds, and the best fit for accuracy, size, speed or simplicity wins, with a report that explains why
-- Honest evaluation: folds in time order for data with a date, sample and class weights for rare classes, calibrated probabilities (Platt scaling or isotonic regression) and a decision threshold for a goal such as at most 5 % false alarms, all chosen on out-of-fold predictions and exported to ONNX
+- Encoders that turn strings and float vectors into feature vectors, including the hashing trick and TF-IDF for text streams
 - Versioned JSON persistence for models, networks, data sets, online learners, encoders and scalers
-- ONNX export for networks, trees and linear models, and a `gopher-learn` command to train, evaluate, export and serve models from CSV files
+- ONNX export for networks, trees and linear models with their calibration and threshold, and a `gopher-learn` command to train, evaluate, export and serve models from CSV files
 
 ## Performance
 
