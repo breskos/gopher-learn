@@ -1,7 +1,7 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
-## [Unreleased] v0.14.0
+## [0.14.0] 2026-12-20
 
 Honest evaluation: folds in time order, weights, calibration and decision thresholds. See [docs/auto.md](docs/auto.md#time-order), [docs/model.md](docs/model.md#weights) and [docs/evaluation.md](docs/evaluation.md#probabilities).
 
