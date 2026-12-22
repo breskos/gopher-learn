@@ -134,8 +134,19 @@ type Config struct {
 	ValidationRatio float64
 	// Fit configures training. If Fit.Patience is zero, it is set to 10 when
 	// there is validation data; a negative value disables early stopping.
-	// Fit.Rand defaults to Rand.
+	// Fit.Rand defaults to Rand. Fit.Loss trains a regression network with
+	// another loss, such as nn.Huber{Delta: 1} against outliers or
+	// nn.AbsoluteError{} for the median; the target is standardized first,
+	// so a Huber delta is in standard deviations of the target. Losses with
+	// several outputs (nn.Gaussian, nn.Quantile with several levels) do not
+	// fit a model with one value; use Intervals.
 	Fit nn.FitConfig
+	// Intervals, two quantile levels such as {0.1, 0.9}, makes a regression
+	// network also predict the range in which the target lies with the
+	// probability between them (80 % for {0.1, 0.9}): Prediction.Interval.
+	// The network gets two more outputs, trained with the pinball loss next
+	// to the value. Only the learner Network supports it.
+	Intervals []float64
 	// Rand drives the validation split, weight initialization and shuffling.
 	// Nil uses a randomly seeded source.
 	Rand *rand.Rand
@@ -166,6 +177,9 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 		return nil, nil, errors.New("model: train an ensemble with TrainEnsemble")
 	default:
 		return nil, nil, fmt.Errorf("model: invalid learner %v", cfg.Learner)
+	}
+	if err := checkLoss(cfg); err != nil {
+		return nil, nil, err
 	}
 	rng := cfg.Rand
 	if rng == nil {
@@ -270,7 +284,8 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 	if cfg.Task == nn.Classification {
 		netCfg.Labels, netCfg.OutputActivation = labels, nn.Softmax
 	} else {
-		netCfg.Outputs, netCfg.OutputActivation = 1, nn.Linear
+		netCfg.Outputs, netCfg.OutputActivation = 1+len(cfg.Intervals), nn.Linear
+		m.Intervals = slices.Clone(cfg.Intervals)
 	}
 	if m.Network, err = nn.New(netCfg); err != nil {
 		return nil, nil, err
@@ -312,6 +327,9 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 	fit := cfg.Fit
 	if fit.Rand == nil {
 		fit.Rand = rng
+	}
+	if m.Intervals != nil {
+		fit.Loss = intervalLoss{point: cfg.Fit.Loss, levels: m.Intervals}
 	}
 	switch {
 	case fit.Patience < 0:

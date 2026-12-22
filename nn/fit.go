@@ -147,10 +147,11 @@ func Fit(ctx context.Context, n *Network, train, val Data, cfg FitConfig) (*Hist
 		if err := validateLoss(cfg.Loss, n.OutputSize()); err != nil {
 			return nil, err
 		}
+		size := targetSize(cfg.Loss, n.OutputSize())
 		for _, d := range []Data{train, val} {
 			for i, y := range d.Y {
-				if len(y) != n.OutputSize() {
-					return nil, fmt.Errorf("%w: target %d has %d values, network outputs %d", ErrDimension, i, len(y), n.OutputSize())
+				if len(y) != size {
+					return nil, fmt.Errorf("%w: target %d has %d values, the loss needs %d", ErrDimension, i, len(y), size)
 				}
 			}
 		}

@@ -111,7 +111,7 @@ The chosen model reaches 0.86 on 1,000 held-out reviews; with the heuristic of t
 
 1. **Profile the data:** rows, columns by kind and format, missing values, the task (a target whose values are all numbers with more than 20 distinct values is regression; set `Config.Task` to override) and the class balance. The metric is balanced accuracy when the rarest class has less than half of an even share, accuracy for other classification and RMSE for regression; `Config.Metric` overrides it. Candidates that cannot win on so few rows are dropped.
 2. **Encode:** read formats, leave out IDs, choose the encoding of every column and fill missing values, as described in [Formats and IDs](#formats-and-ids) and [Encoding](#encoding).
-3. **Fair comparison:** every candidate is cross-validated on the same folds (`Config.Folds`, default 5): stratified at random, or in time order if the data has a date column (see [Time order](#time-order)). Each fold trains with `model.Train` on the training part only, so encoders and scalers never see the test part. For an imbalanced target every candidate also competes with balanced class weights (see [Rare classes](#rare-classes)).
+3. **Fair comparison:** every candidate is cross-validated on the same folds (`Config.Folds`, default 5): stratified at random, or in time order if the data has a date column (see [Time order](#time-order)). Each fold trains with `model.Train` on the training part only, so encoders and scalers never see the test part. For an imbalanced target every candidate also competes with balanced class weights (see [Rare classes](#rare-classes)), for a regression target with outliers under MAE every network with the Huber loss (see [Outliers](#outliers)).
 4. **Successive halving:** with enough rows, all candidates first train on a third or a ninth of the data (at least 500 rows). After each round, the best third and every candidate close to the best (within twice the tolerance plus the standard deviations) move on; the last round uses all rows. Cheap models that are about as good survive for the goals that prefer them.
 5. **Measure:** for every candidate of the last round, the score (mean and standard deviation over the folds), the size of the saved model in bytes, the time to predict one raw record (measured, the fastest of three runs) and the estimated training time on all rows.
 6. **Choose by goal:** the hard limits `MaxSize`, `MaxLatency` and `MaxTrainTime` filter first. Then:
@@ -239,6 +239,12 @@ Random folds on data in time order learn from the future: a fold trains on recor
 ## Rare classes
 
 When the target is imbalanced (the rarest class has less than half of an even share, so the metric is balanced accuracy), every candidate competes twice: as it is and with balanced class weights (`model.BalancedWeights`), as the `+w` row right after it, scored on the same folds. The twin without weights comes first and wins a tie. On `auto/payments.csv` (card payments with 3 % fraud) every model without weights stays at a balanced accuracy of 0.50, and the twins reach 0.66 to 0.73. `Config.Weight` names a column with a weight per record, which all candidates then use (on the command line `-weight`).
+
+## Outliers
+
+For a regression target, the profile counts the values more than 4.5 robust standard deviations (1.4826 times the median absolute deviation) from the median, `Profile.Outliers`, and the report shows the share from 1 % on. Whether outliers are errors or the most important records depends on the data, and the metric says which: RMSE rewards predicting them, MAE does not. So with the metric MAE every network competes twice, as it is and with the Huber loss (delta 1.345 robust standard deviations), as the `+huber` row right after it, on the same folds; the plain network comes first and wins a tie. Under RMSE the report warns and suggests MAE.
+
+On a curve with 5 % of the targets 20 to 30 too high, the MAE of the networks falls from 2.18 to 1.42 with Huber, and `auto` chooses `network-s+huber`. On `regression/air-quality-calibration.csv` the profile finds 2.2 % outliers, but they are real pollution peaks: the plain networks are better (0.0132 against 0.0136) and keep winning. The other regression files of gopher-learn-data have no outliers by this rule, so their results do not change.
 
 ## Calibration and threshold
 

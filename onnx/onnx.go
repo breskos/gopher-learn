@@ -498,6 +498,9 @@ func Model(w io.Writer, m *model.Model) error {
 	if m.Ensemble != nil {
 		return fmt.Errorf("onnx: %v ensembles cannot be exported yet; export a member", m.Ensemble.Method)
 	}
+	if m.Intervals != nil {
+		return errors.New("onnx: models with intervals cannot be exported yet")
+	}
 	var names []string
 	for _, c := range m.Columns {
 		if c.Kind != model.Numeric {

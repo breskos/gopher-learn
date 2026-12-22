@@ -52,6 +52,9 @@ func newServer(m *model.Model, learn bool, save string, holdout int, logger *slo
 		if m.Network == nil {
 			return nil, fmt.Errorf("-learn needs a network model; %v models cannot learn online", m.Learner())
 		}
+		if m.Intervals != nil {
+			return nil, errors.New("-learn does not support models with intervals yet")
+		}
 		cfg := service.DefaultConfig()
 		cfg.TargetScaler = m.TargetScaler
 		cfg.Holdout = holdout

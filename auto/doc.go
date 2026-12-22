@@ -107,7 +107,9 @@ With exactly one date column (with a day, without gaps), Fit cross-validates
 in time order: every fold trains on the past and is scored on the period
 after it ([Config.TimeColumn], [Config.Gap]). For an imbalanced target every
 candidate also competes with balanced class weights, as the "+w" twin; a
-weight column is [Config.Weight]. After the choice, Fit calibrates the scores
+weight column is [Config.Weight]. For a regression target with outliers
+([Profile.Outliers]) and the metric MAE, every network also competes with
+the Huber loss, as the "+huber" twin. After the choice, Fit calibrates the scores
 of a classifier if that lowers the log loss of its out-of-fold predictions
 ([Calibration], [Config.Calibration]), keeping its labels, and with
 [Config.Threshold] chooses a decision threshold on them ([ThresholdReport]).

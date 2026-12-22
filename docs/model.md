@@ -135,6 +135,18 @@ m, _, err := model.Train(ctx, records, cfg)
 
 All learners use them: trees weight gradients, hessians and the loss, linear and logistic regression the squared errors and the log loss, networks the error of every record (`nn.Data.W`, `nn.TrainBatchWeighted`). Integer weights give the same model as duplicated records (tested, within 1e-9 for linear models). Without weights every model stays bit for bit as before. With 263 of 925 records of the rare class, balanced weights raise its recall from 0.61 to 0.81 and the balanced accuracy from 0.75 to 0.79; with one fraud in 25, `auto` reports that the balanced accuracy of its candidates rises from 0.50 to 0.70–0.79 (see [auto](auto.md#rare-classes)). The probabilities of a weighted model are then too high for the rare class; [calibration](#calibration) corrects them. The metrics in `evaluation` count every record once.
 
+### Losses and intervals
+
+A regression network learns the mean of the target with squared error. `Config.Fit.Loss` changes that: `nn.AbsoluteError{}` learns the median, `nn.Huber{Delta: 1}` keeps a few wrong targets from pulling the network towards them, `nn.Quantile{Levels: []float64{0.9}}` learns a quantile. `model` standardizes the target, so `Delta` is in standard deviations of the target. `Config.Intervals` adds the range that holds the target with the probability between two levels:
+
+```go
+cfg := model.Config{Target: "price", Task: nn.Regression, Intervals: []float64{0.1, 0.9}}
+m, _, err := model.Train(ctx, records, cfg)
+p, _ := m.Predict(record) // p.Value 412000, p.Interval.Low 371000, p.Interval.High 455000
+```
+
+The network gets two more outputs, trained with the pinball loss next to the value; an 80 % interval covers 80.8 % of new records in the tests and widens where the noise is larger. The levels are saved with the model (`Model.Intervals`). Classification, trees and linear models reject both fields; the details and measurements are in [custom losses](gradients.md#in-model-auto-and-the-command-line).
+
 ### Calibration
 
 The scores of trees and networks are not probabilities: deep trees trained to the noise give 0.99 where 70 % are right, and weighted models overrate the rare class. `model.TrainCalibrated` trains the model and maps its scores to probabilities that match the observed frequencies, learned from out-of-fold predictions (for every fold of `CalibrationConfig.Folds`, default 5, a model trained on the others predicts it; calibrating on predictions of the records a model trained on would make it even more confident):

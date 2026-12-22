@@ -56,9 +56,10 @@ destroys a network.
 # Custom losses and gradients
 
 [FitConfig.Loss] trains with another loss than the built-in one:
-[AbsoluteError] (the median), [Huber] (robust against outliers) or
+[AbsoluteError] (the median), [Huber] (robust against outliers),
 [Quantile] (one quantile per output, for example the bounds of an
-interval); [SquaredError] is the built-in loss of networks without softmax.
+interval) or [Gaussian] (the mean and the variance of every target);
+[SquaredError] is the built-in loss of networks without softmax.
 
 [Network.TrainBatchGradient] trains one batch with a loss of any kind,
 given as a [Gradient]: a function that gets the outputs of every sample and

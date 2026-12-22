@@ -575,12 +575,16 @@ func (n *Network) lossWith(xs, targets [][]float64, weights []float64, with Loss
 		return 0, nil
 	}
 	in, out := n.InputSize(), n.OutputSize()
+	size := out
+	if with != nil {
+		size = targetSize(with, out)
+	}
 	for i, x := range xs {
 		if len(x) != in {
 			return 0, fmt.Errorf("%w: input %d has %d values, network expects %d", ErrDimension, i, len(x), in)
 		}
-		if len(targets[i]) != out {
-			return 0, fmt.Errorf("%w: target %d has %d values, network outputs %d", ErrDimension, i, len(targets[i]), out)
+		if len(targets[i]) != size {
+			return 0, fmt.Errorf("%w: target %d has %d values, expected %d", ErrDimension, i, len(targets[i]), size)
 		}
 	}
 	var total float64

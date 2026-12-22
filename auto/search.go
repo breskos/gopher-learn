@@ -14,6 +14,7 @@ import (
 	"github.com/breskos/gopher-learn/encoders"
 	"github.com/breskos/gopher-learn/evaluation"
 	"github.com/breskos/gopher-learn/model"
+	"github.com/breskos/gopher-learn/nn"
 	"github.com/breskos/gopher-learn/persist"
 )
 
@@ -539,6 +540,34 @@ func latency(m *model.Model, sample []model.Record) time.Duration {
 		best = min(best, time.Since(start)/time.Duration(n))
 	}
 	return best
+}
+
+// robust adds, after every network, the same network trained with the
+// Huber loss (delta in the units of the standardized target), for a
+// regression target with outliers. Both compete on the same folds; at the
+// same rank the network with squared error comes first and wins ties.
+func (s *search) robust(delta float64) {
+	var cands []candidate
+	var results []Result
+	for i, c := range s.cands {
+		cands, results = append(cands, c), append(results, s.results[i])
+		if c.learner != model.Network {
+			continue
+		}
+		h := c
+		h.name, h.desc = c.name+"+huber", c.desc+", Huber loss against outliers"
+		h.apply = func(mc *model.Config) {
+			c.apply(mc)
+			mc.Fit.Loss = nn.Huber{Delta: delta}
+		}
+		r := s.results[i]
+		r.Name, r.Description = h.name, h.desc
+		cands, results = append(cands, h), append(results, r)
+	}
+	s.cands, s.results = cands, results
+	s.models = make([]*model.Model, len(cands))
+	s.oof = make([][][]model.Prediction, len(cands))
+	s.oofFolds = make([][][]int, len(cands))
 }
 
 // balance adds, after every candidate, the same model trained with class

@@ -2,7 +2,7 @@
 
 A network in `nn` learns by descending along the gradient of a loss. Up to v0.14 that loss was fixed: cross-entropy for a softmax output and squared error for everything else. Since v0.15 the caller can define it, in two ways:
 
-- **A loss of the outputs against a target** (`nn.Loss`): squared error, absolute error, Huber or quantiles, given to `nn.Fit` as `FitConfig.Loss`. Nothing else changes: mini-batches, early stopping, weights and the history work as before.
+- **A loss of the outputs against a target** (`nn.Loss`): squared error, absolute error, Huber, quantiles or the likelihood of a normal distribution, given to `nn.Fit` as `FitConfig.Loss`. Nothing else changes: mini-batches, early stopping, weights and the history work as before.
 - **A gradient at the outputs** (`nn.Gradient`) for losses that have no target at all, such as the loss of a policy that learns from rewards. `Network.TrainBatchGradient` trains one batch with it.
 
 Two methods complete the set: `Network.InputGradients` computes the gradient with respect to the inputs (how the output reacts to every input, and what a critic says about an action), and `Network.Blend` moves the weights of one network towards those of another (the target networks of DQN and SAC).
@@ -19,6 +19,7 @@ The [example](../examples/custom-loss) shows all four on generated data: `go run
 | `nn.AbsoluteError{}` | the median | ±1 | targets with heavy outliers |
 | `nn.Huber{Delta: d}` | between mean and median | y − t up to d, then ±d | noise plus some outliers |
 | `nn.Quantile{Levels: …}` | a quantile per output | −α below the target, 1 − α above | prediction intervals, risk limits |
+| `nn.Gaussian{Beta: b}` | mean and variance | (μ − t)/σ² and ½(1 − (μ − t)²/σ²) | how sure the network is, per record |
 
 ```go
 _, err := nn.Fit(ctx, net, train, val, nn.FitConfig{
@@ -27,7 +28,7 @@ _, err := nn.Fit(ctx, net, train, val, nn.FitConfig{
 })
 ```
 
-The training loss in `History`, the validation loss and early stopping all use the loss of `FitConfig.Loss`, so the best epoch is the best one for that loss. `Fit` checks the loss before it starts: a negative `Delta`, a quantile level outside (0, 1) or more levels than outputs are an error.
+The training loss in `History`, the validation loss and early stopping all use the loss of `FitConfig.Loss`, so the best epoch is the best one for that loss. `Fit` checks the loss before it starts: a negative `Delta`, a quantile level outside (0, 1), more levels than outputs or an odd number of outputs for `nn.Gaussian` are an error.
 
 ### Outliers
 
@@ -55,6 +56,40 @@ p, _ := net.Predict(x) // p[0] is the 10 % quantile, p[1] the 90 % quantile
 In the example the noise of the target grows with x. On 10,000 new records, 78.5 % lie inside the 80 % interval, and the interval is 0.46 wide where the noise is small and 1.96 where it is large (true widths 0.36 and 2.20). The test of this release requires between 75 % and 85 %. A quantile of new data is never exact: check the coverage on data the network has not seen, as the example does.
 
 Quantile networks learn each bound on its own, so in regions with little data the bounds can cross. Sort the outputs if your application needs `low ≤ high`, or train with more data there.
+
+### Mean and variance
+
+`nn.Gaussian` is the negative log-likelihood of a normal distribution. A network with 2·k outputs predicts k means and, in the second half, k log-variances s; the target has k values. The predicted standard deviation is exp(s/2), and μ ± 1.28·σ is an 80 % interval. Unlike two quantiles it is one distribution, so the bounds cannot cross, and σ can weight a prediction or decide when to ask a person:
+
+```go
+net, _ := nn.New(nn.Config{Inputs: 1, Hidden: []int{32}, Outputs: 2, OutputActivation: nn.Linear, HiddenActivation: nn.Tanh})
+_, err := nn.Fit(ctx, net, train, val, nn.FitConfig{Loss: nn.Gaussian{}, Patience: 20}) // train.Y holds one value per record
+p, _ := net.Predict(x)
+mu, sigma := p[0], math.Exp(p[1]/2)
+```
+
+On noise that grows with x from 0.18 to 0.82, the learned σ is 0.180, 0.503 and 0.792 where the true one is 0.180, 0.500 and 0.820, and μ ± 1.28σ covers 79.4 % of new records (the test requires 75 % to 85 %). The log-variance is clamped to ±30, so a target the network fits exactly cannot drive it to −∞.
+
+The plain likelihood divides the error of the mean by σ², so where the noise is large the mean learns slowly. `Beta` between 0 and 1 weights every record by σ^(2β) (β-NLL, Seitzer et al. 2022): 0 is the plain likelihood, 0.5 a common choice, 1 learns the mean like squared error. The mean is then more precise, but the variance tends to come out small (76.3 % coverage at 0.5 in the same test), and the losses `Fit` reports are weighted too. Check the coverage on new data before you trust the intervals.
+
+## In model, auto and the command line
+
+`model` standardizes the target of a regression network, so the losses there are in standard deviations of the target. `model.Config.Fit.Loss` takes the losses with one output:
+
+```go
+m, _, err := model.Train(ctx, records, model.Config{
+	Target: "price", Task: nn.Regression,
+	Fit:       nn.FitConfig{Loss: nn.Huber{Delta: 1}}, // squared up to one standard deviation
+	Intervals: []float64{0.1, 0.9},                    // and an 80 % interval
+})
+p, _ := m.Predict(record) // p.Value, p.Interval.Low, p.Interval.High
+```
+
+`Config.Intervals` gives the network two more outputs, trained with the pinball loss of the two levels next to the value, which keeps its own loss. `Prediction.Interval` is in the units of the target, with `Low ≤ High`. On 3,000 records with noise that grows from 0.2 to 1.7, the 80 % interval covers 80.8 % of new records, 0.97 wide where the noise is small and 4.02 where it is large (true 0.77 and 4.10). With 5 % of the targets 20 to 30 too high, a network with Huber lands 0.30 from the true function, one with squared error 1.22.
+
+`model.Train` rejects a loss for classification (cross-entropy), for trees and linear models, and `nn.Gaussian` or several quantile levels, which need more outputs than a model with one value has; use `Intervals` for a range. Models with intervals cannot be exported to ONNX or learn online (`serve -learn`) yet.
+
+`auto.Fit` counts the outliers of a regression target: values more than 4.5 robust standard deviations (1.4826 times the median absolute deviation) from the median. From 1 % on and with the metric MAE, every network also competes with Huber, its delta 1.345 robust standard deviations, as the `+huber` row right after it (see [auto](auto.md#outliers)). On the command line: `gopher-learn train -loss huber=1 -interval 0.8`, and `predict` writes the columns `low` and `high`.
 
 ## Training with a gradient
 
@@ -144,6 +179,6 @@ if err := target.Blend(online, 0.005); err != nil {
 
 ## Limits
 
-- `model`, `auto` and the command line train networks with the built-in losses; `FitConfig.Loss` is part of `nn` only.
+- `model`, `auto` and the command line use the losses for regression networks only; trees and linear models keep theirs.
 - A loss for a softmax output that is not cross-entropy goes through the Jacobian of softmax. For cross-entropy keep the built-in loss: it is exact for probabilities near 0.
 - The losses are summed over the outputs. For outputs on different scales, scale the targets first (as `model` does).

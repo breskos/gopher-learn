@@ -102,6 +102,14 @@ Flags:
     the maximum depth.
   - -rate 0: the learning rate; 0 uses 0.01 for networks and 0.05 for
     trees.
+  - -loss squared|absolute|huber=1: networks for regression: squared error
+    (the mean, the default), absolute error (the median) or Huber, squared
+    up to delta standard deviations of the target and linear beyond, which
+    keeps a few wrong targets from pulling the network towards them.
+  - -interval 0.8: networks for regression: also learn the range that holds
+    the target with this probability (here the 10 % and the 90 % quantile);
+    predict then writes the columns low and high. 0 (the default) means
+    none.
   - -comma ",": the field delimiter, for example -comma ';'.
 
 # Auto
@@ -216,7 +224,8 @@ the prediction and, for classification, the probability of every class:
 	on time,0.0170127,0.982987
 	late,0.747224,0.252776
 
-Regression writes the predicted value. The rows are read exactly as in
+Regression writes the predicted value, and for a model trained with
+-interval the columns low and high. The rows are read exactly as in
 training: the same formats, levels and fill values. A row that does not fit,
 for example "gestern" in a date column, stops with an error that names the
 line and the column.

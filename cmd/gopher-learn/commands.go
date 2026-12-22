@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"os"
 	"strconv"
@@ -88,6 +89,8 @@ func train(args []string, stdout, stderr io.Writer) error {
 	trees := fs.Int("trees", 500, "trees: maximum number of boosting rounds (training stops early)")
 	depth := fs.Int("depth", 6, "trees: maximum depth")
 	rate := fs.Float64("rate", 0, "learning rate; 0 uses 0.01 for networks and 0.05 for trees")
+	lossName := fs.String("loss", "squared", "network regression: squared (the mean), absolute (the median) or huber=<delta> (squared up to delta standard deviations of the target, then linear; against outliers)")
+	interval := fs.Float64("interval", 0, "network regression: probability of a prediction interval, e.g. 0.8 for the 10 % and 90 % quantiles; predict then writes the columns low and high; 0 means none")
 	sep := fs.String("comma", ",", "field delimiter of the CSV file")
 	lv := levelsFlag(fs)
 	pos, err := parse(fs, args, 1)
@@ -139,6 +142,15 @@ func train(args []string, stdout, stderr io.Writer) error {
 		}
 		cfg.Fit = nn.FitConfig{Epochs: *epochs, LearningRate: *rate}
 	}
+	if cfg.Fit.Loss, err = parseLoss(*lossName); err != nil {
+		return err
+	}
+	if *interval != 0 {
+		if !(*interval > 0 && *interval < 1) {
+			return errors.New("-interval must be in (0, 1)")
+		}
+		cfg.Intervals = []float64{(1 - *interval) / 2, (1 + *interval) / 2}
+	}
 
 	// hold out a test part
 	rng := rand.New(rand.NewPCG(*seed, *seed))
@@ -186,6 +198,28 @@ func train(args []string, stdout, stderr io.Writer) error {
 	}
 	_, _ = fmt.Fprintf(stdout, "\nquality on the %d test rows:\n", len(testSet))
 	return report(stdout, e)
+}
+
+// parseLoss reads -loss: squared (nil, the default), absolute or
+// huber=<delta>.
+func parseLoss(s string) (nn.Loss, error) {
+	name, arg, hasArg := strings.Cut(strings.TrimSpace(s), "=")
+	switch {
+	case name == "squared" && !hasArg:
+		return nil, nil
+	case name == "absolute" && !hasArg:
+		return nn.AbsoluteError{}, nil
+	case name == "huber":
+		if !hasArg {
+			return nn.Huber{Delta: 1}, nil
+		}
+		d, err := strconv.ParseFloat(arg, 64)
+		if err != nil || !(d > 0) || math.IsInf(d, 0) {
+			return nil, fmt.Errorf("invalid -loss %q: the delta must be a positive number", s)
+		}
+		return nn.Huber{Delta: d}, nil
+	}
+	return nil, fmt.Errorf("unknown -loss %q: squared, absolute or huber=<delta>", s)
 }
 
 // report prints the main metrics of an evaluation.
@@ -259,6 +293,9 @@ func predict(args []string, stdout, stderr io.Writer) error {
 	}
 	labels := m.Labels()
 	header = append(header, "prediction")
+	if m.Intervals != nil {
+		header = append(header, "low", "high")
+	}
 	for _, l := range labels {
 		header = append(header, "p_"+l)
 	}
@@ -279,6 +316,9 @@ func predict(args []string, stdout, stderr io.Writer) error {
 		}
 		if m.Task == nn.Regression {
 			row = append(row, strconv.FormatFloat(p.Value, 'g', 8, 64))
+			if iv := p.Interval; iv != nil {
+				row = append(row, strconv.FormatFloat(iv.Low, 'g', 8, 64), strconv.FormatFloat(iv.High, 'g', 8, 64))
+			}
 		} else {
 			row = append(row, p.Label)
 			for _, l := range labels {

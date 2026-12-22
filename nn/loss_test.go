@@ -249,3 +249,124 @@ func TestFitLossWeightedValidation(t *testing.T) {
 		t.Fatalf("validation loss %v, want %v", got, want)
 	}
 }
+
+// TestGaussianLoss checks the negative log-likelihood, its gradient against
+// finite differences and the weighting of Beta.
+func TestGaussianLoss(t *testing.T) {
+	y := []float64{0.4, -1.1, 0.3, -0.8} // means, then log variances
+	target := []float64{1.0, -0.5}
+	dy := make([]float64, 4)
+	got := Gaussian{}.Loss(y, target, dy)
+	var want float64
+	for o := range 2 {
+		s, d := y[2+o], y[o]-target[o]
+		want += 0.5 * (math.Log(2*math.Pi) + s + d*d*math.Exp(-s))
+	}
+	if math.Abs(got-want) > 1e-12 {
+		t.Fatalf("loss %v, want %v", got, want)
+	}
+	const h = 1e-6
+	for o := range y {
+		up, down := slices.Clone(y), slices.Clone(y)
+		up[o] += h
+		down[o] -= h
+		numeric := (Gaussian{}.Loss(up, target, make([]float64, 4)) - Gaussian{}.Loss(down, target, make([]float64, 4))) / (2 * h)
+		if math.Abs(numeric-dy[o]) > 1e-6 {
+			t.Errorf("output %d: analytic %v, numeric %v", o, dy[o], numeric)
+		}
+	}
+	// Beta weighs loss and gradient by σ^(2β) = e^(β·s) per target
+	weighted := make([]float64, 4)
+	lw := Gaussian{Beta: 0.5}.Loss(y, target, weighted)
+	var wantW float64
+	for o := range 2 {
+		w := math.Exp(0.5 * y[2+o])
+		s, d := y[2+o], y[o]-target[o]
+		wantW += w * 0.5 * (math.Log(2*math.Pi) + s + d*d*math.Exp(-s))
+		for _, i := range []int{o, 2 + o} {
+			if math.Abs(weighted[i]-w*dy[i]) > 1e-12 {
+				t.Errorf("beta: gradient %d is %v, want %v", i, weighted[i], w*dy[i])
+			}
+		}
+	}
+	if math.Abs(lw-wantW) > 1e-12 {
+		t.Errorf("beta: loss %v, want %v", lw, wantW)
+	}
+	// a log variance beyond the bound gets no gradient and a finite loss
+	far := []float64{0, -1000}
+	g := make([]float64, 2)
+	if l := (Gaussian{}).Loss(far, []float64{1}, g); math.IsInf(l, 0) || math.IsNaN(l) || g[1] != 0 || math.IsNaN(g[0]) {
+		t.Errorf("clamped: loss %v, gradient %v", l, g)
+	}
+	if (Gaussian{}).TargetSize(6) != 3 {
+		t.Error("TargetSize")
+	}
+	for _, beta := range []float64{-0.1, 1.5, math.NaN()} {
+		if err := validateLoss(Gaussian{Beta: beta}, 2); err == nil {
+			t.Errorf("no error for beta %v", beta)
+		}
+	}
+	for _, outputs := range []int{1, 3} {
+		if err := validateLoss(Gaussian{}, outputs); err == nil {
+			t.Errorf("no error for %d outputs", outputs)
+		}
+	}
+	if err := validateLoss(Gaussian{Beta: 0.5}, 4); err != nil {
+		t.Error(err)
+	}
+	n := gradNet(t, 1, []int{3}, 2, Tanh, Linear, false, 0)
+	twice := Data{X: [][]float64{{1}}, Y: [][]float64{{1, 1}}}
+	if _, err := Fit(context.Background(), n, twice, Data{}, FitConfig{Loss: Gaussian{}}); err == nil {
+		t.Error("no error for a target with one value per output")
+	}
+}
+
+// TestFitGaussianLearnsNoise trains mean and variance on data whose noise
+// grows with x: the predicted standard deviation must follow the true one,
+// and with the plain likelihood μ ± 1.28·σ must cover about 80 % of new
+// records.
+func TestFitGaussianLearnsNoise(t *testing.T) {
+	if testing.Short() {
+		t.Skip("trains networks")
+	}
+	sd := func(x float64) float64 { return 0.1 + 0.4*x }
+	for _, beta := range []float64{0, 0.5} {
+		rng := rand.New(rand.NewPCG(39, 40))
+		draw := func(count int) Data {
+			var d Data
+			for range count {
+				x := rng.Float64() * 2
+				d.X, d.Y = append(d.X, []float64{x}), append(d.Y, []float64{curve(x) + sd(x)*rng.NormFloat64()})
+			}
+			return d
+		}
+		train, val, test := draw(3000), draw(500), draw(4000)
+		n := gradNet(t, 1, []int{32}, 2, Tanh, Linear, false, 0)
+		if _, err := Fit(context.Background(), n, train, val, FitConfig{
+			Epochs: 200, LearningRate: 0.005, Patience: 20, Rand: rand.New(rand.NewPCG(4, 4)), Loss: Gaussian{Beta: beta},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		inside := 0
+		for i, x := range test.X {
+			p, _ := n.Predict(x)
+			if math.Abs(test.Y[i][0]-p[0]) <= 1.2816*math.Exp(p[1]/2) {
+				inside++
+			}
+		}
+		coverage := float64(inside) / float64(len(test.X))
+		for _, x := range []float64{0.2, 1.0, 1.8} {
+			p, _ := n.Predict([]float64{x})
+			t.Logf("beta %v: σ at %v: %.3f (true %.3f), μ off by %.3f", beta, x, math.Exp(p[1]/2), sd(x), p[0]-curve(x))
+			if got := math.Exp(p[1] / 2); math.Abs(got-sd(x)) > 0.25*sd(x) {
+				t.Errorf("beta %v: σ at %v is %.3f, true %.3f", beta, x, got, sd(x))
+			}
+		}
+		t.Logf("beta %v: coverage of μ ± 1.28σ %.3f", beta, coverage)
+		// β-NLL learns the mean better and the variance a little too small,
+		// so only the plain likelihood must be calibrated
+		if beta == 0 && (coverage < 0.75 || coverage > 0.85) {
+			t.Errorf("beta %v: μ ± 1.28σ covers %.3f of new records", beta, coverage)
+		}
+	}
+}
