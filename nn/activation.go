@@ -87,7 +87,7 @@ func (a Activation) apply(z, out []float64) {
 }
 
 // derivative returns f'(z) expressed through the activation output y = f(z).
-// Softmax is handled together with the cross-entropy loss and never reaches here.
+// Softmax is handled together with the cross-entropy loss or by Backward.
 func (a Activation) derivative(y float64) float64 {
 	switch a {
 	case Sigmoid:
@@ -101,5 +101,30 @@ func (a Activation) derivative(y float64) float64 {
 		return 0
 	default:
 		return 1
+	}
+}
+
+// Backward converts dy, the gradient of a loss with respect to the outputs y
+// of the activation, into dz, the gradient with respect to its inputs z
+// (the logits of an output layer), through the derivative of the
+// activation; for Softmax through its Jacobian: dz_i = y_i·(dy_i − Σ_j y_j·dy_j).
+// y, dy and dz have the same length; dz may be dy.
+//
+// It is the step from a loss written in terms of the outputs to the
+// [Gradient] that [Network.TrainBatchGradient] needs.
+func (a Activation) Backward(y, dy, dz []float64) {
+	n := min(len(y), len(dy), len(dz))
+	if a == Softmax {
+		var dot float64
+		for i := range n {
+			dot += y[i] * dy[i]
+		}
+		for i := range n {
+			dz[i] = y[i] * (dy[i] - dot)
+		}
+		return
+	}
+	for i := range n {
+		dz[i] = dy[i] * a.derivative(y[i])
 	}
 }
