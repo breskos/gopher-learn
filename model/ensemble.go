@@ -159,6 +159,8 @@ func (e *Ensemble) validate(task nn.Task, target string, columns []Column) error
 			return fmt.Errorf("model: ensemble member %d is an ensemble", k)
 		case m.Task != task || m.Target != target:
 			return fmt.Errorf("model: ensemble member %d has another task or target", k)
+		case m.Intervals != nil:
+			return fmt.Errorf("model: ensemble member %d has intervals, which an ensemble cannot combine yet", k)
 		}
 		if err := m.Validate(); err != nil {
 			return fmt.Errorf("model: ensemble member %d: %w", k, err)
@@ -383,6 +385,9 @@ func TrainEnsemble(ctx context.Context, records []Record, cfg EnsembleConfig) (*
 	}
 	members := make([]*Model, len(cfg.Members))
 	for k, c := range cfg.Members {
+		if c.Intervals != nil {
+			return nil, fmt.Errorf("model: ensemble member %d has intervals, which an ensemble cannot combine yet", k)
+		}
 		m, _, err := Train(ctx, records, c)
 		if err != nil {
 			return nil, fmt.Errorf("model: member %d: %w", k, err)

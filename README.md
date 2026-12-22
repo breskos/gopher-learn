@@ -15,6 +15,7 @@ Machine learning for tabular data and streams in pure Go, with no dependencies o
 - Gradient-boosted decision trees: histogram-based, deterministic, on all cores; usually the strongest model for tabular data
 - Linear and logistic regression, k-means clustering and PCA as fast, exact baselines
 - Feed-forward networks (multi-layer perceptrons) with sigmoid, tanh, ReLU, linear and softmax activations, SGD, momentum and Adam, dropout, layer normalization and early stopping
+- Custom losses for networks: absolute error, Huber against outliers, quantiles and the Gaussian likelihood for prediction intervals (also in `model`, `auto` and the command line), or any loss given as its gradient at the outputs (policy gradients for reinforcement learning), gradients with respect to the inputs, soft updates of target networks and optimizer state that survives a restart
 - A training engine that decays the learning rate and keeps the best network according to a criterion of your choice
 - Online learning for streams: test-then-train evaluation, bounded memory and concept drift detection (ADWIN, Page-Hinkley)
 - A production online learning service: delayed feedback and corrections by event ID, experience replay, outlier filter, gradient clipping, guardrail with automatic rollback and lock-free live predictions
@@ -128,6 +129,26 @@ noise    0.002 ± 0.003   ← unused
 
 It works for every model, needs no retraining, runs on all cores and exposes data leaks: a column that is only known after the outcome stands out with a far higher importance than everything else.
 
+## Custom losses and gradients
+
+Train a network with a loss of your own: a median or Huber against outliers, quantiles for an interval, or a gradient at the outputs for losses without targets, such as a policy that learns from rewards ([guide](docs/gradients.md), [example](examples/custom-loss)):
+
+```go
+nn.Fit(ctx, net, train, val, nn.FitConfig{Loss: nn.Quantile{Levels: []float64{0.1, 0.9}}}) // an 80 % interval
+
+net.TrainBatchGradient(states, func(k int, y, dz []float64) float64 {
+	for o := range dz {
+		dz[o] = advantage[k] * y[o] // −advantage · (onehot(action) − π) at the logits
+	}
+	dz[action[k]] -= advantage[k]
+	return -advantage[k] * math.Log(y[action[k]])
+}, step)
+```
+
+In `model` it is one field: `Config.Fit.Loss` for regression networks and `Config.Intervals: []float64{0.1, 0.9}` for `Prediction.Interval`; `auto` lets networks compete with Huber when the target has outliers and the metric is MAE.
+
+On data with 10 % outliers, Huber lands 5 times closer to the true curve than squared error; one quantile network covers 78.5 % of new records with its 80 % interval; a softmax policy learns from clicks alone to show every visitor its best offer. The batched training on all cores, the optimizers and the protection against NaN stay the same, and the built-in loss given as a gradient trains the same network bit for bit. [gopher-reward](https://github.com/breskos/gopher-reward) builds reinforcement learning on it.
+
 ## Install
 
 ```
@@ -141,7 +162,7 @@ Requires Go 1.24 or newer.
 | Package | Purpose |
 | --- | --- |
 | [`model`](model) | Raw records in, predictions out: preprocessing and network as one artifact |
-| [`nn`](nn) | The neural network: create, train with `nn.Fit`, predict |
+| [`nn`](nn) | The neural network: create, train with `nn.Fit` or a custom loss, predict |
 | [`learn`](learn) | Data sets and samples, CSV and LIBSVM loaders |
 | [`engine`](engine) | Batch training with learning rate decay and model selection |
 | [`online`](online) | Continuous training from a stream of samples |
@@ -275,6 +296,7 @@ label, err := net.Classify([]float64{0, 1})
 - [Model selection](docs/selection.md)
 - [Automatic model choice](docs/auto.md)
 - [Explainability](docs/explain.md)
+- [Custom losses and gradients](docs/gradients.md)
 - [Performance](docs/performance.md)
 - [Embedded systems](docs/embedded.md)
 - [Engine](docs/engine.md)

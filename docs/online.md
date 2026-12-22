@@ -47,7 +47,7 @@ log.Printf("accuracy on the last %d samples: %.3f", o.Prequential.Len(), o.Prequ
 
 `Iterate` retrains on the remembered samples with `nn.Fit` and returns the macro F1 score (classification) or correct ratio (regression) on a held-out split. The epoch with the lowest loss on that split is kept, so an unlucky learning rate cannot make the network worse. Call it regularly; the hot shots alone adapt quickly but not thoroughly.
 
-`Config.Optimizer` can switch `Iterate` to another optimizer, e.g. `nn.DefaultAdam` with learning rates around 0.005 to 0.02. On the synthetic streams plain SGD did as well or better: each iteration trains only a few epochs on a small memory, where Adam's adaptive steps do not pay off.
+`Config.Optimizer` can switch `Iterate` to another optimizer, e.g. `nn.DefaultAdam` with learning rates around 0.005 to 0.02. On the synthetic streams plain SGD did as well or better: each iteration trains only a few epochs on a small memory, where Adam's adaptive steps do not pay off. Every iteration starts with a new optimizer, so there is no optimizer state to save between iterations or restarts; `persist.SaveOnline` saves the network and the memory.
 
 Prefer `nn.Tanh` with `nn.Softmax` outputs for online classification: sigmoid outputs trained on squared error saturate and can get stuck after a change of concept.
 

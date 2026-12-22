@@ -53,6 +53,26 @@ steps, for online learning or custom loops. A step whose loss or gradient is
 NaN or infinite is skipped and returns [ErrNonFinite], so a bad sample never
 destroys a network.
 
+# Custom losses and gradients
+
+[FitConfig.Loss] trains with another loss than the built-in one:
+[AbsoluteError] (the median), [Huber] (robust against outliers),
+[Quantile] (one quantile per output, for example the bounds of an
+interval) or [Gaussian] (the mean and the variance of every target);
+[SquaredError] is the built-in loss of networks without softmax.
+
+[Network.TrainBatchGradient] trains one batch with a loss of any kind,
+given as a [Gradient]: a function that gets the outputs of every sample and
+writes the gradient of its loss with respect to the logits (the sums of
+the output layer before the activation). It serves losses that have no
+target, such as the policy gradient of reinforcement learning, and goes
+through the same training as TrainBatchWith; [Activation.Backward]
+converts a gradient with respect to the outputs into one at the logits.
+[Network.InputGradients] returns the gradient with respect to the inputs
+(saliency, or the gradient of a critic with respect to an action), and
+[Network.Blend] moves the weights towards those of another network (the
+soft update of target networks). See the [gradients guide].
+
 # Determinism and speed
 
 Large layers are trained on all cores ([FitConfig.Workers]), and the result is
@@ -85,8 +105,12 @@ RISC-V and WebAssembly (TinyGo is planned). See the [embedded guide].
 
 Networks serialize to JSON directly; [github.com/breskos/gopher-learn/persist]
 writes and validates them, and [github.com/breskos/gopher-learn/onnx]
-exports them to ONNX.
+exports them to ONNX. [MarshalOptimizer] and [UnmarshalOptimizer] save and
+restore the state of the built-in optimizers (the moments of Adam, the
+velocities of momentum), so a training that stops and starts again goes on
+exactly where it stopped; nothing of it is in the network.
 
 [embedded guide]: https://github.com/breskos/gopher-learn/blob/master/docs/embedded.md
+[gradients guide]: https://github.com/breskos/gopher-learn/blob/master/docs/gradients.md
 */
 package nn

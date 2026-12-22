@@ -52,8 +52,11 @@ unknown or expired event returns [ErrUnknownEvent].
 [Service.Live] is the version that answers predictions, [Service.History] the
 last [Config.History] versions; [Service.Rollback] returns to the previous one
 by hand. With [Config.SnapshotDir], every published version is saved as a
-file. [Config.OnPublish], [Config.OnRollback] and [Config.OnDrift] report
-what happened, and [Service.Stats] counts it.
+file; [Config.SnapshotOptimizer] (off by default) saves the state of a
+built-in optimizer such as Adam with it, and after a restart [Config.Resume]
+lets the shadow network go on with it. [Config.OnPublish],
+[Config.OnRollback] and [Config.OnDrift] report what happened, and
+[Service.Stats] counts it.
 
 # Concurrency
 

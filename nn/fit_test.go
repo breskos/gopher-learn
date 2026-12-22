@@ -345,7 +345,7 @@ func TestSmallMatchesBatched(t *testing.T) {
 		for k, x := range data.X {
 			copy(s.acts[0][k*2:], x)
 		}
-		lossSmall := n.trainSmall(s, len(data.X), data.Y)
+		lossSmall := n.trainSmall(s, len(data.X), func(s *trainState, b int) float64 { return n.outputDeltas(s, b, data.Y) })
 		gw := make([][]float64, len(n.Layers))
 		for i := range n.Layers {
 			gw[i] = append(slices.Clone(s.gradW[i]), s.gradB[i]...)

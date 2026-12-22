@@ -319,41 +319,54 @@ func (n *Network) TrainBatchWeighted(xs, targets [][]float64, weights []float64,
 }
 
 func (n *Network) trainBatch(xs, targets [][]float64, weights []float64, step Step) (float64, error) {
-	if len(xs) == 0 {
-		return 0, errors.New("nn: empty batch")
-	}
 	if len(xs) != len(targets) {
 		return 0, fmt.Errorf("nn: %d inputs but %d targets", len(xs), len(targets))
+	}
+	out := n.OutputSize()
+	for b, t := range targets {
+		if len(t) != out {
+			return 0, fmt.Errorf("%w: target %d has %d values, network outputs %d", ErrDimension, b, len(t), out)
+		}
+	}
+	return n.update(xs, step, func(s *trainState, b int) float64 {
+		s.weights = weights
+		loss := n.outputDeltas(s, b, targets)
+		s.weights = nil
+		return loss
+	})
+}
+
+// update performs one step of gradient descent on the batch xs. deltas
+// computes the deltas of the output layer from the activations in s and
+// returns the summed loss; the mean loss is returned.
+func (n *Network) update(xs [][]float64, step Step, deltas func(s *trainState, b int) float64) (float64, error) {
+	if len(xs) == 0 {
+		return 0, errors.New("nn: empty batch")
 	}
 	if step.Optimizer == nil {
 		return 0, errors.New("nn: no optimizer")
 	}
-	in, out := n.InputSize(), n.OutputSize()
+	in := n.InputSize()
 	for b, x := range xs {
 		if len(x) != in {
 			return 0, fmt.Errorf("%w: sample %d has %d values, network expects %d", ErrDimension, b, len(x), in)
 		}
-		if len(targets[b]) != out {
-			return 0, fmt.Errorf("%w: target %d has %d values, network outputs %d", ErrDimension, b, len(targets[b]), out)
-		}
 	}
 	b := len(xs)
 	s := n.trainState(b)
-	s.weights = weights
-	defer func() { s.weights = nil }()
 	for k, x := range xs {
 		copy(s.acts[0][k*in:], x)
 	}
 	var loss float64
 	if n.small() {
-		loss = n.trainSmall(s, b, targets)
+		loss = n.trainSmall(s, b, deltas)
 	} else {
 		rng := rand.Float64
 		if step.Rand != nil {
 			rng = step.Rand.Float64
 		}
 		n.forwardBatch(s, b, step.Workers, rng)
-		loss = n.outputDeltas(s, b, targets)
+		loss = deltas(s, b)
 		n.backwardBatch(s, b, step.Workers, true)
 	}
 
@@ -426,8 +439,9 @@ func (n *Network) small() bool {
 }
 
 // trainSmall computes the gradients of a batch sample by sample and returns
-// the summed loss. It gives the same result as the batched path.
-func (n *Network) trainSmall(s *trainState, b int, targets [][]float64) float64 {
+// the summed loss that deltas computes. It gives the same result as the
+// batched path.
+func (n *Network) trainSmall(s *trainState, b int, deltas func(s *trainState, b int) float64) float64 {
 	for i := range n.Layers {
 		clear(s.gradW[i])
 		clear(s.gradB[i])
@@ -437,7 +451,7 @@ func (n *Network) trainSmall(s *trainState, b int, targets [][]float64) float64 
 			l.forward(s.acts[i][k*l.Inputs:(k+1)*l.Inputs], s.acts[i+1][k*l.Outputs:(k+1)*l.Outputs])
 		}
 	}
-	loss := n.outputDeltas(s, b, targets)
+	loss := deltas(s, b)
 	for k := range b {
 		for i := len(n.Layers) - 1; i >= 0; i-- {
 			l := n.Layers[i]
@@ -549,6 +563,11 @@ func (n *Network) Loss(xs, targets [][]float64) (float64, error) {
 // loss is Loss with optional weights per sample; the result is the
 // weighted mean, or the plain mean if all weights are 0.
 func (n *Network) loss(xs, targets [][]float64, weights []float64) (float64, error) {
+	return n.lossWith(xs, targets, weights, nil)
+}
+
+// lossWith is loss with a Loss; nil uses the built-in loss.
+func (n *Network) lossWith(xs, targets [][]float64, weights []float64, with Loss) (float64, error) {
 	if len(xs) != len(targets) {
 		return 0, fmt.Errorf("nn: %d inputs but %d targets", len(xs), len(targets))
 	}
@@ -556,12 +575,16 @@ func (n *Network) loss(xs, targets [][]float64, weights []float64) (float64, err
 		return 0, nil
 	}
 	in, out := n.InputSize(), n.OutputSize()
+	size := out
+	if with != nil {
+		size = targetSize(with, out)
+	}
 	for i, x := range xs {
 		if len(x) != in {
 			return 0, fmt.Errorf("%w: input %d has %d values, network expects %d", ErrDimension, i, len(x), in)
 		}
-		if len(targets[i]) != out {
-			return 0, fmt.Errorf("%w: target %d has %d values, network outputs %d", ErrDimension, i, len(targets[i]), out)
+		if len(targets[i]) != size {
+			return 0, fmt.Errorf("%w: target %d has %d values, expected %d", ErrDimension, i, len(targets[i]), size)
 		}
 	}
 	var total float64
@@ -574,15 +597,25 @@ func (n *Network) loss(xs, targets [][]float64, weights []float64) (float64, err
 	s := n.trainState(min(len(xs), lossChunk))
 	defer func() { s.weights = nil }()
 	var loss float64
+	var dy []float64
 	for lo := 0; lo < len(xs); lo += lossChunk {
 		hi := min(lo+lossChunk, len(xs))
 		for k, x := range xs[lo:hi] {
 			copy(s.acts[0][k*in:], x)
 		}
 		n.forwardBatch(s, hi-lo, 0, nil)
+		var w []float64
 		if weights != nil {
-			s.weights = weights[lo:hi]
+			w = weights[lo:hi]
 		}
+		if with != nil {
+			if dy == nil {
+				dy = make([]float64, out)
+			}
+			loss += n.outputGradient(s, hi-lo, lossGradient(with, n.Layers[len(n.Layers)-1].Activation, targets[lo:hi], w, dy))
+			continue
+		}
+		s.weights = w
 		loss += n.outputDeltas(s, hi-lo, targets[lo:hi])
 	}
 	if weights != nil {

@@ -261,9 +261,16 @@ func Fit(ctx context.Context, records []model.Record, cfg Config) (*model.Model,
 	if metric.Value == nil {
 		metric = defaultMetric(p)
 	}
+	robust := p.HasOutliers() && metric.Name == evaluation.MAE.Name
+	if p.HasOutliers() && !robust {
+		p.Warnings = append(p.Warnings, fmt.Sprintf("%.1f %% of the targets are outliers, and %s rewards predicting them; if they are errors, set Config.Metric to evaluation.MAE: networks then also compete with the Huber loss (+huber)", 100*p.Outliers, metric.Name))
+	}
 	s := newSearch(records, groups, cfg, p, metric)
 	if p.Imbalanced() {
 		s.balance(model.BalancedWeights(records, cfg.Target))
+	}
+	if robust {
+		s.robust(p.huber)
 	}
 	s.setTimes(times)
 	rep := &Report{Profile: p, Metric: metric.Name, Higher: metric.Higher, Goal: cfg.Goal, Folds: cfg.Folds, Winner: -1, Best: -1}

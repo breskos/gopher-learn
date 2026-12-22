@@ -3,6 +3,7 @@ package nn
 import (
 	"context"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"testing"
 )
@@ -66,6 +67,47 @@ func BenchmarkTrainBatch32(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				_, _ = n.TrainBatchWith(d.X, d.Y, step)
+			}
+		})
+	}
+}
+
+// BenchmarkTrainBatchGradient32 is BenchmarkTrainBatch32 with the gradient
+// of the same loss given by the caller.
+func BenchmarkTrainBatchGradient32(b *testing.B) {
+	for _, s := range shapes {
+		b.Run(s.name, func(b *testing.B) {
+			n := benchNet(b, s.inputs, s.hidden, s.out, Tanh)
+			d := benchData(s.inputs, s.out, 32)
+			step := Step{Optimizer: DefaultAdam(), LearningRate: 0.001}
+			grad := func(k int, y, dz []float64) float64 {
+				var l float64
+				for o, v := range y {
+					dz[o] = v - d.Y[k][o]
+					if d.Y[k][o] > 0 {
+						l -= math.Log(max(v, 1e-15))
+					}
+				}
+				return l
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				_, _ = n.TrainBatchGradient(d.X, grad, step)
+			}
+		})
+	}
+}
+
+// BenchmarkInputGradients32 measures the gradient of a batch of 32 inputs.
+func BenchmarkInputGradients32(b *testing.B) {
+	for _, s := range shapes {
+		b.Run(s.name, func(b *testing.B) {
+			n := benchNet(b, s.inputs, s.hidden, s.out, Tanh)
+			d := benchData(s.inputs, s.out, 32)
+			grad := func(_ int, _, dz []float64) float64 { dz[0] = 1; return 0 }
+			b.ReportAllocs()
+			for b.Loop() {
+				_, _, _ = n.InputGradients(d.X, grad)
 			}
 		})
 	}

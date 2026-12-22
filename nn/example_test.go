@@ -1,7 +1,9 @@
 package nn_test
 
 import (
+	"context"
 	"fmt"
+	"math"
 	"math/rand/v2"
 
 	"github.com/breskos/gopher-learn/nn"
@@ -37,4 +39,88 @@ func Example() {
 	// [0 1] different
 	// [1 0] different
 	// [1 1] same
+}
+
+// A policy gradient: a softmax policy learns which of three arms pays most,
+// from rewards only. The gradient of −advantage·log π(arm) with respect to
+// the logits is −advantage·(onehot(arm) − π).
+func ExampleNetwork_TrainBatchGradient() {
+	policy, err := nn.New(nn.Config{
+		Inputs: 1, Hidden: []int{4}, Outputs: 3,
+		HiddenActivation: nn.Tanh, OutputActivation: nn.Softmax,
+		Rand: rand.New(rand.NewPCG(1, 2)),
+	})
+	if err != nil {
+		panic(err)
+	}
+	pays := []float64{0.2, 0.8, 0.4} // chance of a reward per arm
+	rng := rand.New(rand.NewPCG(3, 4))
+	step := nn.Step{Optimizer: nn.DefaultAdam(), LearningRate: 0.05}
+	xs := [][]float64{{1}, {1}, {1}, {1}, {1}, {1}, {1}, {1}}
+	arms, rewards := make([]int, len(xs)), make([]float64, len(xs))
+	for range 200 {
+		probs, _ := policy.Predict(xs[0])
+		var mean float64
+		for k := range xs {
+			arms[k] = pick(rng, probs)
+			rewards[k] = 0
+			if rng.Float64() < pays[arms[k]] {
+				rewards[k] = 1
+			}
+			mean += rewards[k] / float64(len(xs))
+		}
+		_, err := policy.TrainBatchGradient(xs, func(k int, y, dz []float64) float64 {
+			adv := rewards[k] - mean
+			for o := range dz {
+				dz[o] = adv * y[o]
+			}
+			dz[arms[k]] -= adv
+			return -adv * math.Log(y[arms[k]])
+		}, step)
+		if err != nil {
+			panic(err)
+		}
+	}
+	probs, _ := policy.Predict(xs[0])
+	fmt.Println("best arm:", nn.ArgMax(probs), "chosen with more than 0.9:", probs[1] > 0.9)
+	// Output:
+	// best arm: 1 chosen with more than 0.9: true
+}
+
+func pick(rng *rand.Rand, probs []float64) int {
+	u := rng.Float64()
+	for i, p := range probs {
+		if u < p {
+			return i
+		}
+		u -= p
+	}
+	return len(probs) - 1
+}
+
+// A network with two outputs learns the bounds of an 80 % interval: the
+// quantiles 0.1 and 0.9 of a target whose noise grows with x.
+func ExampleQuantile() {
+	rng := rand.New(rand.NewPCG(5, 6))
+	var train nn.Data
+	for range 2000 {
+		x := rng.Float64()
+		y := x + (0.1+0.5*x)*rng.NormFloat64()
+		train.X, train.Y = append(train.X, []float64{x}), append(train.Y, []float64{y, y}) // the target once per output
+	}
+	net, err := nn.New(nn.Config{Inputs: 1, Hidden: []int{16}, Outputs: 2, HiddenActivation: nn.Tanh, OutputActivation: nn.Linear, Rand: rand.New(rand.NewPCG(7, 8))})
+	if err != nil {
+		panic(err)
+	}
+	cfg := nn.FitConfig{Epochs: 100, Rand: rand.New(rand.NewPCG(9, 10)), Loss: nn.Quantile{Levels: []float64{0.1, 0.9}}}
+	if _, err := nn.Fit(context.Background(), net, train, nn.Data{}, cfg); err != nil {
+		panic(err)
+	}
+	narrow, _ := net.Predict([]float64{0.1})
+	wide, _ := net.Predict([]float64{0.9})
+	fmt.Println("low below high:", narrow[0] < narrow[1] && wide[0] < wide[1])
+	fmt.Println("wider where the noise is larger:", wide[1]-wide[0] > 2*(narrow[1]-narrow[0]))
+	// Output:
+	// low below high: true
+	// wider where the noise is larger: true
 }

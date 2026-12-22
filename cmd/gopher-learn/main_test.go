@@ -148,6 +148,12 @@ func TestErrors(t *testing.T) {
 		"categorical onnx": {"export", m, "-out", filepath.Join(dir, "m.onnx")},
 		"bad flag":         {"predict", "-x", m, data},
 		"learn with trees": {"serve", filepath.Join(dir, "none.json")},
+		"bad loss":         {"train", data, "-target", "y", "-comma", ";", "-loss", "cubic"},
+		"bad huber":        {"train", data, "-target", "y", "-comma", ";", "-loss", "huber=-1"},
+		"loss with args":   {"train", data, "-target", "y", "-comma", ";", "-loss", "absolute=2"},
+		"bad interval":     {"train", data, "-target", "y", "-comma", ";", "-interval", "1.5"},
+		"interval trees":   {"train", data, "-target", "y", "-comma", ";", "-ignore", "id,class", "-learner", "trees", "-interval", "0.8"},
+		"loss class":       {"train", data, "-target", "class", "-comma", ";", "-ignore", "id,y", "-loss", "absolute"},
 	} {
 		if _, err := cli(t, args...); err == nil {
 			t.Errorf("%s: expected error", name)
@@ -447,5 +453,38 @@ func TestDocumentation(t *testing.T) {
 				t.Errorf("%s: flag %s is not documented", cmd, name)
 			}
 		}
+	}
+}
+
+func TestLossAndInterval(t *testing.T) {
+	dir := t.TempDir()
+	data := writeCSV(t, dir, 600, false)
+	m := filepath.Join(dir, "m.json")
+	for _, loss := range []string{"absolute", "huber", "huber=0.5", "squared"} {
+		if out, err := cli(t, "train", data, "-target", "y", "-comma", ";", "-ignore", "id,class", "-out", m, "-epochs", "20", "-loss", loss, "-interval", "0.8"); err != nil {
+			t.Fatalf("%s: %v\n%s", loss, err, out)
+		}
+	}
+	p := filepath.Join(dir, "p.csv")
+	if out, err := cli(t, "predict", m, data, "-comma", ";", "-keep=false", "-out", p); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	got, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(got)), "\n")
+	if lines[0] != "prediction,low,high" || len(lines) != 601 {
+		t.Fatalf("header %q, %d lines", lines[0], len(lines))
+	}
+	var v, lo, hi float64
+	if _, err := fmt.Sscanf(strings.ReplaceAll(lines[1], ",", " "), "%g %g %g", &v, &lo, &hi); err != nil || lo > hi {
+		t.Errorf("row %q", lines[1])
+	}
+	if _, err := cli(t, "export", m, "-out", filepath.Join(dir, "m.onnx")); err == nil {
+		t.Error("exported a model with intervals")
+	}
+	if _, err := cli(t, "serve", m, "-learn"); err == nil {
+		t.Error("served a model with intervals with -learn")
 	}
 }

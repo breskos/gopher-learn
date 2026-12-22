@@ -35,6 +35,7 @@ const (
 	kindKMeans     = "kmeans"
 	kindPCA        = "pca"
 	kindGBDT       = "gbdt"
+	kindOptimizer  = "optimizer"
 )
 
 // minVersion is the oldest format version that can be read per kind.
@@ -51,6 +52,7 @@ var minVersion = map[string]int{
 	kindKMeans:     2,
 	kindPCA:        2,
 	kindGBDT:       2,
+	kindOptimizer:  2,
 }
 
 // ErrFormat is returned for documents of the wrong kind or an unsupported version.
@@ -164,6 +166,34 @@ func ReadNetwork(r io.Reader) (*nn.Network, error) {
 	}
 	return n, nil
 }
+
+// WriteOptimizer writes the state of a built-in optimizer (see
+// nn.MarshalOptimizer) to w.
+func WriteOptimizer(w io.Writer, o nn.Optimizer) error {
+	data, err := nn.MarshalOptimizer(o)
+	if err != nil {
+		return err
+	}
+	return write(w, kindOptimizer, json.RawMessage(data))
+}
+
+// ReadOptimizer reads and checks an optimizer from r.
+func ReadOptimizer(r io.Reader) (nn.Optimizer, error) {
+	var data json.RawMessage
+	if err := read(r, kindOptimizer, &data); err != nil {
+		return nil, err
+	}
+	return nn.UnmarshalOptimizer(data)
+}
+
+// SaveOptimizer writes the state of an optimizer to a file, to go on
+// training after a restart exactly where it stopped.
+func SaveOptimizer(path string, o nn.Optimizer) error {
+	return save(path, func(w io.Writer) error { return WriteOptimizer(w, o) })
+}
+
+// LoadOptimizer reads an optimizer from a file.
+func LoadOptimizer(path string) (nn.Optimizer, error) { return load(path, ReadOptimizer) }
 
 // SaveNetwork writes a network to a file.
 func SaveNetwork(path string, n *nn.Network) error {

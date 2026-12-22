@@ -185,6 +185,9 @@ type Prediction struct {
 	Scores map[string]float64 `json:"scores,omitempty"`
 	// Value is the predicted value in the units of the target (regression only).
 	Value float64 `json:"value,omitempty"`
+	// Interval is the predicted range of the target for a model trained
+	// with Config.Intervals (regression networks only), nil otherwise.
+	Interval *Interval `json:"interval,omitempty"`
 }
 
 // Model turns raw records into predictions. The number features of the
@@ -224,6 +227,10 @@ type Model struct {
 	// positive class if its score, after calibration, is at least the
 	// threshold (see ChooseThreshold). The scores stay as they are.
 	Threshold *Threshold `json:"threshold,omitempty"`
+	// Intervals holds the two quantile levels of Prediction.Interval of a
+	// regression network trained with Config.Intervals: the network has
+	// two more outputs for them. Nil without intervals.
+	Intervals []float64 `json:"intervals,omitempty"`
 }
 
 // Learner returns the kind of learner that makes the predictions.
@@ -457,6 +464,9 @@ func (m *Model) validate() error {
 		}
 	}
 	if m.Network == nil {
+		if m.Intervals != nil {
+			return errors.New("model: intervals need a regression network")
+		}
 		return nil
 	}
 	switch m.Task {
@@ -465,8 +475,11 @@ func (m *Model) validate() error {
 			return errors.New("model: classification network needs one label per output and no target scaler")
 		}
 	case nn.Regression:
-		if m.Network.OutputSize() != 1 {
-			return fmt.Errorf("model: regression network has %d outputs, want 1", m.Network.OutputSize())
+		if m.Network.OutputSize() != 1+len(m.Intervals) {
+			return fmt.Errorf("model: regression network has %d outputs, want %d", m.Network.OutputSize(), 1+len(m.Intervals))
+		}
+		if l := m.Intervals; l != nil && (len(l) != 2 || !(l[0] > 0 && l[0] < l[1] && l[1] < 1)) {
+			return fmt.Errorf("model: invalid interval levels %v", l)
 		}
 		if m.TargetScaler != nil {
 			if err := m.TargetScaler.Validate(); err != nil {
@@ -595,15 +608,23 @@ func (m *Model) predict(r Record) (Prediction, error) {
 		return Prediction{}, err
 	}
 	if m.Task == nn.Regression {
-		v := out[0]
+		values := out
 		if m.TargetScaler != nil {
-			inv, err := m.TargetScaler.Inverse(out)
-			if err != nil {
-				return Prediction{}, err
+			values = make([]float64, len(out))
+			for i, v := range out {
+				inv, err := m.TargetScaler.Inverse([]float64{v})
+				if err != nil {
+					return Prediction{}, err
+				}
+				values[i] = inv[0]
 			}
-			v = inv[0]
 		}
-		return Prediction{Value: v}, nil
+		p := Prediction{Value: values[0]}
+		if len(values) == 3 {
+			// the quantiles are learned apart and may cross
+			p.Interval = &Interval{Low: min(values[1], values[2]), High: max(values[1], values[2])}
+		}
+		return p, nil
 	}
 	return scores(m.Network.Labels, out), nil
 }

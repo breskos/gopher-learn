@@ -133,6 +133,9 @@ func (r *Report) String() string {
 	var b strings.Builder
 	p := r.Profile
 	task := "regression"
+	if p.HasOutliers() {
+		task = fmt.Sprintf("regression (%.1f %% outliers in the target)", 100*p.Outliers)
+	}
 	if p.Task == nn.Classification {
 		balance := "balanced"
 		if p.Imbalanced() {

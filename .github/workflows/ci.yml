@@ -145,7 +145,7 @@ jobs:
         shell: bash
         run: |
           pkgs="./nn/ ./drift/ ./model/ ./online/"
-          bench='^Benchmark(Predict|Predictor|Predictor32|TrainBatch32|FitEpoch|Learn|ADWIN|PageHinkley)$'
+          bench='^Benchmark(Predict|Predictor|Predictor32|TrainBatch32|TrainBatchGradient32|InputGradients32|FitEpoch|Learn|ADWIN|PageHinkley)$'
           git worktree add ../base "origin/${{ github.base_ref }}"
           (cd ../base && go test -run='^$' -bench="$bench" -benchtime=200ms -count=5 $pkgs > ../base.txt) || true
           go test -run='^$' -bench="$bench" -benchtime=200ms -count=5 $pkgs > ../head.txt

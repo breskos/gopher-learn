@@ -76,6 +76,12 @@ type FitConfig struct {
 	Workers int
 	// OnEpoch is called after every epoch. Returning false stops training.
 	OnEpoch func(EpochStats) bool
+	// Loss is the loss to train with, for example Huber{} against outliers
+	// or Quantile{} for quantiles; the training and validation losses in
+	// History and early stopping use it, too. Nil keeps the built-in loss:
+	// cross-entropy for a Softmax output layer, half squared error
+	// otherwise (the same as SquaredError{}, bit for bit).
+	Loss Loss
 }
 
 // EpochStats describes one finished epoch.
@@ -137,6 +143,19 @@ func Fit(ctx context.Context, n *Network, train, val Data, cfg FitConfig) (*Hist
 			return nil, fmt.Errorf("%w: validation weight %d is %v", ErrNonFinite, i, v)
 		}
 	}
+	if cfg.Loss != nil {
+		if err := validateLoss(cfg.Loss, n.OutputSize()); err != nil {
+			return nil, err
+		}
+		size := targetSize(cfg.Loss, n.OutputSize())
+		for _, d := range []Data{train, val} {
+			for i, y := range d.Y {
+				if len(y) != size {
+					return nil, fmt.Errorf("%w: target %d has %d values, the loss needs %d", ErrDimension, i, len(y), size)
+				}
+			}
+		}
+	}
 	if cfg.Patience > 0 && val.Len() == 0 {
 		return nil, errors.New("nn: early stopping needs validation data")
 	}
@@ -167,6 +186,24 @@ func Fit(ctx context.Context, n *Network, train, val Data, cfg FitConfig) (*Hist
 	if weights != nil {
 		ws = make([]float64, 0, cfg.BatchSize)
 	}
+	var grad Gradient
+	if cfg.Loss != nil {
+		// one closure for the whole run; xs, ys and ws are the current batch
+		dy := make([]float64, n.OutputSize())
+		act := n.Layers[len(n.Layers)-1].Activation
+		grad = func(k int, y, dz []float64) float64 {
+			l := cfg.Loss.Loss(y, ys[k], dy)
+			act.Backward(y, dy, dz)
+			if weights != nil {
+				w := ws[k]
+				for o := range dz {
+					dz[o] *= w
+				}
+				l *= w
+			}
+			return l
+		}
+	}
 	for epoch := range cfg.Epochs {
 		start := time.Now()
 		lr := cfg.LearningRate
@@ -190,10 +227,14 @@ func Fit(ctx context.Context, n *Network, train, val Data, cfg FitConfig) (*Hist
 			}
 			var loss float64
 			var err error
-			if weights != nil {
+			switch {
+			case grad != nil:
+				loss, err = n.TrainBatchGradient(xs, grad, step)
+				ws = ws[:0]
+			case weights != nil:
 				loss, err = n.TrainBatchWeighted(xs, ys, ws, step)
 				ws = ws[:0]
-			} else {
+			default:
 				loss, err = n.TrainBatchWith(xs, ys, step)
 			}
 			if errors.Is(err, ErrNonFinite) {
@@ -213,7 +254,7 @@ func Fit(ctx context.Context, n *Network, train, val Data, cfg FitConfig) (*Hist
 		}
 		stats := EpochStats{Epoch: epoch, LearningRate: lr, TrainLoss: total / float64(train.Len())}
 		if val.Len() > 0 {
-			vl, err := n.loss(val.X, val.Y, val.W)
+			vl, err := n.lossWith(val.X, val.Y, val.W, cfg.Loss)
 			if err != nil {
 				return h, fmt.Errorf("nn: validation: %w", err)
 			}

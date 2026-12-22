@@ -63,7 +63,15 @@ type Profile struct {
 	// Warnings says what may make the scores too optimistic, for example
 	// date columns while the folds are random.
 	Warnings []string `json:"warnings,omitempty"`
+	// Outliers is the share of regression targets more than 4.5 robust
+	// standard deviations (1.4826 times the median absolute deviation) from
+	// the median; from 1 % on and with the metric MAE, networks also
+	// compete with the Huber loss.
+	Outliers float64  `json:"outliers,omitempty"`
 	labels   []string // the classes, sorted
+	// huber is the delta of the Huber loss in the units of the standardized
+	// target: 1.345 robust standard deviations
+	huber float64
 }
 
 // IgnoredColumn is a column Fit leaves out, and why.
@@ -197,6 +205,54 @@ func useless(c ColumnProfile, rows int) string {
 // it would have with balanced classes.
 func (p Profile) Imbalanced() bool { return p.Task == nn.Classification && p.Balance < 0.5 }
 
+// HasOutliers reports whether at least 1 % of the targets of a regression
+// are outliers (see Outliers).
+func (p Profile) HasOutliers() bool { return p.Task == nn.Regression && p.Outliers >= 0.01 }
+
+// outliers sets Outliers and the Huber delta from the regression targets.
+func (p *Profile) outliers(records []model.Record, target string) {
+	ys := make([]float64, len(records))
+	var mean float64
+	for i, r := range records {
+		ys[i], _ = strconv.ParseFloat(strings.TrimSpace(r[target]), 64)
+		mean += ys[i] / float64(len(ys))
+	}
+	var variance float64
+	for _, y := range ys {
+		variance += (y - mean) * (y - mean) / float64(len(ys))
+	}
+	sorted := slices.Clone(ys)
+	slices.Sort(sorted)
+	median := quantile(sorted, 0.5)
+	dev := make([]float64, len(ys))
+	for i, y := range ys {
+		dev[i] = math.Abs(y - median)
+	}
+	slices.Sort(dev)
+	robust := 1.4826 * quantile(dev, 0.5)
+	if robust == 0 || variance == 0 {
+		return // most targets are equal: no scale to measure outliers on
+	}
+	far := 0
+	for _, d := range dev {
+		if d > 4.5*robust {
+			far++
+		}
+	}
+	p.Outliers = float64(far) / float64(len(ys))
+	p.huber = 1.345 * robust / math.Sqrt(variance)
+}
+
+// quantile returns the quantile q of sorted values, interpolated.
+func quantile(sorted []float64, q float64) float64 {
+	pos := q * float64(len(sorted)-1)
+	lo := int(pos)
+	if lo+1 >= len(sorted) {
+		return sorted[len(sorted)-1]
+	}
+	return sorted[lo] + (pos-float64(lo))*(sorted[lo+1]-sorted[lo])
+}
+
 func parseNumber(s string) bool {
 	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
 	return err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
@@ -304,6 +360,7 @@ func profile(records []model.Record, cfg Config) (Profile, [][]int, error) {
 	// groups by class, shuffled
 	rng := rand.New(rand.NewPCG(cfg.Seed, cfg.Seed^0xa070))
 	if p.Task == nn.Regression {
+		p.outliers(records, cfg.Target)
 		g := rng.Perm(len(records))
 		return p, [][]int{g}, nil
 	}

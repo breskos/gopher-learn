@@ -93,3 +93,38 @@ func TestEncoderRoundTrip(t *testing.T) {
 		t.Fatalf("encoded = %v (%v)", v, err)
 	}
 }
+
+func TestOptimizerFile(t *testing.T) {
+	o := nn.DefaultAdam()
+	p := []float64{1, 2}
+	o.Step(0, p, []float64{0.5, -0.5}, 0.01)
+	path := filepath.Join(t.TempDir(), "optimizer.json")
+	if err := SaveOptimizer(path, o); err != nil {
+		t.Fatal(err)
+	}
+	r, err := LoadOptimizer(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := slices.Clone(p), slices.Clone(p)
+	o.Step(0, a, []float64{0.1, 0.2}, 0.01)
+	r.Step(0, b, []float64{0.1, 0.2}, 0.01)
+	if !slices.Equal(a, b) {
+		t.Fatalf("restored Adam steps differently: %v vs %v", a, b)
+	}
+	var buf bytes.Buffer
+	if err := WriteSet(&buf, learn.NewSet(nn.Regression)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadOptimizer(&buf); !errors.Is(err, ErrFormat) {
+		t.Errorf("set read as optimizer: %v", err)
+	}
+	if err := SaveOptimizer(filepath.Join(t.TempDir(), "o.json"), struct{ nn.Optimizer }{o}); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("own optimizer: %v", err)
+	}
+	buf.Reset()
+	buf.WriteString(`{"kind":"optimizer","version":2,"data":{"kind":"adam"}}`)
+	if _, err := ReadOptimizer(&buf); err == nil {
+		t.Error("invalid Adam settings read")
+	}
+}

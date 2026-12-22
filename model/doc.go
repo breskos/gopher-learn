@@ -113,10 +113,18 @@ of a binary classifier for a [ThresholdGoal] such as at most 1 % false
 alarms; set it as [Model.Threshold]. The model applies calibration and
 threshold when it predicts and saves them.
 
+# Losses and intervals
+
+Config.Fit.Loss trains a regression network with another loss than squared
+error, such as nn.Huber against outliers, in standard deviations of the
+target. [Config.Intervals] gives it two more outputs for two quantiles, and
+[Prediction.Interval] holds the range in which the target lies with the
+probability between them.
+
 # Predictions
 
 [Model.Predict] returns a [Prediction]: the label and the score of every
-class, or the value in the units of the target. A value that does not fit
+class, or the value in the units of the target (and its interval). A value that does not fit
 its column (another date layout or unit, an unknown level, a list of another
 length) is an error that wraps [ErrInvalid] and names the column and the
 expected format; an unknown category or tag encodes to zeros. Predict is
