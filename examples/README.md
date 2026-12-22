@@ -49,6 +49,10 @@ Lets `auto.Fit` choose the encoding and between linear models, trees and network
 
 Checks the promises of the search on records it never saw: daily sales with folds in time order against random folds, and card payments with 3 % fraud with class weights, calibrated scores and a threshold for at most 5 % false alarms. Needs no data files. See [evaluation](evaluation) and [docs/auto.md](../docs/auto.md#time-order).
 
+## Custom losses and gradients
+
+Trains networks with losses other than squared error: Huber and absolute error on data with outliers, one network for the bounds of an 80 % interval, a softmax policy that learns from clicks with a policy gradient, and gradients with respect to the inputs that show which input a network relies on. Needs no data files. See [custom-loss](custom-loss) and [docs/gradients.md](../docs/gradients.md).
+
 ## Online service (production online learning)
 
 Trains a model on the history of an event log, then runs it as a live service with delayed, wrong and corrupt feedback, corrections and a concept drift, and compares it with the frozen model. Also serves the model over HTTP. Needs no data files. See [online-service](online-service) and [docs/service.md](../docs/service.md).

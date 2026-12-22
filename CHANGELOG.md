@@ -1,6 +1,20 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
+## [0.15.0] Unreleased
+
+Explanations, intervals, anomalies and custom losses. The first part is done: custom losses and gradients for networks. See [docs/gradients.md](docs/gradients.md).
+
+No breaking API changes: new methods, types and a field only. Training without them gives the same networks bit for bit.
+
+### Added
+- **Custom losses in `nn`:** the interface `nn.Loss` with `nn.SquaredError` (the built-in loss of networks without softmax), `nn.AbsoluteError` (the median), `nn.Huber` (squared up to `Delta`, linear beyond) and `nn.Quantile` (the pinball loss, one level per output); `nn.FitConfig.Loss` trains with it, and the training and validation losses and early stopping use it. On data with 10 % outliers a network trained with Huber lands 5 times closer to the true curve than with squared error; a network with the levels 0.1 and 0.9 covers 78.5 % of new records with its 80 % interval.
+- **Training with a gradient:** `nn.Network.TrainBatchGradient` trains a batch with a `nn.Gradient`, a function that writes the gradient of any loss with respect to the logits of the output layer, for losses without targets such as policy gradients; it goes through the same training as `TrainBatchWith` (all cores with the same result, optimizers, weight decay, clipping, NaN protection, no allocation per step), and the built-in loss given as a gradient trains the same network bit for bit. `nn.Activation.Backward` converts a gradient with respect to the outputs into one at the logits, through the Jacobian for softmax.
+- **Gradients with respect to the inputs:** `nn.Network.InputGradients` returns them without changing the network: saliency, and the gradient of a critic with respect to an action.
+- **Soft updates:** `nn.Network.Blend` moves every parameter a share towards those of another network of the same shape (target networks of DQN and SAC, averaged weights).
+- **Example [custom-loss](examples/custom-loss):** outliers, an interval, a softmax policy that learns from clicks (click rate 0.045 → 0.086, best possible 0.085) and saliency; no data files needed.
+- **Benchmarks:** `BenchmarkTrainBatchGradient32` and `BenchmarkInputGradients32`, part of the benchmark comparison in CI from the next pull request on.
+
 ## [0.14.0] 2026-12-20
 
 Honest evaluation: folds in time order, weights, calibration and decision thresholds. See [docs/auto.md](docs/auto.md#time-order), [docs/model.md](docs/model.md#weights) and [docs/evaluation.md](docs/evaluation.md#probabilities).

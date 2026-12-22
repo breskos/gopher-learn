@@ -23,7 +23,7 @@ Until v1.0.0 minor versions may change the API; every breaking change is listed 
 | v0.13.0 | Automatic model choice and encoding | released |
 | v0.13.1 | Formats in parts, ensembles and tuning | released |
 | v0.14.0 | Honest evaluation: time, weights and thresholds | released |
-| v0.15.0 | Explanations, intervals and anomalies in streams | planned |
+| v0.15.0 | Explanations, intervals, anomalies and custom losses | in progress |
 | v0.16.0 | Online trees | planned |
 | v0.17.0 | Trees with constraints, gaps and categories | planned |
 | v0.18.0 | Time series features and performance | planned |
@@ -242,9 +242,11 @@ Data and tests (done: `auto/demand.csv` and `auto/payments.csv` in gopher-learn-
 
 Added during the release: `auto.Config.Calibration` chooses the calibration (best, Platt, isotonic or none), isotonic calibration is exported to ONNX, the threshold is for the rarer class by default, and tree thresholds in ONNX round to the nearest float32 (a fix for inputs that equal a threshold).
 
-## v0.15.0 — Explanations, intervals and anomalies in streams
+## v0.15.0 — Explanations, intervals, anomalies and custom losses
 
 Goal: answers to the three questions a service is asked after "what is the prediction": *why?*, *how sure is it?* and *is this record normal?* All three serve models that run inside a Go service, the focus of gopher-learn; the anomaly detector learns from the stream like the online learners, instead of being one more batch model.
+
+Networks get a fourth part: training with a loss the caller defines, given as the gradient at the outputs of the network. A network then learns a median or a quantile instead of a mean, ignores outliers, or learns a policy whose loss depends on rewards rather than targets, which is what [gopher-reward](https://github.com/breskos/gopher-reward) needs for PPO, actor-critic, DQN and SAC. The batched training on all cores, the optimizers, gradient clipping and the protection against NaN stay as they are; only the first step of the backward pass, the gradient at the outputs, comes from outside. It is not an automatic differentiation: the networks stay the dense networks of `nn`.
 
 | ID | Requirement | Description | Status |
 | --- | --- | --- | --- |
@@ -253,16 +255,24 @@ Goal: answers to the three questions a service is asked after "what is the predi
 | FR-03 | Prediction intervals | `gbdt.Config.Loss = gbdt.Quantile` with `Alpha` trains quantile regression; `model.Config.Intervals = []float64{0.1, 0.9}` trains the quantile models next to the model, and `Prediction.Low`, `Prediction.High` give the interval. `auto.Fit` reports the coverage of the interval on its folds (in time order where it uses them). | planned |
 | FR-04 | Anomalies in a stream | A new package `anomaly` with Half-Space Trees: a detector that learns one record at a time with bounded memory and forgets the old normal when the data drifts, with `Learn`, `Score` (between 0 and 1) and a threshold for a share of anomalies. A first pass over a `learn.Set` starts it on history. Saved and loaded like the online learners. | planned |
 | FR-05 | Anomalies in the service | `service.Config.Anomaly` scores every record sent to `/predict` (`"anomaly"` in the answer) and keeps the detector learning from the records it sees; `gopher-learn serve -anomaly`. A record far outside the training data is flagged instead of getting a confident prediction without comment. | planned |
+| FR-06 | Training with a gradient | `nn.Network.TrainBatchGradient(xs, grad, step)` trains one batch with a `nn.Gradient`: a function that gets every sample's outputs and writes the gradient of its loss with respect to the sums of the output layer before the activation (the logits). `nn.Activation.Backward` turns a gradient with respect to the outputs into one with respect to the logits, the Jacobian of softmax included. | done |
+| FR-07 | Losses for regression | `nn.Loss` with `nn.SquaredError` (the loss used so far), `nn.AbsoluteError` (median), `nn.Huber` (robust against outliers) and `nn.Quantile` (pinball loss, one level per output, so one network learns the bounds of an interval); `nn.FitConfig.Loss` trains with it, early stopping and the validation loss included. | done |
+| FR-08 | Gradients with respect to the inputs | `nn.Network.InputGradients(xs, grad)` returns the gradient of a loss with respect to every input without changing the network: how the output reacts to each input (saliency), and the gradient of a critic with respect to an action, which trains the policy of SAC. | done |
+| FR-09 | Soft updates | `nn.Network.Blend(src, tau)` moves every weight a share tau towards those of another network of the same shape (Polyak averaging), for the target networks of DQN and SAC and for an average of weights over training. | done |
 | NFR-01 | Additive explanations | Tests check that contributions add up to the prediction (exactly for trees and linear models, within a tolerance for the approximation) and that TreeSHAP matches a brute-force computation over all subsets on small trees. | planned |
 | NFR-02 | Calibrated intervals | On synthetic data with known noise, an 80 % interval covers between 75 % and 85 % of new records (tested). | planned |
 | NFR-03 | Anomalies found before and after a drift | On a synthetic stream with injected anomalies and a concept drift, the detector reaches an AUC of at least 0.9 before the drift and again within a bounded number of records after it; memory and time per record stay bounded on a million records (tested). | planned |
 | NFR-04 | Fast enough to serve | Explaining one prediction of a model with 200 trees of depth 5 takes below 1 ms; scoring a record for anomalies below 10 µs. | planned |
-| NFR-05 | Small API | Everything is opt-in, and results without it stay bit for bit the same: one method (`Model.Explain`), one field per feature in `model.Config` and `service.Config`, one package (`anomaly`), no new field in `auto.Config`. | planned |
+| NFR-05 | Small API | Everything is opt-in, and results without it stay bit for bit the same: one method (`Model.Explain`), one field per feature in `model.Config` and `service.Config`, one package (`anomaly`), no new field in `auto.Config`; in `nn` three methods (`TrainBatchGradient`, `InputGradients`, `Blend`), one function type (`Gradient`), one interface with four losses (`Loss`), one field (`FitConfig.Loss`) and `Activation.Backward`. | planned |
+| NFR-06 | Correct gradients | Tests compare every gradient (of the weights for `TrainBatchGradient`, of the inputs for `InputGradients`, of every loss and of `Activation.Backward`) with finite differences, for every activation, with dropout off, with layer normalization and with several layers; the gradient of the built-in loss gives the same network bit for bit as `TrainBatchWith`, and `nn.SquaredError` in `Fit` the same as no loss; results do not depend on the number of workers. | done |
+| NFR-07 | No slower | `TrainBatchGradient` trains as fast as `TrainBatchWith` (within 5 % on the benchmark networks) and allocates nothing per step. | done |
+| NFR-08 | Learns what it should | On data with outliers, `nn.Huber` lands closer to the true function than squared error; a network with `nn.Quantile` levels 0.1 and 0.9 covers between 75 % and 85 % of new records; a softmax policy trained with a policy gradient through `TrainBatchGradient` finds the best arm of a bandit (tested, and shown in an example). | done |
 
 Data and tests (with generators in `internal/synth` and files in gopher-learn-data): a regression data set with known, uneven noise for the intervals, and a stream with injected anomalies and a drift in the folder `online`. The existing `anomaly/transactions.csv` gets a generator or is replaced by it.
 
 ### Not in this release
 
+- Losses for `model.Config` and `auto`: the losses of FR-07 are part of `nn` for now; `model` trains networks with squared error and cross-entropy as before.
 - A batch Isolation Forest (planned here before): a detector fitted once does not notice when the normal changes, which is what a service needs; Half-Space Trees cover a fixed data set with one pass, too.
 
 ## v0.16.0 — Online trees
