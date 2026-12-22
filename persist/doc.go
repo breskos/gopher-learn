@@ -2,7 +2,8 @@
 Package persist saves and loads everything gopher-learn trains: models,
 networks, gradient-boosted trees, linear and logistic regression, k-means,
 PCA, online learners, encoders, scalers and data sets, as versioned JSON
-documents.
+documents, and the state of the built-in optimizers, to go on training
+after a restart (SaveOptimizer).
 
 	if err := persist.SaveModel("model.json", m); err != nil {
 		return err

@@ -173,6 +173,24 @@ if err := target.Blend(online, 0.005); err != nil {
 
 `tau = 1` copies the weights, `tau = 0` changes nothing.
 
+## Saving the optimizer
+
+Momentum and Adam learn as they train: velocities, moments and the number of steps per parameter. A training loop that stops and starts again (a service that restarts, an agent that trains for days) loses them with a new optimizer, and Adam then takes the large first steps of a new training on a network that is already trained. `nn.MarshalOptimizer` returns the state of SGD, Momentum and Adam as JSON, `nn.UnmarshalOptimizer` restores and checks it; `persist.SaveOptimizer` and `persist.LoadOptimizer` write it as a file like every other kind:
+
+```go
+if err := persist.SaveNetwork("policy.json", policy); err != nil {
+	return err
+}
+if err := persist.SaveOptimizer("policy-adam.json", opt); err != nil {
+	return err
+}
+// after the restart
+policy, _ := persist.LoadNetwork("policy.json")
+opt, _ := persist.LoadOptimizer("policy-adam.json")
+```
+
+Saved after 10 of 20 steps and restored, the network trains to the same weights bit for bit as without the break (tested for SGD, Momentum and Adam, with layer normalization). Save the optimizer together with the network it trains: its state is per parameter, and a parameter whose size does not match starts afresh. Optimizers of your own cannot be saved (an error that wraps `errors.ErrUnsupported`). `service` saves the state with every snapshot (see [production online learning](service.md#nfr-03-snapshots-and-auto-rollback)); `online` needs none, since every iteration trains with a new optimizer.
+
 ## Performance
 
 `TrainBatchGradient` takes the same path as `TrainBatchWith`: no allocation per step, and the same speed within the noise of a benchmark (`BenchmarkTrainBatchGradient32` against `BenchmarkTrainBatch32`). `InputGradients` costs less than a training step (on a batch of 32 inputs of an MNIST-sized network 0.55 ms against 0.77 ms on an Apple M1) and allocates its result.

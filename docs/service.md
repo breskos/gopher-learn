@@ -127,7 +127,19 @@ The reference set comes from one of:
 - `Holdout`: a rolling holdout set built from the feedback. Every `HoldoutEvery`-th (10th) feedback is kept aside instead of trained on. Because it follows the stream, it also follows a drift. It protects against a broken training step, not against feedback that is poisoned as a whole.
 - Neither: versions are published without a quality check; only non-finite weights are caught.
 
-The last `History` (5) versions are kept. `Rollback()` puts the previous one live by hand, `History()` lists them, `Publish()` runs the guardrail immediately. With `SnapshotDir`, every version is saved atomically as `model-000042.json` (readable with `persist.LoadNetwork`), and only the newest `History` files are kept.
+The last `History` (5) versions are kept. `Rollback()` puts the previous one live by hand, `History()` lists them, `Publish()` runs the guardrail immediately. With `SnapshotDir`, every version is saved atomically as `model-000042.json` (readable with `persist.LoadNetwork`), and only the newest `History` versions are kept.
+
+Next to it, `optimizer-000042.json` holds the state of the optimizer at that moment (readable with `persist.LoadOptimizer`): nothing for SGD, the velocities for Momentum, the moments and step counts for Adam, about as large as the network once or twice. After a restart, `Config.Resume` lets the shadow network go on with it instead of a new optimizer, so Adam does not take its first, large steps again on a network that is already trained:
+
+```go
+net, _ := persist.LoadNetwork("snapshots/model-000042.json")
+opt, _ := persist.LoadOptimizer("snapshots/optimizer-000042.json")
+cfg.Optimizer = nn.DefaultAdam // after a rollback
+cfg.Resume = opt
+s, err := service.New(net, nn.Classification, cfg)
+```
+
+Optimizers of your own have no saved state; their snapshots hold the network only.
 
 `TestGuardrailRollback` first trains on clean feedback (99.6 %) and then sends 1000 events with inverted labels. The guardrail rolls back 11 times, and the live model stays at 99.6 % on the true concept.
 
@@ -153,7 +165,7 @@ With such a small network, the lock that parks the input dominates, so parallel 
 | --- | --- | --- |
 | `PendingTTL`, `PendingSize` | 24 h, 100,000 | ID store |
 | `ReplaySize`, `ReplayBatch` | 5000, 15 | replay buffer, samples per update (−1: off) |
-| `LearningRate`, `Steps`, `Optimizer` | 0.05, 1, SGD | online update |
+| `LearningRate`, `Steps`, `Optimizer`, `Resume` | 0.05, 1, SGD, – | online update, optimizer after a restart |
 | `ClipNorm` | 1 | gradient clipping (−1: off) |
 | `Drift`, `DriftDelta`, `DriftCooldown` | ADWIN, 0.002, 200 | drift detection |
 | `DriftBoost`, `DriftBoostUpdates` | 3, 200 | learning rate after a drift |
@@ -172,6 +184,6 @@ Zero values select the defaults, so `service.Config{}` works.
 
 ## Limits
 
-- The state of the service (pending predictions, replay buffer, statistics) lives in memory. Snapshots save the published networks, not the pending events; after a restart, feedback for old IDs returns `ErrUnknownEvent`.
+- The state of the service (pending predictions, replay buffer, statistics) lives in memory. Snapshots save the published networks and the state of their optimizer, not the pending events or the replay buffer; after a restart, feedback for old IDs returns `ErrUnknownEvent`.
 - Feedback is supervised: it must be the true label or value. For bandit problems where only a reward for the chosen action is known, map the reward to a label yourself (e.g. "the shown action was right / wrong") and use `Epsilon` to keep exploring.
 - One service trains on one goroutine at a time. Feedback is serialized; at about 6 µs per update for small networks, that is well above 100,000 feedbacks per second.

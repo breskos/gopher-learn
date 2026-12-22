@@ -15,7 +15,7 @@ Machine learning for tabular data and streams in pure Go, with no dependencies o
 - Gradient-boosted decision trees: histogram-based, deterministic, on all cores; usually the strongest model for tabular data
 - Linear and logistic regression, k-means clustering and PCA as fast, exact baselines
 - Feed-forward networks (multi-layer perceptrons) with sigmoid, tanh, ReLU, linear and softmax activations, SGD, momentum and Adam, dropout, layer normalization and early stopping
-- Custom losses for networks: absolute error, Huber against outliers, quantiles and the Gaussian likelihood for prediction intervals (also in `model`, `auto` and the command line), or any loss given as its gradient at the outputs (policy gradients for reinforcement learning), gradients with respect to the inputs and soft updates of target networks
+- Custom losses for networks: absolute error, Huber against outliers, quantiles and the Gaussian likelihood for prediction intervals (also in `model`, `auto` and the command line), or any loss given as its gradient at the outputs (policy gradients for reinforcement learning), gradients with respect to the inputs, soft updates of target networks and optimizer state that survives a restart
 - A training engine that decays the learning rate and keeps the best network according to a criterion of your choice
 - Online learning for streams: test-then-train evaluation, bounded memory and concept drift detection (ADWIN, Page-Hinkley)
 - A production online learning service: delayed feedback and corrections by event ID, experience replay, outlier filter, gradient clipping, guardrail with automatic rollback and lock-free live predictions
