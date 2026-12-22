@@ -145,7 +145,7 @@ m, _, err := model.Train(ctx, records, cfg)
 p, _ := m.Predict(record) // p.Value 412000, p.Interval.Low 371000, p.Interval.High 455000
 ```
 
-The network gets two more outputs, trained with the pinball loss next to the value; an 80 % interval covers 80.8 % of new records in the tests and widens where the noise is larger. The levels are saved with the model (`Model.Intervals`). Classification, trees and linear models reject both fields; the details and measurements are in [custom losses](gradients.md#in-model-auto-and-the-command-line).
+The network gets two more outputs, trained with the pinball loss next to the value; an 80 % interval covers 80.8 % of new records in the tests and widens where the noise is larger. The levels are saved with the model (`Model.Intervals`). Classification, trees and linear models reject both fields, and a model with intervals cannot be an ensemble member, exported to ONNX or learn online yet; the details and measurements are in [custom losses](gradients.md#in-model-auto-and-the-command-line).
 
 ### Calibration
 

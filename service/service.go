@@ -69,9 +69,9 @@ type Config struct {
 	// Resume, if set, is the optimizer the shadow network starts with
 	// instead of a new one: the state of Momentum or Adam saved with the
 	// version the service starts from (optimizer-<version>.json in
-	// SnapshotDir, read with persist.LoadOptimizer), so training goes on
-	// where it stopped. After a rollback the shadow network starts with a
-	// new optimizer again.
+	// SnapshotDir with SnapshotOptimizer, read with persist.LoadOptimizer),
+	// so training goes on where it stopped. After a rollback the shadow
+	// network starts with a new optimizer again.
 	Resume nn.Optimizer
 	// ClipNorm bounds the L2 norm of the mean gradient of each step, so the
 	// weights change by at most LearningRate·ClipNorm per SGD step.
@@ -153,10 +153,16 @@ type Config struct {
 	// Default 5.
 	History int
 	// SnapshotDir, if set, receives every published version as
-	// model-<version>.json and, for the built-in optimizers, the state of
-	// the optimizer at that moment as optimizer-<version>.json (see
-	// Resume); only the files of the History most recent versions are kept.
+	// model-<version>.json; only the files of the History most recent
+	// versions are kept.
 	SnapshotDir string
+	// SnapshotOptimizer also saves the state of a built-in optimizer at
+	// every version in SnapshotDir, as optimizer-<version>.json, to go on
+	// with it after a restart (see Resume). Off by default: for Adam the
+	// files take about twice the size of the network per version kept,
+	// and SGD, the default, has no state. Optimizers of your own are not
+	// saved.
+	SnapshotOptimizer bool
 	// OnPublish is called after a new version went live, OnRollback after
 	// the shadow network was reset because it failed the guardrail.
 	OnPublish  func(Version)
@@ -275,6 +281,9 @@ func (c Config) validate(task nn.Task, net *nn.Network) error {
 		if c.Scaler.Size() != net.InputSize() {
 			return fmt.Errorf("service: scaler for %d features, network has %d inputs", c.Scaler.Size(), net.InputSize())
 		}
+	}
+	if c.SnapshotOptimizer && c.SnapshotDir == "" {
+		return errors.New("service: SnapshotOptimizer needs a SnapshotDir")
 	}
 	if c.TargetScaler != nil {
 		if task != nn.Regression || c.TargetScaler.Size() != 1 {

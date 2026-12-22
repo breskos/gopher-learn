@@ -19,6 +19,7 @@ func TestSnapshotOptimizer(t *testing.T) {
 	cfg.LearningRate = 0.01
 	cfg.Optimizer = nn.DefaultAdam
 	cfg.SnapshotDir = t.TempDir()
+	cfg.SnapshotOptimizer = true
 	cfg.History = 3
 	states := map[int]string{}
 	var s *Service
@@ -62,7 +63,7 @@ func TestSnapshotOptimizer(t *testing.T) {
 		t.Fatal(err)
 	}
 	restart := cfg
-	restart.SnapshotDir, restart.OnPublish, restart.Resume = "", nil, opt
+	restart.SnapshotDir, restart.SnapshotOptimizer, restart.OnPublish, restart.Resume = "", false, nil, opt
 	r, err := New(net, nn.Classification, restart)
 	if err != nil {
 		t.Fatal(err)
@@ -74,6 +75,7 @@ func TestSnapshotOptimizer(t *testing.T) {
 	// an optimizer of its own: no state file, no snapshot error
 	own := DefaultConfig()
 	own.SnapshotDir = t.TempDir()
+	own.SnapshotOptimizer = true
 	own.Optimizer = func() nn.Optimizer { return struct{ nn.Optimizer }{nn.SGD()} }
 	o, err := New(classifierNet(t, 5), nn.Classification, own)
 	if err != nil {
@@ -88,5 +90,30 @@ func TestSnapshotOptimizer(t *testing.T) {
 	}
 	if files, _ := filepath.Glob(filepath.Join(own.SnapshotDir, "model-*.json")); len(files) != o.Live().Number {
 		t.Fatalf("model files %v", files)
+	}
+}
+
+// TestSnapshotOptimizerOff checks that without SnapshotOptimizer the
+// snapshots hold the networks only, as before, and that the switch needs a
+// directory.
+func TestSnapshotOptimizerOff(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Optimizer = nn.DefaultAdam
+	cfg.SnapshotDir = t.TempDir()
+	s, err := New(classifierNet(t, 6), nn.Classification, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Publish()
+	if files, _ := filepath.Glob(filepath.Join(cfg.SnapshotDir, "optimizer-*.json")); len(files) != 0 {
+		t.Fatalf("optimizer files without SnapshotOptimizer: %v", files)
+	}
+	if files, _ := filepath.Glob(filepath.Join(cfg.SnapshotDir, "model-*.json")); len(files) != s.Live().Number {
+		t.Fatalf("model files %v", files)
+	}
+	bad := DefaultConfig()
+	bad.SnapshotOptimizer = true
+	if _, err := New(classifierNet(t, 6), nn.Classification, bad); err == nil {
+		t.Error("SnapshotOptimizer without SnapshotDir")
 	}
 }

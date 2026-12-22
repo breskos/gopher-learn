@@ -105,7 +105,10 @@ RISC-V and WebAssembly (TinyGo is planned). See the [embedded guide].
 
 Networks serialize to JSON directly; [github.com/breskos/gopher-learn/persist]
 writes and validates them, and [github.com/breskos/gopher-learn/onnx]
-exports them to ONNX.
+exports them to ONNX. [MarshalOptimizer] and [UnmarshalOptimizer] save and
+restore the state of the built-in optimizers (the moments of Adam, the
+velocities of momentum), so a training that stops and starts again goes on
+exactly where it stopped; nothing of it is in the network.
 
 [embedded guide]: https://github.com/breskos/gopher-learn/blob/master/docs/embedded.md
 [gradients guide]: https://github.com/breskos/gopher-learn/blob/master/docs/gradients.md

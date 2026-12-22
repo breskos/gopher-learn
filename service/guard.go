@@ -131,12 +131,14 @@ func (s *Service) snapshot(v *Version) error {
 	files := []string{path}
 	// the shadow network equals the version now, so the optimizer state
 	// belongs to it; an optimizer of its own cannot be saved
-	opt := filepath.Join(s.cfg.SnapshotDir, fmt.Sprintf("optimizer-%06d.json", v.Number))
-	switch err := persist.SaveOptimizer(opt, s.opt); {
-	case err == nil:
-		files = append(files, opt)
-	case !errors.Is(err, errors.ErrUnsupported):
-		return err
+	if s.cfg.SnapshotOptimizer {
+		opt := filepath.Join(s.cfg.SnapshotDir, fmt.Sprintf("optimizer-%06d.json", v.Number))
+		switch err := persist.SaveOptimizer(opt, s.opt); {
+		case err == nil:
+			files = append(files, opt)
+		case !errors.Is(err, errors.ErrUnsupported):
+			return err
+		}
 	}
 	s.lastFiles = append(s.lastFiles, files)
 	for len(s.lastFiles) > s.cfg.History {

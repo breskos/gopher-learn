@@ -5,7 +5,7 @@ A network in `nn` learns by descending along the gradient of a loss. Up to v0.14
 - **A loss of the outputs against a target** (`nn.Loss`): squared error, absolute error, Huber, quantiles or the likelihood of a normal distribution, given to `nn.Fit` as `FitConfig.Loss`. Nothing else changes: mini-batches, early stopping, weights and the history work as before.
 - **A gradient at the outputs** (`nn.Gradient`) for losses that have no target at all, such as the loss of a policy that learns from rewards. `Network.TrainBatchGradient` trains one batch with it.
 
-Two methods complete the set: `Network.InputGradients` computes the gradient with respect to the inputs (how the output reacts to every input, and what a critic says about an action), and `Network.Blend` moves the weights of one network towards those of another (the target networks of DQN and SAC).
+Two methods complete the set: `Network.InputGradients` computes the gradient with respect to the inputs (how the output reacts to every input, and what a critic says about an action), and `Network.Blend` moves the weights of one network towards those of another (the target networks of DQN and SAC). For training loops that stop and start again, `nn.MarshalOptimizer` saves the state of the optimizer (see [saving the optimizer](#saving-the-optimizer)). In `model`, `auto` and the command line the losses train regression networks and their prediction intervals (see [below](#in-model-auto-and-the-command-line)).
 
 This is not an automatic differentiation. The networks are still the dense networks of `nn`; only the first step of the backward pass, the gradient at the output layer, comes from outside. Everything after it is the training that already exists: all cores with the same result for any number of them, Adam, momentum or SGD, weight decay, gradient clipping and the protection against NaN.
 
@@ -175,7 +175,7 @@ if err := target.Blend(online, 0.005); err != nil {
 
 ## Saving the optimizer
 
-Momentum and Adam learn as they train: velocities, moments and the number of steps per parameter. A training loop that stops and starts again (a service that restarts, an agent that trains for days) loses them with a new optimizer, and Adam then takes the large first steps of a new training on a network that is already trained. `nn.MarshalOptimizer` returns the state of SGD, Momentum and Adam as JSON, `nn.UnmarshalOptimizer` restores and checks it; `persist.SaveOptimizer` and `persist.LoadOptimizer` write it as a file like every other kind:
+Momentum and Adam learn as they train: velocities, moments and the number of steps per parameter. A training loop that stops and starts again (a service that restarts, an agent that trains for days) loses them with a new optimizer, and Adam then takes the large first steps of a new training on a network that is already trained. `nn.MarshalOptimizer` returns the state of SGD, Momentum and Adam as JSON, `nn.UnmarshalOptimizer` restores and checks it; `persist.SaveOptimizer` and `persist.LoadOptimizer` write it as a file like every other kind. Nothing is saved unless you call them: a network saved alone trains on with a new optimizer, as before. The model files of `model` and the networks on a device never hold an optimizer.
 
 ```go
 if err := persist.SaveNetwork("policy.json", policy); err != nil {
@@ -189,7 +189,27 @@ policy, _ := persist.LoadNetwork("policy.json")
 opt, _ := persist.LoadOptimizer("policy-adam.json")
 ```
 
-Saved after 10 of 20 steps and restored, the network trains to the same weights bit for bit as without the break (tested for SGD, Momentum and Adam, with layer normalization). Save the optimizer together with the network it trains: its state is per parameter, and a parameter whose size does not match starts afresh. Optimizers of your own cannot be saved (an error that wraps `errors.ErrUnsupported`). `service` saves the state with every snapshot (see [production online learning](service.md#nfr-03-snapshots-and-auto-rollback)); `online` needs none, since every iteration trains with a new optimizer.
+Saved after 10 of 20 steps and restored, the network trains to the same weights bit for bit as without the break (tested for SGD, Momentum and Adam, with layer normalization).
+
+Why it matters: Adam divides every step by the root of its second moment, and a new Adam has none yet, so its first steps move every parameter by about the learning rate, however small the gradient. On a network trained 3,000 steps (2-32-16-1, sin x · cos y, mean squared error 0.00021, learning rate 0.003), the worst loss of the next 20 steps is:
+
+| Going on with | Worst loss of the next 20 steps |
+| --- | ---: |
+| the restored Adam | 0.00037 |
+| a new Adam | 0.02734 (74 times as high) |
+
+The test requires at least 5 times. Over 9 runs (learning rates 0.001 to 0.01, three seeds each) the worst loss with a new Adam was 4 to 56 times as high as with the restored one, and it took about 100 steps to catch up. SGD has no state, so it makes no difference there.
+
+That target has no noise, which makes the jump as large as it gets. On data of gopher-learn-data, the same network (two hidden layers of 32 and 16, Adam, 20 epochs, then saved to files, loaded and trained 5 more epochs) shows how much it depends on how well the network already fits:
+
+| Data | Learning rate | Loss before | Worst of the first 10 steps, restored | with a new Adam |
+| --- | ---: | ---: | ---: | ---: |
+| `regression/friedman1.csv` | 0.003 / 0.01 | 0.047 / 0.057 | 0.049 / 0.057 | 0.057 / 0.071 (1.2×) |
+| `wine-quality/winequality-red.csv` | 0.003 / 0.01 | 0.610 / 0.579 | 0.600 / 0.565 | 0.589 / 0.564 (1.0×) |
+| `classification/spirals.csv` | 0.003 / 0.01 | 0.0044 / 0.0006 | 0.0044 / 0.0006 | 0.0073 / 0.0162 (1.7×, 28×) |
+| `classification/activity.csv` | 0.003 / 0.01 | 0.052 / 0.058 | 0.052 / 0.059 | 0.056 / 0.067 (1.1×) |
+
+(Mean squared error of the standardized target, cross-entropy for the classes, on 20 % held-out records.) A network that has learned its data almost perfectly (the spirals) is thrown back far; on noisy data the steps of the new Adam disappear in the noise, and after one epoch both are equally good. On all four sets the training restored from the files gave the same network bit for bit as training without a break. The state of Adam was 31 to 51 KB here, about 2.3 times the file of the network. Save the optimizer together with the network it trains: its state is per parameter, and a parameter whose size does not match starts afresh. Optimizers of your own cannot be saved (an error that wraps `errors.ErrUnsupported`). `service` saves the state with every snapshot if you switch on `Config.SnapshotOptimizer` (see [production online learning](service.md#nfr-03-snapshots-and-auto-rollback)); `online` needs none, since every iteration trains with a new optimizer.
 
 ## Performance
 
@@ -198,5 +218,7 @@ Saved after 10 of 20 steps and restored, the network trains to the same weights 
 ## Limits
 
 - `model`, `auto` and the command line use the losses for regression networks only; trees and linear models keep theirs.
+- Models with `Intervals` cannot be exported to ONNX, learn online (`serve -learn`) or be members of an ensemble yet.
+- Only the built-in optimizers can be saved; `online` starts every iteration with a new one and saves none.
 - A loss for a softmax output that is not cross-entropy goes through the Jacobian of softmax. For cross-entropy keep the built-in loss: it is exact for probabilities near 0.
 - The losses are summed over the outputs. For outputs on different scales, scale the targets first (as `model` does).

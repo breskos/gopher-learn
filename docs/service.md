@@ -129,9 +129,11 @@ The reference set comes from one of:
 
 The last `History` (5) versions are kept. `Rollback()` puts the previous one live by hand, `History()` lists them, `Publish()` runs the guardrail immediately. With `SnapshotDir`, every version is saved atomically as `model-000042.json` (readable with `persist.LoadNetwork`), and only the newest `History` versions are kept.
 
-Next to it, `optimizer-000042.json` holds the state of the optimizer at that moment (readable with `persist.LoadOptimizer`): nothing for SGD, the velocities for Momentum, the moments and step counts for Adam, about as large as the network once or twice. After a restart, `Config.Resume` lets the shadow network go on with it instead of a new optimizer, so Adam does not take its first, large steps again on a network that is already trained:
+`SnapshotOptimizer` also saves the state of the optimizer at that moment next to it, as `optimizer-000042.json` (readable with `persist.LoadOptimizer`): nothing for SGD, the velocities for Momentum, the moments and step counts for Adam. It is off by default, so `SnapshotDir` holds the networks only, as before. Switch it on only for Momentum or Adam: the state is about as large as the network once (Momentum) or twice (Adam), for every version kept, so with Adam and `History` 5 the optimizer files take about ten times the size of the network. After a restart, `Config.Resume` lets the shadow network go on with the saved state instead of a new optimizer, so Adam does not take its first, large steps again on a network that is already trained; without `Resume` the service starts with a new optimizer, as before:
 
 ```go
+cfg.SnapshotDir, cfg.SnapshotOptimizer = "snapshots", true
+// after the restart
 net, _ := persist.LoadNetwork("snapshots/model-000042.json")
 opt, _ := persist.LoadOptimizer("snapshots/optimizer-000042.json")
 cfg.Optimizer = nn.DefaultAdam // after a rollback
@@ -140,6 +142,10 @@ s, err := service.New(net, nn.Classification, cfg)
 ```
 
 Optimizers of your own have no saved state; their snapshots hold the network only.
+
+How much it helps depends on the optimizer. With SGD, the default, there is nothing to resume. With Adam, the shadow network does not jump after a restart, but the guardrail keeps such a jump from going live anyway: on a regression stream restarted after 1,500 feedbacks, the live network was equally good after 4,000 more with and without `Resume` at a learning rate of 0.003, and 3 to 6 % better with it at 0.01 (RMSE 0.062–0.065 against 0.066–0.067). SGD at 0.05 learned faster than both (0.057–0.060) with far fewer rollbacks, which is why it is the default.
+
+On the event logs of gopher-learn-data (`service/deliveries.csv` and `service/offers.csv`, replayed as in the [example](../examples/online-service), restarted from the last snapshot at event 24,000, where the drift begins, or 28,000), Adam with `Resume` and with a new optimizer ended within 0.3 % of each other: an MAE of 2.65 against 2.65 minutes and 2.73 against 2.72 for deliveries, an accuracy of 94.5 % against 94.2 % and 94.4 % against 94.3 % for offers, at learning rates of 0.003 and 0.01. `Resume` saved a few rollbacks (26 against 31 and 50 against 58 for deliveries, 0 against 1 and 1 against 2 for offers). SGD at 0.05 was as good (2.63 minutes, 94.5 %). Use `Resume` when you train the service with Adam or Momentum; the saved state is the more important part when you train networks yourself (see [saving the optimizer](gradients.md#saving-the-optimizer)).
 
 `TestGuardrailRollback` first trains on clean feedback (99.6 %) and then sends 1000 events with inverted labels. The guardrail rolls back 11 times, and the live model stays at 99.6 % on the true concept.
 
@@ -175,7 +181,7 @@ With such a small network, the lock that parks the input dominates, so parallel 
 | `OutlierZ`, `OutlierWarmup` | 6, 50 | robust z-score of regression values (−1: off) |
 | `Reference`, `Holdout`, `HoldoutEvery`, `MinHoldout` | –, 0, 10, 50 | guardrail data |
 | `Metric`, `Tolerance`, `Threshold` | accuracy / RMSE, 0.02, 0.05 | guardrail decision |
-| `PublishEvery`, `History`, `SnapshotDir` | 100, 5, – | versions |
+| `PublishEvery`, `History`, `SnapshotDir`, `SnapshotOptimizer` | 100, 5, –, off | versions, optimizer state with them |
 | `OnPublish`, `OnRollback` | – | callbacks |
 | `Epsilon` | 0 | exploration |
 | `Seed`, `Now`, `Logger` | – | reproducibility, clock, logging |
@@ -184,6 +190,6 @@ Zero values select the defaults, so `service.Config{}` works.
 
 ## Limits
 
-- The state of the service (pending predictions, replay buffer, statistics) lives in memory. Snapshots save the published networks and the state of their optimizer, not the pending events or the replay buffer; after a restart, feedback for old IDs returns `ErrUnknownEvent`.
+- The state of the service (pending predictions, replay buffer, statistics) lives in memory. Snapshots save the published networks (and with `SnapshotOptimizer` the state of their optimizer), not the pending events or the replay buffer; after a restart, feedback for old IDs returns `ErrUnknownEvent`.
 - Feedback is supervised: it must be the true label or value. For bandit problems where only a reward for the chosen action is known, map the reward to a label yourself (e.g. "the shown action was right / wrong") and use `Epsilon` to keep exploring.
 - One service trains on one goroutine at a time. Feedback is serialized; at about 6 µs per update for small networks, that is well above 100,000 feedbacks per second.

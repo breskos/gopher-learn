@@ -2,6 +2,7 @@ package nn
 
 import (
 	"errors"
+	"math"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -113,5 +114,71 @@ func TestOptimizerStateErrors(t *testing.T) {
 		if p[0] >= 1 {
 			t.Errorf("%s: no step after restoring", data)
 		}
+	}
+}
+
+// TestOptimizerResumeAvoidsJump trains a network with Adam until its loss is
+// small, then goes on 20 steps with the restored optimizer or with a new
+// one: the new Adam takes steps of about the learning rate in every
+// parameter, whatever the gradient, and throws the trained network back.
+func TestOptimizerResumeAvoidsJump(t *testing.T) {
+	sample := func(rng *rand.Rand) ([][]float64, [][]float64) {
+		var xs, ys [][]float64
+		for range 32 {
+			x := []float64{rng.Float64()*4 - 2, rng.Float64()*4 - 2}
+			xs, ys = append(xs, x), append(ys, []float64{math.Sin(x[0]) * math.Cos(x[1])})
+		}
+		return xs, ys
+	}
+	testRng := rand.New(rand.NewPCG(9, 9))
+	var tx, ty [][]float64
+	for range 30 {
+		xs, ys := sample(testRng)
+		tx, ty = append(tx, xs...), append(ty, ys...)
+	}
+	loss := func(n *Network) float64 {
+		var s float64
+		for i, x := range tx {
+			p, _ := n.Predict(x)
+			s += (p[0] - ty[i][0]) * (p[0] - ty[i][0])
+		}
+		return s / float64(len(tx))
+	}
+	net, err := New(Config{Inputs: 2, Hidden: []int{32, 16}, Outputs: 1, OutputActivation: Linear, HiddenActivation: Tanh, Rand: rand.New(rand.NewPCG(1, 1))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := Step{Optimizer: DefaultAdam(), LearningRate: 0.003}
+	rng := rand.New(rand.NewPCG(2, 2))
+	for range 3000 {
+		xs, ys := sample(rng)
+		if _, err := net.TrainBatchWith(xs, ys, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := MarshalOptimizer(step.Optimizer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worst := func(o Optimizer) float64 {
+		n, r := net.Clone(), rand.New(rand.NewPCG(3, 3))
+		w := 0.0
+		for range 20 {
+			xs, ys := sample(r)
+			if _, err := n.TrainBatchWith(xs, ys, Step{Optimizer: o, LearningRate: 0.003}); err != nil {
+				t.Fatal(err)
+			}
+			w = max(w, loss(n))
+		}
+		return w
+	}
+	restored, err := UnmarshalOptimizer(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, resumed, fresh := loss(net), worst(restored), worst(DefaultAdam())
+	t.Logf("loss before %.5f, worst of the next 20 steps: resumed %.5f, new Adam %.5f", before, resumed, fresh)
+	if resumed > 3*before || fresh < 5*resumed {
+		t.Errorf("resumed %.5f, new Adam %.5f, before %.5f", resumed, fresh, before)
 	}
 }
