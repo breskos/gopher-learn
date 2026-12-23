@@ -119,6 +119,18 @@ func TestTrainEvaluatePredictExport(t *testing.T) {
 				t.Fatalf("predict imported: %v\n%s", err, out)
 			}
 			samePredictions(t, pred, predBack)
+			// explain needs a background of records
+			one := filepath.Join(dir, c.name+"-record.json")
+			_ = os.WriteFile(one, []byte(`{"a": 2, "b": 1}`), 0o644)
+			if _, err = cli(t, "explain", back, one); err == nil {
+				t.Fatal("explain without a background: accepted")
+			}
+			if out, err = cli(t, "import", onnxFile, "-out", back, "-background", data, "-comma", ";"); err != nil || !strings.Contains(out, "explanations compare with") {
+				t.Fatalf("import -background: %v\n%s", err, out)
+			}
+			if out, err = cli(t, "explain", back, one); err != nil {
+				t.Fatalf("explain imported: %v\n%s", err, out)
+			}
 		})
 	}
 	// predictions to standard output, without the input columns

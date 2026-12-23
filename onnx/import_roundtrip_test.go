@@ -177,6 +177,28 @@ func TestImportedModelWorks(t *testing.T) {
 					t.Fatalf("explain: %v", err)
 				}
 			}
+			// with a background of records it explains: the contributions
+			// add up to the explained value
+			var background []model.Record
+			for _, x := range c.inputs {
+				background = append(background, record(m, x))
+			}
+			if err := m.SetBackground(background); err != nil {
+				t.Fatal(err)
+			}
+			for _, x := range c.inputs[:10] {
+				e, err := m.Explain(record(m, x))
+				if err != nil {
+					t.Fatal(err)
+				}
+				sum := e.Base
+				for _, ct := range e.Contributions {
+					sum += ct.Value
+				}
+				if math.Abs(sum-e.Value) > 1e-6*(1+math.Abs(e.Value)) {
+					t.Fatalf("base %v + contributions = %v, value %v", e.Base, sum, e.Value)
+				}
+			}
 		})
 	}
 }

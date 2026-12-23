@@ -38,10 +38,14 @@ On the command line, with a file of PyTorch that has the metadata of the [recipe
 $ gopher-learn import churn.onnx -out churn.json
 read churn.onnx: classification of churn into stay, churn (network 4-16-2)
 columns: age, calls, minutes, plan
+explain needs -background: the file holds no feature means or tree covers
 saved churn.json
 
 $ gopher-learn predict churn.json customers.csv
 $ gopher-learn serve churn.json -learn
+
+$ gopher-learn import churn.onnx -background customers.csv -out churn.json   # so that explain works
+$ gopher-learn explain churn.json customer.json
 ```
 
 The first line names the task, the target, the classes and the learner with its layer sizes or number of trees, and the scaling, calibration or threshold the model has. To try it without Python, export a gopher-learn model and read it back (the data is in [gopher-learn-data](https://github.com/breskos/gopher-learn-data)):
@@ -52,6 +56,7 @@ $ gopher-learn export pm.json -out pm.onnx
 $ gopher-learn import pm.onnx -out back.json
 read pm.onnx: classification of state into bearing_fault, imbalance, misalignment, normal (288 trees)
 columns: amp_1x_g, amp_2x_g, amp_bpfo_g, crest_factor, kurtosis, peak_g, rms_g, rpm, temperature_c
+explain needs -background: the file holds no feature means or tree covers
 saved back.json
 ```
 
@@ -186,7 +191,14 @@ A model read with `ReadModel` is a `model.Model` like one that gopher-learn trai
 
 - `Predict`, `Evaluate`, `persist.SaveModel` and `LoadModel`, `onnx.SaveModel` (an export of an imported model reads back the same), `gopher-learn predict`, `evaluate` and `serve`.
 - A network keeps learning, for example with `serve -learn`: in the test, a network in the form scikit-learn writes `MLPClassifier` goes from 50 % to 97.5 % accuracy on new data after it is imported.
-- **Explanations need data the file does not hold.** `Explain` compares with the mean of the training features (`Model.Means`) and walks the trees with the share of training records per node (`gbdt.Tree.Cover`). An ONNX file has neither, so `Explain` of an imported model fails with `model.ErrNoMeans` or `gbdt.ErrNoCover`. `Model.Importance` (permutation importance on records you give it) works.
+- **Explanations need a background of records.** `Explain` compares with the mean of the training features (`Model.Means`) and walks the trees with the share of training records per node (`gbdt.Tree.Cover`). An ONNX file has neither, so `Explain` of an imported model fails with `model.ErrNoMeans` or `gbdt.ErrNoCover` until `Model.SetBackground` computes both from records like the training data (the target is not needed); `gopher-learn import -background data.csv` does it on the command line. `Model.Importance` (permutation importance on records with targets) works without it.
+
+  ```go
+  m, _ := onnx.LoadModel("churn.onnx")
+  background, _ := model.ReadRecords(f) // a sample of the training data
+  _ = m.SetBackground(background)
+  e, _ := m.Explain(model.Record{"age": "41", "calls": "3", "minutes": "212.5", "plan": "2"})
+  ```
 - Columns are read as plain numbers. Formatted numbers, dates and text are not, because the file holds no information about them. Change `Model.Columns` after reading if the inputs arrive formatted (a `Decimal` and `Unit` for `€ 9,99`, for example).
 
 ## Exporting from Python

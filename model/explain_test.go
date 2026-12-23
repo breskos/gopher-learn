@@ -337,3 +337,72 @@ func BenchmarkExplainNetwork(b *testing.B) {
 		}
 	}
 }
+
+// TestSetBackground explains models that lost their means and covers after
+// SetBackground: linear models (which use every record for the means) as
+// before, the others with valid explanations.
+func TestSetBackground(t *testing.T) {
+	ctx := context.Background()
+	rng := rand.New(rand.NewPCG(4, 4))
+	houseRecords, shopRecords := houses(rng, 400), shop(rng, 400)
+	for _, c := range []struct {
+		name    string
+		records []Record
+		cfg     Config
+		same    bool
+	}{
+		{"linear", houseRecords, Config{Target: "price", Task: nn.Regression, Learner: Linear}, true},
+		{"logistic", shopRecords, Config{Target: "buys", Ignore: []string{"id"}, Learner: Linear}, true},
+		{"trees", shopRecords, Config{Target: "buys", Ignore: []string{"id"}, Learner: Trees}, false},
+		{"network", houseRecords, Config{Target: "price", Task: nn.Regression, Fit: nn.FitConfig{Epochs: 10}}, false},
+	} {
+		c.cfg.Rand = rand.New(rand.NewPCG(2, 2))
+		m, _, err := Train(ctx, c.records, c.cfg)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		want, err := m.Explain(c.records[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Means = nil
+		if m.Trees != nil {
+			for i := range m.Trees.Trees {
+				m.Trees.Trees[i].Cover = nil
+			}
+		}
+		if _, err := m.Explain(c.records[0]); !errors.Is(err, ErrNoMeans) && !errors.Is(err, gbdt.ErrNoCover) {
+			t.Fatalf("%s: without a background: %v", c.name, err)
+		}
+		if err := m.SetBackground(c.records); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if err := m.Validate(); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		for _, r := range c.records[:10] {
+			e, err := m.Explain(r)
+			if err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			checkExplanation(t, c.name, m, r, e)
+		}
+		if got, _ := m.Explain(c.records[0]); c.same {
+			close := func(a, b float64) bool { return math.Abs(a-b) <= 1e-9*(1+math.Abs(b)) }
+			ok := close(got.Base, want.Base) && close(got.Value, want.Value) && len(got.Contributions) == len(want.Contributions)
+			for i := range got.Contributions {
+				ok = ok && close(got.Contributions[i].Value, want.Contributions[i].Value)
+			}
+			if !ok {
+				t.Errorf("%s: explained as %+v, before %+v", c.name, got, want)
+			}
+		}
+	}
+	m, _, _ := Train(ctx, houseRecords, Config{Target: "price", Task: nn.Regression, Learner: Linear})
+	if err := m.SetBackground(nil); err == nil {
+		t.Error("no records: accepted")
+	}
+	if err := m.SetBackground([]Record{{"area": "x"}}); err == nil {
+		t.Error("a broken record: accepted")
+	}
+}

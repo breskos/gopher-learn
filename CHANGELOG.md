@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Explanations for models without training statistics:** `model.Model.SetBackground(records)` computes the feature means and tree covers that `Explain` compares with from records like the training data, and `gbdt.Model.SetCover` the covers of trees. Models read from ONNX and models saved before v0.15 can be explained; `gopher-learn import -background data.csv` does it on the command line. `ErrNoMeans` and `ErrNoCover` name the way out.
 - **ONNX import of `TreeEnsemble`** (`ai.onnx.ml` opset 5), the tree operator of ONNX 1.16 and later that replaces `TreeEnsembleRegressor` and `TreeEnsembleClassifier`: regressors (`SUM`, `AVERAGE`), binary classifiers (`LOGISTIC`) and multi-class classifiers (`SOFTMAX`), with float or double thresholds and the same float32 semantics at the thresholds.
 
 ## [0.15.1] 2026-12-23

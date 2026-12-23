@@ -300,6 +300,7 @@ that evaluate, predict and serve work with it:
 
 	read churn.onnx: classification of churn into stay, churn (network 4-16-2 with input scaling)
 	columns: age, calls, minutes, plan
+	explain needs -background: the file holds no feature means or tree covers
 	saved churn.json
 
 It reads models with one input of numeric features: dense networks (Gemm or
@@ -312,11 +313,17 @@ columns, the classes and the target; without them the columns are x0, x1, …
 Other graphs fail with a message that names the node it cannot read; the
 profile it reads is described in [gopher-learn/onnx] and, with recipes for
 PyTorch, scikit-learn, LightGBM and XGBoost, in docs/onnx-import.md of the
-repository. explain needs the feature means and tree covers of the
-training data, which an ONNX file does not hold, so it refuses imported
-models; a network keeps learning with serve -learn.
+repository. A network keeps learning with serve -learn.
 
-Flags: -out model.json.
+explain compares a record with the training data: the mean of every
+feature and, for trees, the share of the records in every node. An ONNX
+file does not hold them; -background names a CSV file of records like the
+training data (the target is not needed) to compute them from:
+
+	gopher-learn import churn.onnx -background customers.csv -out churn.json
+	gopher-learn explain churn.json customer.json
+
+Flags: -out model.json, -background data.csv, -comma ",".
 
 # Serve
 

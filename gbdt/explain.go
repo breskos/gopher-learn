@@ -3,13 +3,15 @@ package gbdt
 import (
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/breskos/gopher-learn/nn"
 )
 
 // ErrNoCover is returned by Contributions for a model whose trees have no
-// Cover, such as models saved before v0.15: train it again to explain it.
-var ErrNoCover = errors.New("gbdt: the trees have no cover; train the model again to explain it")
+// Cover, such as models saved before v0.15 or read from ONNX: train it
+// again, or call SetCover with samples like the training data.
+var ErrNoCover = errors.New("gbdt: the trees have no cover; train the model again or call SetCover to explain it")
 
 // Contributions explains the raw score of one output for x with TreeSHAP
 // (Lundberg et al. 2020): phi[j] is the part of the score that feature j
@@ -145,4 +147,70 @@ func unwoundSum(path []pathElem, depth, k int) float64 {
 		}
 	}
 	return total
+}
+
+// SetCover sets the Cover of every tree from the samples x, the data that
+// explanations take the expectation over: the number of samples (or their
+// weight, if weights is not nil) that reach every node. Models that come
+// without covers, read from ONNX for example, can be explained after it.
+// A leaf no sample reaches gets a weight of 10⁻⁹ of the total, so that
+// every node keeps a positive cover. x must not be empty.
+func (m *Model) SetCover(x [][]float64, weights []float64) error {
+	if len(x) == 0 {
+		return errors.New("gbdt: SetCover needs samples")
+	}
+	if weights != nil && len(weights) != len(x) {
+		return fmt.Errorf("%w: %d weights for %d samples", nn.ErrDimension, len(weights), len(x))
+	}
+	var total float64
+	for i, v := range x {
+		if len(v) != m.Inputs {
+			return fmt.Errorf("%w: sample %d has %d values, model expects %d", nn.ErrDimension, i, len(v), m.Inputs)
+		}
+		w := 1.0
+		if weights != nil {
+			w = weights[i]
+			if !(w >= 0) || math.IsInf(w, 1) {
+				return fmt.Errorf("gbdt: weight %v of sample %d", w, i)
+			}
+		}
+		total += w
+	}
+	if !(total > 0) {
+		return errors.New("gbdt: SetCover needs samples with positive weight")
+	}
+	for ti := range m.Trees {
+		t := &m.Trees[ti]
+		cover := make([]float64, len(t.Feature))
+		for i, v := range x {
+			w := 1.0
+			if weights != nil {
+				w = weights[i]
+			}
+			n := int32(0)
+			for t.Feature[n] >= 0 {
+				if v[t.Feature[n]] <= t.Threshold[n] {
+					n = t.Left[n]
+				} else {
+					n = t.Right[n]
+				}
+			}
+			cover[n] += w
+		}
+		// leaves without samples get a tiny weight; splits sum their children
+		var sum func(n int32) float64
+		sum = func(n int32) float64 {
+			if t.Feature[n] < 0 {
+				if cover[n] == 0 {
+					cover[n] = 1e-9 * total
+				}
+				return cover[n]
+			}
+			cover[n] = sum(t.Left[n]) + sum(t.Right[n])
+			return cover[n]
+		}
+		sum(0)
+		t.Cover = cover
+	}
+	return nil
 }

@@ -362,6 +362,8 @@ func export(args []string, stdout, stderr io.Writer) error {
 func importCmd(args []string, stdout, stderr io.Writer) error {
 	fs := flags("import", "<model.onnx>", stderr)
 	out := fs.String("out", "model.json", "model file to write")
+	background := fs.String("background", "", "CSV file of records like the training data, which explain compares with (feature means, tree covers)")
+	sep := fs.String("comma", ",", "field delimiter of the background file")
 	pos, err := parse(fs, args, 1)
 	if err != nil {
 		return err
@@ -369,6 +371,15 @@ func importCmd(args []string, stdout, stderr io.Writer) error {
 	m, err := onnx.LoadModel(pos[0])
 	if err != nil {
 		return err
+	}
+	if *background != "" {
+		records, err := load(*background, *sep)
+		if err != nil {
+			return err
+		}
+		if err := m.SetBackground(records); err != nil {
+			return err
+		}
 	}
 	if err := persist.SaveModel(*out, m); err != nil {
 		return err
@@ -408,6 +419,18 @@ func importCmd(args []string, stdout, stderr io.Writer) error {
 	if len(extras) > 0 {
 		learner += " with " + strings.Join(extras, ", ")
 	}
-	_, err = fmt.Fprintf(stdout, "read %s: %s (%s)\ncolumns: %s\nsaved %s\n", pos[0], kind, learner, strings.Join(names, ", "), *out)
+	_, err = fmt.Fprintf(stdout, "read %s: %s (%s)\ncolumns: %s\n", pos[0], kind, learner, strings.Join(names, ", "))
+	if err != nil {
+		return err
+	}
+	if *background != "" {
+		_, err = fmt.Fprintf(stdout, "explanations compare with the records of %s\n", *background)
+	} else {
+		_, err = fmt.Fprintln(stdout, "explain needs -background: the file holds no feature means or tree covers")
+	}
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "saved %s\n", *out)
 	return err
 }

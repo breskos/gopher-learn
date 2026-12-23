@@ -127,6 +127,7 @@ p, _ := m.Predict(model.Record{"age": "41", "calls": "3", "minutes": "212.5", "p
 $ gopher-learn import churn.onnx -out churn.json
 read churn.onnx: classification of churn into stay, churn (network 4-16-2 with input scaling)
 columns: age, calls, minutes, plan
+explain needs -background: the file holds no feature means or tree covers
 saved churn.json
 ```
 

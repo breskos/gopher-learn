@@ -225,3 +225,80 @@ func TestQuantileLoss(t *testing.T) {
 		t.Error("String")
 	}
 }
+
+// TestSetCover recomputes the covers of trained trees from the training
+// samples: they equal the covers of training, and the explanations stay.
+func TestSetCover(t *testing.T) {
+	for _, set := range []*learn.Set{friedman(800, 3), rings(600, 3, 4)} {
+		m, err := Fit(set, Config{Trees: 30, MaxDepth: 4, Seed: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		x := make([][]float64, len(set.Samples))
+		for i, s := range set.Samples {
+			x[i] = s.Vector
+		}
+		want := make([][]float64, len(m.Trees))
+		for i := range m.Trees {
+			want[i] = m.Trees[i].Cover
+			m.Trees[i].Cover = nil
+		}
+		if _, _, err := m.Contributions(x[0], 0); !errors.Is(err, ErrNoCover) {
+			t.Fatalf("without cover: %v", err)
+		}
+		if err := m.SetCover(x, nil); err != nil {
+			t.Fatal(err)
+		}
+		for i := range m.Trees {
+			for n, c := range m.Trees[i].Cover {
+				if math.Abs(c-want[i][n]) > 1e-6 {
+					t.Fatalf("tree %d node %d: cover %v, want %v", i, n, c, want[i][n])
+				}
+			}
+		}
+		base, phi, err := m.Contributions(x[1], 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := make([]float64, m.Outputs)
+		if err := m.ScoresInto(s, x[1]); err != nil {
+			t.Fatal(err)
+		}
+		sum := base
+		for _, p := range phi {
+			sum += p
+		}
+		if math.Abs(sum-s[0]) > 1e-9 {
+			t.Fatalf("base + contributions %v, score %v", sum, s[0])
+		}
+	}
+	// a few samples leave leaves empty: the covers stay positive and sum up
+	m, _ := Fit(friedman(500, 5), Config{Trees: 5, MaxDepth: 5, Seed: 1})
+	if err := m.SetCover([][]float64{make([]float64, m.Inputs)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, tr := range m.Trees {
+		for n, c := range tr.Cover {
+			if !(c > 0) {
+				t.Fatalf("node %d has cover %v", n, c)
+			}
+			if tr.Feature[n] >= 0 && math.Abs(c-tr.Cover[tr.Left[n]]-tr.Cover[tr.Right[n]]) > 1e-12 {
+				t.Fatalf("node %d: cover %v is not the sum of its children", n, c)
+			}
+		}
+	}
+	if _, _, err := m.Contributions(make([]float64, m.Inputs), 0); err != nil {
+		t.Fatal(err)
+	}
+	for name, err := range map[string]error{
+		"empty":    m.SetCover(nil, nil),
+		"width":    m.SetCover([][]float64{{1}}, nil),
+		"weights":  m.SetCover([][]float64{make([]float64, m.Inputs)}, []float64{1, 2}),
+		"negative": m.SetCover([][]float64{make([]float64, m.Inputs)}, []float64{-1}),
+		"all zero": m.SetCover([][]float64{make([]float64, m.Inputs)}, []float64{0}),
+	} {
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

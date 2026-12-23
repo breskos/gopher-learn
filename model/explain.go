@@ -56,8 +56,8 @@ const explainPermutations = 64
 
 // ErrNoMeans is returned by Explain for a model trained before v0.15 that
 // needs the means of its features (every learner but trees): train it
-// again to explain it.
-var ErrNoMeans = errors.New("model: the model has no feature means; train it again to explain it")
+// again, or call SetBackground with records like the training data.
+var ErrNoMeans = errors.New("model: the model has no feature means; train it again or call SetBackground to explain it")
 
 // Explain says how much every column contributed to the prediction of a
 // record, as Shapley values that add up to the prediction (see
@@ -426,4 +426,49 @@ func popcount(s int) int {
 		c++
 	}
 	return c
+}
+
+// SetBackground sets what Explain compares a record with, from records:
+// Means, the mean of every encoded feature, and for trees the share of the
+// records that reaches every node (gbdt.Tree.Cover). Training sets both
+// from the training records; models without them, such as models read from
+// ONNX or saved before v0.15, can be explained after SetBackground with
+// records like the training data. The records need the input columns, not
+// the target. For an ensemble it sets the background of every member.
+func (m *Model) SetBackground(records []Record) error {
+	if len(records) == 0 {
+		return errors.New("model: SetBackground needs records")
+	}
+	if m.Ensemble != nil {
+		for i, member := range m.Ensemble.Members {
+			if err := member.SetBackground(records); err != nil {
+				return fmt.Errorf("model: member %d: %w", i, err)
+			}
+		}
+		return nil
+	}
+	x := make([][]float64, len(records))
+	for i, r := range records {
+		v, err := m.Encode(r)
+		if err != nil {
+			return fmt.Errorf("model: record %d: %w", i, err)
+		}
+		x[i] = v
+	}
+	means := make([]float64, len(x[0]))
+	for _, v := range x {
+		for j, f := range v {
+			means[j] += f
+		}
+	}
+	for j := range means {
+		means[j] /= float64(len(x))
+	}
+	if m.Trees != nil {
+		if err := m.Trees.SetCover(x, nil); err != nil {
+			return err
+		}
+	}
+	m.Means = means
+	return nil
 }
