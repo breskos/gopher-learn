@@ -142,10 +142,12 @@ type Config struct {
 	// fit a model with one value; use Intervals.
 	Fit nn.FitConfig
 	// Intervals, two quantile levels such as {0.1, 0.9}, makes a regression
-	// network also predict the range in which the target lies with the
+	// model also predict the range in which the target lies with the
 	// probability between them (80 % for {0.1, 0.9}): Prediction.Interval.
-	// The network gets two more outputs, trained with the pinball loss next
-	// to the value. Only the learner Network supports it.
+	// A network gets two more outputs, trained with the pinball loss next to
+	// the value; trees get two more tree models trained with the quantile
+	// loss (gbdt.Quantile), with the settings of Trees. Linear models do not
+	// support it.
 	Intervals []float64
 	// Rand drives the validation split, weight initialization and shuffling.
 	// Nil uses a randomly seeded source.
@@ -270,6 +272,9 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 	if width == 0 {
 		return nil, nil, errors.New("model: the columns encode to no features")
 	}
+	if err := m.fitMeans(records, trainIdx, weights, width); err != nil {
+		return nil, nil, err
+	}
 	switch cfg.Learner {
 	case Trees:
 		return m, nil, m.fitTrees(records, trainIdx, valIdx, labels, classes, values, weights, cfg)
@@ -360,8 +365,22 @@ func (m *Model) fitTrees(records []Record, trainIdx, valIdx []int, labels, class
 	if tc.Seed == 0 && cfg.Rand != nil {
 		tc.Seed = cfg.Rand.Uint64()
 	}
-	m.Trees, err = gbdt.Fit(train, tc)
-	return err
+	if m.Trees, err = gbdt.Fit(train, tc); err != nil {
+		return err
+	}
+	if cfg.Intervals == nil {
+		return nil
+	}
+	m.Intervals = slices.Clone(cfg.Intervals)
+	m.Bounds = make([]*gbdt.Model, len(cfg.Intervals))
+	for i, alpha := range cfg.Intervals {
+		qc := tc
+		qc.Loss, qc.Alpha = gbdt.Quantile, alpha
+		if m.Bounds[i], err = gbdt.Fit(train, qc); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // fitLinear trains linear regression or logistic regression on the encoded
@@ -788,4 +807,33 @@ func BalancedWeights(records []Record, target string) map[string]float64 {
 		out[l] = float64(n) / float64(len(counts)*c)
 	}
 	return out
+}
+
+// fitMeans sets Means, the weighted mean of every encoded feature over the
+// training records.
+func (m *Model) fitMeans(records []Record, idx []int, weights []float64, width int) error {
+	sum := make([]float64, width)
+	var total float64
+	for _, i := range idx {
+		w := 1.0
+		if weights != nil {
+			w = weights[i]
+		}
+		if w == 0 {
+			continue
+		}
+		x, err := m.Encode(records[i])
+		if err != nil {
+			return fmt.Errorf("model: record %d: %w", i, err)
+		}
+		for j, v := range x {
+			sum[j] += w * v
+		}
+		total += w
+	}
+	for j := range sum {
+		sum[j] /= total
+	}
+	m.Means = sum
+	return nil
 }

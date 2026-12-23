@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/breskos/gopher-learn/gbdt"
 	"github.com/breskos/gopher-learn/nn"
 )
 
@@ -26,11 +27,17 @@ func checkLoss(cfg Config) error {
 	if cfg.Task != nn.Regression {
 		return errors.New("model: Fit.Loss and Intervals are for regression; classification trains with cross-entropy")
 	}
-	if cfg.Learner != Network {
-		return fmt.Errorf("model: Fit.Loss and Intervals train networks, not the learner %v", cfg.Learner)
+	if loss != nil && cfg.Learner != Network {
+		return fmt.Errorf("model: Fit.Loss trains networks, not the learner %v (trees take Trees.Loss)", cfg.Learner)
+	}
+	if levels != nil && cfg.Learner != Network && cfg.Learner != Trees {
+		return fmt.Errorf("model: Intervals need the learner network or trees, not %v", cfg.Learner)
+	}
+	if levels != nil && cfg.Learner == Trees && cfg.Trees.Loss != gbdt.SquaredError {
+		return errors.New("model: Intervals train their own quantile trees; leave Trees.Loss at squared error")
 	}
 	if levels != nil {
-		if len(levels) != 2 || !(levels[0] > 0 && levels[0] < levels[1] && levels[1] < 1) {
+		if !validLevels(levels) {
 			return fmt.Errorf("model: Intervals needs two levels with 0 < low < high < 1, got %v", levels)
 		}
 	}
@@ -87,3 +94,37 @@ func (l intervalLoss) Loss(y, target, dy []float64) float64 {
 
 // TargetSize implements the target size of nn.Loss: one value.
 func (intervalLoss) TargetSize(int) int { return 1 }
+
+// validLevels reports whether levels are two quantile levels 0 < low <
+// high < 1.
+func validLevels(l []float64) bool {
+	return len(l) == 2 && l[0] > 0 && l[0] < l[1] && l[1] < 1
+}
+
+// validateBounds checks the interval levels and the quantile trees.
+func (m *Model) validateBounds() error {
+	if m.Intervals != nil && (m.Task != nn.Regression || !validLevels(m.Intervals)) {
+		return fmt.Errorf("model: invalid interval levels %v", m.Intervals)
+	}
+	if m.Bounds == nil {
+		if m.Trees != nil && m.Intervals != nil {
+			return errors.New("model: trees with intervals need their quantile trees")
+		}
+		return nil
+	}
+	if m.Trees == nil || len(m.Bounds) != len(m.Intervals) {
+		return errors.New("model: quantile trees need trees and one interval level each")
+	}
+	for i, q := range m.Bounds {
+		if q == nil {
+			return fmt.Errorf("model: quantile trees %d are nil", i)
+		}
+		if err := q.Validate(); err != nil {
+			return err
+		}
+		if q.Task != nn.Regression || q.Loss != gbdt.Quantile || q.Alpha != m.Intervals[i] || q.Inputs != m.Trees.Inputs {
+			return fmt.Errorf("model: quantile trees %d do not fit the level %v", i, m.Intervals[i])
+		}
+	}
+	return nil
+}

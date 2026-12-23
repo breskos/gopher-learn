@@ -228,9 +228,18 @@ type Model struct {
 	// threshold (see ChooseThreshold). The scores stay as they are.
 	Threshold *Threshold `json:"threshold,omitempty"`
 	// Intervals holds the two quantile levels of Prediction.Interval of a
-	// regression network trained with Config.Intervals: the network has
-	// two more outputs for them. Nil without intervals.
+	// regression model trained with Config.Intervals: a network has two
+	// more outputs for them, trees have the tree models Bounds. Nil
+	// without intervals.
 	Intervals []float64 `json:"intervals,omitempty"`
+	// Bounds are the quantile tree models of the levels Intervals, for the
+	// learner Trees.
+	Bounds []*gbdt.Model `json:"bounds,omitempty"`
+	// Means is the mean of every encoded feature over the training records,
+	// weighted like them: the reference Explain replaces the features of a
+	// column with to see what it contributes. Models saved before v0.15
+	// have none.
+	Means []float64 `json:"means,omitempty"`
 }
 
 // Learner returns the kind of learner that makes the predictions.
@@ -463,9 +472,26 @@ func (m *Model) validate() error {
 			return fmt.Errorf("%w: scaler for %d features, model has %d numeric features", nn.ErrDimension, m.Scaler.Size(), m.numericCount())
 		}
 	}
+	if err := m.validateBounds(); err != nil {
+		return err
+	}
+	if m.Means != nil {
+		w, err := m.width()
+		if err != nil {
+			return err
+		}
+		if len(m.Means) != w {
+			return fmt.Errorf("%w: %d means for %d features", nn.ErrDimension, len(m.Means), w)
+		}
+		for _, v := range m.Means {
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				return errors.New("model: invalid feature mean")
+			}
+		}
+	}
 	if m.Network == nil {
-		if m.Intervals != nil {
-			return errors.New("model: intervals need a regression network")
+		if m.Intervals != nil && m.Trees == nil {
+			return errors.New("model: intervals need a regression network or trees")
 		}
 		return nil
 	}
@@ -477,9 +503,6 @@ func (m *Model) validate() error {
 	case nn.Regression:
 		if m.Network.OutputSize() != 1+len(m.Intervals) {
 			return fmt.Errorf("model: regression network has %d outputs, want %d", m.Network.OutputSize(), 1+len(m.Intervals))
-		}
-		if l := m.Intervals; l != nil && (len(l) != 2 || !(l[0] > 0 && l[0] < l[1] && l[1] < 1)) {
-			return fmt.Errorf("model: invalid interval levels %v", l)
 		}
 		if m.TargetScaler != nil {
 			if err := m.TargetScaler.Validate(); err != nil {
@@ -566,6 +589,11 @@ func (m *Model) Predict(r Record) (Prediction, error) {
 	if err != nil {
 		return p, err
 	}
+	return m.finish(p)
+}
+
+// finish calibrates a prediction and applies the threshold.
+func (m *Model) finish(p Prediction) (Prediction, error) {
 	if c := m.Calibration; c != nil {
 		if err := c.check(m.labels()); err != nil {
 			return Prediction{}, err
@@ -590,6 +618,12 @@ func (m *Model) predict(r Record) (Prediction, error) {
 	if err != nil {
 		return Prediction{}, err
 	}
+	return m.predictEncoded(x)
+}
+
+// predictEncoded runs the learner of a model that is no ensemble on an
+// encoded record, before calibration.
+func (m *Model) predictEncoded(x []float64) (Prediction, error) {
 	switch {
 	case m.Trees != nil:
 		return m.predictTrees(x)
@@ -632,7 +666,16 @@ func (m *Model) predict(r Record) (Prediction, error) {
 func (m *Model) predictTrees(x []float64) (Prediction, error) {
 	if m.Task == nn.Regression {
 		v, err := m.Trees.Predict(x)
-		return Prediction{Value: v}, err
+		if err != nil || m.Bounds == nil {
+			return Prediction{Value: v}, err
+		}
+		var b [2]float64
+		for i, q := range m.Bounds {
+			if b[i], err = q.Predict(x); err != nil {
+				return Prediction{}, err
+			}
+		}
+		return Prediction{Value: v, Interval: &Interval{Low: min(b[0], b[1]), High: max(b[0], b[1])}}, nil
 	}
 	p, err := m.Trees.Probabilities(x)
 	if err != nil {
