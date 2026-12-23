@@ -169,6 +169,31 @@ type Column struct {
 	// values per split. Train sets it with Config.Gaps TreeGaps; it excludes
 	// Fill, Fills and Indicator.
 	Gaps bool `json:"gaps,omitempty"`
+	// Codes are the categories of a categorical column whose trees split
+	// by sets of categories (Config.Categories TreeCategories), the most
+	// frequent first: a value becomes its position, a category not among
+	// them len(Codes), a blank value NaN. Nil means the column goes through
+	// the encoders.
+	Codes []string `json:"codes,omitempty"`
+}
+
+// coded reports whether a categorical column goes to the trees as codes.
+func (c Column) coded() bool { return c.Kind == Categorical && c.Codes != nil }
+
+// numericPart reports whether the features of a column come before the
+// encoded ones (and are scaled): all but the columns of the encoders.
+func (c Column) numericPart() bool { return c.Kind != Categorical || c.Codes != nil }
+
+// code returns the code of a value of a coded column.
+func (c Column) code(s string) float64 {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return math.NaN()
+	}
+	if i := slices.Index(c.Codes, s); i >= 0 {
+		return float64(i)
+	}
+	return float64(len(c.Codes))
 }
 
 // missingTokens are the values IsMissing treats as missing besides an empty
@@ -316,6 +341,9 @@ func (m *Model) learners() int {
 // name for a categorical column, one key per text part for a kind with
 // parts, none for the others.
 func (c Column) encoded() []string {
+	if c.coded() {
+		return nil
+	}
 	if c.Kind == Categorical {
 		return []string{c.Name}
 	}
@@ -331,7 +359,7 @@ func (c Column) encoded() []string {
 func (m *Model) numericCount() int {
 	n := 0
 	for _, c := range m.Columns {
-		if c.Kind != Categorical {
+		if c.numericPart() {
 			n += c.width()
 		}
 	}
@@ -478,6 +506,16 @@ func (m *Model) validate() error {
 		if c.Gaps && m.Trees == nil && m.Ensemble == nil {
 			return fmt.Errorf("model: column %q has gaps, which only trees take", c.Name)
 		}
+		if c.Codes != nil {
+			switch {
+			case c.Kind != Categorical:
+				return fmt.Errorf("model: column %q has codes but is %v", c.Name, c.Kind)
+			case m.Trees == nil && m.Ensemble == nil:
+				return fmt.Errorf("model: column %q has codes, which only trees take", c.Name)
+			case len(c.Codes) == 0 || len(c.Codes) > maxCodes || slices.Contains(c.Codes, "") || len(slices.Compact(slices.Sorted(slices.Values(c.Codes)))) != len(c.Codes):
+				return fmt.Errorf("model: column %q needs 1 to %d different, non-empty codes", c.Name, maxCodes)
+			}
+		}
 		seen[c.Name] = true
 	}
 	if m.Ensemble != nil {
@@ -558,7 +596,11 @@ func parseNumber(s string) (float64, bool) {
 func (m *Model) numeric(r Record) ([]float64, error) {
 	out := make([]float64, 0, m.numericCount())
 	for _, c := range m.Columns {
-		if c.Kind == Categorical {
+		if !c.numericPart() {
+			continue
+		}
+		if c.coded() {
+			out = append(out, c.code(r[c.Name]))
 			continue
 		}
 		var err error

@@ -719,6 +719,8 @@ const (
 	// maxOneHot is the number of categories up to which every category is
 	// tried alone against the rest instead of in order.
 	maxOneHot = 4
+	// maxCatSide is the largest number of categories that go left.
+	maxCatSide = 32
 )
 
 // categories calls try for the splits of a categorical feature j: with few
@@ -734,7 +736,9 @@ func (t *trainer) categories(h []bucket, j, n int, try func(l side, cats mask, m
 	var present [maxCategories]int
 	k := 0
 	for c := range bins {
-		if h[t.off[j]+c].n > 0 {
+		// as in LightGBM: categories with fewer samples than catSmooth are
+		// not ordered; they stay on the right with the unseen ones
+		if h[t.off[j]+c].n >= catSmooth {
 			present[k] = c
 			k++
 		}
@@ -762,13 +766,20 @@ func (t *trainer) categories(h []bucket, j, n int, try func(l side, cats mask, m
 	}
 	ratio := func(c int) float64 { x := h[t.off[j]+c]; return x.g / (x.h + catSmooth) }
 	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(ratio(a), ratio(b)) })
-	var l side
-	var cats mask
-	for _, c := range order[:k-1] {
-		x := h[t.off[j]+c]
-		l.g, l.h, l.n = l.g+x.g, l.h+x.h, l.n+x.n
-		cats.add(c)
-		both(l, cats)
+	// prefixes from both ends, at most maxCatSide categories on the left
+	for _, dir := range [2]int{1, -1} {
+		var l side
+		var cats mask
+		for i := range min(k-1, maxCatSide) {
+			c := order[i]
+			if dir < 0 {
+				c = order[k-1-i]
+			}
+			x := h[t.off[j]+c]
+			l.g, l.h, l.n = l.g+x.g, l.h+x.h, l.n+x.n
+			cats.add(c)
+			both(l, cats)
+		}
 	}
 }
 

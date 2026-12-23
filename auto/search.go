@@ -131,6 +131,9 @@ func newSearch(records []model.Record, groups [][]int, cfg Config, p Profile, me
 	if p.MissingNumbers > 0 {
 		s.cands = append(s.cands, gapsCandidate())
 	}
+	if slices.ContainsFunc(p.Columns, func(c ColumnProfile) bool { return c.Kind == model.Categorical && c.Distinct > manyCategories }) {
+		s.cands = append(s.cands, categoriesCandidate())
+	}
 	if s.kinds == nil {
 		s.kinds = map[string]model.Kind{}
 	}
@@ -162,6 +165,10 @@ func (s *search) config(c candidate, seed uint64, workers int) model.Config {
 	mc := model.Config{Target: s.cfg.Target, Task: s.profile.Task, Ignore: s.cfg.Ignore, Weight: s.cfg.Weight, Learner: c.learner,
 		Kinds: maps.Clone(s.kinds), Encodings: maps.Clone(s.encodings), Levels: s.cfg.Levels, Impute: true}
 	c.apply(&mc)
+	if mc.Categories == model.TreeCategories {
+		// the trees take the categories: only the encodings the user set
+		mc.Encodings = maps.Clone(s.cfg.Encodings)
+	}
 	if c.tuned != nil {
 		c.tuned(&mc)
 	}

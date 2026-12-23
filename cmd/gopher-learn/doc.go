@@ -108,6 +108,10 @@ Flags:
     trees as a missing value, whose side every split learns (trees, implies
     -impute); a model with -gaps trees can be exported to ONNX, where NaN is
     the missing value.
+  - -categories encoders|trees: trees: text columns go through the encoders
+    (encoders, the default), or every column becomes one feature, the code
+    of its category, and the trees split by sets of categories (trees),
+    which suits columns with many values such as shops or machines.
   - -monotone income=+1,debt=-1: trees: the prediction only rises (+1) or
     only falls (-1) when the column grows and all others stay, for
     numeric, duration, boolean and ordinal columns; for regression and two

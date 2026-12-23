@@ -143,7 +143,7 @@ func (m *Model) Features(column string) int {
 			continue
 		}
 		n := 0
-		if c.Kind != Categorical {
+		if c.numericPart() {
 			n = c.width()
 		}
 		for _, key := range c.encoded() {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -137,6 +138,13 @@ type Config struct {
 	// trees, which learn per split on which side they go (see
 	// Column.Gaps). TreeGaps implies Impute.
 	Gaps Gaps
+	// Categories decides how the learner Trees sees categorical columns:
+	// Encoders (the default) encodes them into features (see Encodings),
+	// TreeCategories gives every column one feature, the code of its
+	// category, which the trees split by sets of categories (see
+	// Column.Codes and gbdt.Config.Categorical). A column named in
+	// Encodings keeps its encoder.
+	Categories Categories
 	// Scale is the method used to scale numeric columns. Default Standardize.
 	Scale learn.ScaleMethod
 	// NoScaling feeds numeric columns to the network unscaled.
@@ -211,6 +219,15 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 	}
 	if len(cfg.Monotone) > 0 && cfg.Learner != Trees {
 		return nil, nil, fmt.Errorf("model: Monotone needs the learner trees, not %v", cfg.Learner)
+	}
+	switch cfg.Categories {
+	case Encoders:
+	case TreeCategories:
+		if cfg.Learner != Trees {
+			return nil, nil, fmt.Errorf("model: Categories TreeCategories needs the learner trees, not %v", cfg.Learner)
+		}
+	default:
+		return nil, nil, fmt.Errorf("model: invalid %v", cfg.Categories)
 	}
 	switch cfg.Gaps {
 	case MedianFill:
@@ -291,6 +308,9 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 		m.fitGaps()
 	case cfg.Impute:
 		m.fitImpute(records, trainIdx)
+	}
+	if cfg.Categories == TreeCategories {
+		m.fitCodes(records, trainIdx, cfg)
 	}
 	if err := m.fitEncoders(records, trainIdx, cfg); err != nil {
 		return nil, nil, err
@@ -414,6 +434,13 @@ func (m *Model) fitTrees(records []Record, trainIdx, valIdx []int, labels, class
 		if tc.Monotone, err = m.monotone(cfg.Monotone); err != nil {
 			return err
 		}
+	}
+	cats, err := m.categorical()
+	if err != nil {
+		return err
+	}
+	if len(cats) > 0 {
+		tc.Categorical = cats
 	}
 	if m.Trees, err = gbdt.Fit(train, tc); err != nil {
 		return err
@@ -703,9 +730,81 @@ func (m *Model) fitGaps() {
 	}
 }
 
-// gaps reports whether a column hands missing values to the trees.
+// gaps reports whether a column hands missing values to the trees: a
+// column with Gaps, or a coded one, whose blank values are NaN.
 func (m *Model) gaps() bool {
-	return slices.ContainsFunc(m.Columns, func(c Column) bool { return c.Gaps })
+	return slices.ContainsFunc(m.Columns, func(c Column) bool { return c.Gaps || c.coded() })
+}
+
+// Categories is how trees see categorical columns; see Config.Categories.
+type Categories int
+
+const (
+	// Encoders encodes categorical columns into features.
+	Encoders Categories = iota
+	// TreeCategories gives the trees the code of the category.
+	TreeCategories
+)
+
+func (c Categories) String() string {
+	switch c {
+	case Encoders:
+		return "encoders"
+	case TreeCategories:
+		return "trees"
+	}
+	return fmt.Sprintf("Categories(%d)", int(c))
+}
+
+// maxCodes is the number of categories a coded column keeps; the others
+// share the code maxCodes, so the trees see at most 255 codes.
+const maxCodes = 254
+
+// fitCodes sets the codes of every categorical column without an encoding
+// in cfg.Encodings: its most frequent categories on the records idx, up to
+// maxCodes, ties in the order of the text.
+func (m *Model) fitCodes(records []Record, idx []int, cfg Config) {
+	for k := range m.Columns {
+		c := &m.Columns[k]
+		if c.Kind != Categorical {
+			continue
+		}
+		if _, ok := cfg.Encodings[c.Name]; ok {
+			continue
+		}
+		counts := map[string]int{}
+		for _, i := range idx {
+			if s := strings.TrimSpace(records[i][c.Name]); s != "" {
+				counts[s]++
+			}
+		}
+		codes := slices.Collect(maps.Keys(counts))
+		slices.SortFunc(codes, func(a, b string) int {
+			if d := counts[b] - counts[a]; d != 0 {
+				return d
+			}
+			return strings.Compare(a, b)
+		})
+		if len(codes) == 0 {
+			continue // no value in training: the encoders give zeros
+		}
+		c.Codes = codes[:min(len(codes), maxCodes)]
+	}
+}
+
+// categorical returns the features of the coded columns.
+func (m *Model) categorical() ([]int, error) {
+	cols, err := m.featureColumns()
+	if err != nil {
+		return nil, err
+	}
+	var out []int
+	for j, c := range cols {
+		if m.Columns[c].coded() {
+			out = append(out, j)
+		}
+	}
+	return out, nil
 }
 
 // fitImpute sets the fill value of every column that is not categorical to

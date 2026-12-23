@@ -461,6 +461,22 @@ func gapsCandidate() candidate {
 		apply: func(c *model.Config) { c.Trees, c.Gaps = gbdt.Config{Trees: 200, MaxDepth: 5}, model.TreeGaps }}
 }
 
+// manyCategories is the number of distinct values above which a text column
+// lets the candidate trees-cats compete; with fewer, the encoders give one
+// feature per value, which trees split as well.
+const manyCategories = 10
+
+// categoriesCandidate is trees-m with every text column as one code that
+// the trees split by sets of categories; it competes only if a categorical
+// column has more than manyCategories values. A column whose encoding Config.Encodings sets keeps
+// it.
+func categoriesCandidate() candidate {
+	return candidate{name: "trees-cats", desc: "up to 200 trees of depth 5, categories split as sets", learner: model.Trees, rank: 2,
+		apply: func(c *model.Config) {
+			c.Trees, c.Categories = gbdt.Config{Trees: 200, MaxDepth: 5}, model.TreeCategories
+		}}
+}
+
 // text reports whether the values of a kind are read as text, entirely or
 // in parts: their missing values are not filled.
 func text(k model.Kind) bool {

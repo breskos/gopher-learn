@@ -94,6 +94,7 @@ func train(args []string, stdout, stderr io.Writer) error {
 	sep := fs.String("comma", ",", "field delimiter of the CSV file")
 	lv := levelsFlag(fs)
 	gapsName := fs.String("gaps", "median", "trees: missing numbers as the median plus an indicator (median) or handed to the trees, which learn per split where they go (trees); trees implies -impute")
+	catsName := fs.String("categories", "encoders", "trees: text columns encoded into features (encoders) or as one code per column that the trees split by sets of categories (trees)")
 	mono := monotone{}
 	fs.Var(mono, "monotone", "trees: the prediction only rises (+1) or only falls (-1) with a column, e.g. income=+1,debt=-1; for regression and two classes")
 	pos, err := parse(fs, args, 1)
@@ -126,6 +127,16 @@ func train(args []string, stdout, stderr io.Writer) error {
 	}
 	if len(mono) > 0 && *learner != "trees" {
 		return errors.New("-monotone needs -learner trees")
+	}
+	switch *catsName {
+	case "encoders":
+	case "trees":
+		if *learner != "trees" {
+			return errors.New("-categories trees needs -learner trees")
+		}
+		cfg.Categories = model.TreeCategories
+	default:
+		return fmt.Errorf("unknown -categories %q, want encoders or trees", *catsName)
 	}
 	switch *gapsName {
 	case "median":

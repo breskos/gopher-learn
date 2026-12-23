@@ -122,7 +122,7 @@ func (m *Model) Explain(r Record) (*Explanation, error) {
 func (m *Model) featureColumns() ([]int, error) {
 	var out []int
 	for i, c := range m.Columns {
-		if c.Kind != Categorical {
+		if c.numericPart() {
 			for range c.width() {
 				out = append(out, i)
 			}
