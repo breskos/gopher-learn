@@ -85,9 +85,10 @@ Flags:
   - -task classification|regression|auto: auto (the default) chooses
     regression when the target holds numbers with more than 20 distinct
     values.
-  - -learner network|trees|linear: a network (the default),
-    gradient-boosted trees, or linear or logistic regression on all
-    training rows.
+  - -learner network|trees|linear|forest: a network (the default),
+    gradient-boosted trees, linear or logistic regression on all training
+    rows, or a forest of Hoeffding trees that learns the training rows once
+    in their order and keeps learning with serve -learn.
   - -ignore a,b: columns that are not inputs, such as IDs. train keeps
     every column you do not name; auto leaves out IDs by itself.
   - -impute: fill missing values of columns that are not text with the
@@ -350,13 +351,14 @@ error entry and the others are predicted. Regression answers {"value": ...},
 with "low" and "high" for a model trained with -interval. /explain gives the
 contributions of every column, in the order of the columns, as explain does.
 
-With -learn, a network model keeps learning from feedback through the
+With -learn, a network or forest model keeps learning from feedback through the
 [gopher-learn/service] package: /predict also returns an event "id" (or uses
 the "id" you send), POST /feedback with {"id": "...", "label": "..."} (or
 "value") trains on the true outcome when it is known, and GET /stats shows
 the state. Feedback passes an outlier filter and trains a shadow copy; a new
-version goes live only after it holds up on a rolling holdout set. Trees and
-linear models cannot learn online.
+version goes live only after it holds up on a rolling holdout set. A forest
+learns every feedback once and replaces its trees after a drift.
+Gradient-boosted trees and linear models cannot learn online.
 
 With -anomaly 0.01, serve also checks whether a record looks like the ones
 before it, with an anomaly detector of [gopher-learn/anomaly] that learns
@@ -376,7 +378,7 @@ without -learn, for every model but ensembles.
 Flags:
 
   - -addr :8080: the address to listen on.
-  - -learn: keep learning from feedback; needs a network model.
+  - -learn: keep learning from feedback; needs a network or forest model.
   - -holdout 500: with -learn, the size of the rolling holdout set that
     guards every new version.
   - -save live.json: with -learn, write every new version to this file, so

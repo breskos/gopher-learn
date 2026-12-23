@@ -26,7 +26,7 @@ Until v1.0.0 minor versions may change the API; every breaking change is listed 
 | v0.15.0 | Explanations, intervals, anomalies and custom losses | released |
 | v0.15.1 | ONNX import | released |
 | v0.15.2 | Tightening: newer trees, explanations without statistics, service state | done, not released |
-| v0.16.0 | Online trees | planned |
+| v0.16.0 | Online trees | done, not released |
 | v0.17.0 | Trees with constraints, gaps and categories | planned |
 | v0.18.0 | Time series features and performance | planned |
 | v0.19.0 | WebAssembly and TinyGo | planned |
@@ -317,12 +317,12 @@ Goal: models that keep learning while a service runs are the focus of gopher-lea
 
 | ID | Requirement | Description | Status |
 | --- | --- | --- | --- |
-| FR-01 | Hoeffding tree | An incremental decision tree (Hoeffding tree with adaptive Naive Bayes leaves) that learns one record at a time with bounded memory, for classification and regression. | planned |
-| FR-02 | Adaptive random forest | A forest of Hoeffding trees on online bagging, every tree with its own drift detector from `drift` (ADWIN): a tree whose error drifts grows a background tree that replaces it. | planned |
-| FR-03 | In `online` and `service` | `online` and `service` (and `gopher-learn serve -learn`) learn with these trees like with networks: drift events, rollback, persistence of the full state. | planned |
-| FR-04 | On raw records | `model.Model` can be the input of online learning, so encoders and formats work in a stream as in a batch. | planned |
-| NFR-01 | Compared fairly | Prequential evaluation (`evaluation.Prequential`) of trees, forest and networks on the online data sets of gopher-learn-data, with the results in the guide. | planned |
-| NFR-02 | Bounded memory and time | Memory per tree and time per record stay bounded on an endless stream (tested with a million records). | planned |
+| FR-01 | Hoeffding tree | An incremental decision tree (Hoeffding tree with adaptive Naive Bayes leaves) that learns one record at a time with bounded memory, for classification and regression. | done: `hoeffding.Tree`, with quantile bins, adaptive Naive Bayes (classification) or linear (regression) leaves |
+| FR-02 | Adaptive random forest | A forest of Hoeffding trees on online bagging, every tree with its own drift detector from `drift` (ADWIN): a tree whose error drifts grows a background tree that replaces it. | done: `hoeffding.Forest`; a background tree replaces a tree only after a rising error and once it has made fewer errors, which the bursty streams of gopher-learn-data needed |
+| FR-03 | In `online` and `service` | `online` and `service` (and `gopher-learn serve -learn`) learn with these trees like with networks: drift events, rollback, persistence of the full state. | done for `service` (`NewForest`) and `serve -learn`; `online` stays the package of the network, since a forest needs neither its memory nor its retraining |
+| FR-04 | On raw records | `model.Model` can be the input of online learning, so encoders and formats work in a stream as in a batch. | done: `model.Forest` and `Model.Learn` |
+| NFR-01 | Compared fairly | Prequential evaluation (`evaluation.Prequential`) of trees, forest and networks on the online data sets of gopher-learn-data, with the results in the guide. | done: [docs/online-trees.md](docs/online-trees.md); the online network is more accurate on the classification streams, the forest on `incremental-drift`, a single tree on `air-quality-aging` |
+| NFR-02 | Bounded memory and time | Memory per tree and time per record stay bounded on an endless stream (tested with a million records). | done: `TestBoundedMemory`, a million records at a flat 0.6 µs each |
 
 ## v0.17.0 — Trees with constraints, gaps and categories
 

@@ -4,10 +4,16 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Online trees, package [`hoeffding`](hoeffding):** Hoeffding trees (VFDT with quantile bins, adaptive Naive Bayes or linear leaves, bounded memory) and adaptive random forests of them (online bagging, random features per leaf, ADWIN per tree). A background tree replaces a tree only once it has made fewer errors and only after a rising error, which keeps the forest from replacing good trees at every burst of errors (0.9003 → 0.9631 on `sensor-health`). Trees and forests save as JSON with their random state, `Clone` copies them. Comparison with the online network on the drifting streams of gopher-learn-data in [docs/online-trees.md](docs/online-trees.md) and [examples/online-trees](examples/online-trees).
+- **The learner `model.Forest`** (`gopher-learn train -learner forest`): trains on raw records with formats and encoders and keeps learning record by record with `Model.Learn`, which returns the prediction before learning.
+- **Forests in the service:** `service.NewForest`, `Version.Forest`, snapshots as `forest-000042.json`; `gopher-learn serve -learn` runs forest models. `persist.SaveForest`, `LoadForest`, `WriteForest`, `ReadForest`; `evaluation.EvaluatePredictor` evaluates anything that predicts.
 - **The service survives restarts with its state:** `service.Service.WriteState`, `State` and `ReadState` save the predictions that wait for feedback, the replay buffer, the holdout set, the event counter and the value range of the outlier filter; `service.Config.State` restores them, so feedback for events of before a restart still trains the network. `gopher-learn serve -learn -state state.json` keeps the file current (every 30 seconds, after every new version, when the server stops) and stops cleanly on Ctrl-C and SIGTERM; `-save` now writes through a temporary file.
 - **Explanations for models without training statistics:** `model.Model.SetBackground(records)` computes the feature means and tree covers that `Explain` compares with from records like the training data, and `gbdt.Model.SetCover` the covers of trees. Models read from ONNX and models saved before v0.15 can be explained; `gopher-learn import -background data.csv` does it on the command line. `ErrNoMeans` and `ErrNoCover` name the way out.
 - **Example [onnx-import](examples/onnx-import):** reads an ONNX model, predicts like the original on 1,000 new records, explains after `SetBackground` and saves as JSON; `-model` reads your own file.
 - **ONNX import of `TreeEnsemble`** (`ai.onnx.ml` opset 5), the tree operator of ONNX 1.16 and later that replaces `TreeEnsembleRegressor` and `TreeEnsembleClassifier`: regressors (`SUM`, `AVERAGE`), binary classifiers (`LOGISTIC`) and multi-class classifiers (`SOFTMAX`), with float or double thresholds and the same float32 semantics at the thresholds.
+
+### Changed
+- ONNX export of a forest fails with a clear message; `onnx.Model` refuses it instead of panicking.
 
 ## [0.15.1] 2026-12-23
 

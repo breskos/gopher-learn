@@ -191,6 +191,7 @@ Requires Go 1.24 or newer.
 | [`engine`](engine) | Batch training with learning rate decay and model selection |
 | [`online`](online) | Continuous training from a stream of samples |
 | [`service`](service) | Production online learning: delayed feedback, replay, guardrails, rollback |
+| [`hoeffding`](hoeffding) | Decision trees and adaptive random forests that learn from a stream |
 | [`drift`](drift) | Concept drift detection: ADWIN and Page-Hinkley |
 | [`evaluation`](evaluation) | Metrics and reports |
 | [`gbdt`](gbdt) | Gradient-boosted decision trees |
@@ -328,6 +329,7 @@ label, err := net.Classify([]float64{0, 1})
 - [Engine](docs/engine.md)
 - [Online learning](docs/online.md)
 - [Production online learning](docs/service.md)
+- [Online trees](docs/online-trees.md)
 - [Interop: ONNX and the command line](docs/interop.md)
 - [Reading ONNX models](docs/onnx-import.md)
 - [Evaluation](docs/evaluation.md)

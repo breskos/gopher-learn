@@ -11,7 +11,7 @@ records and is saved as one file.
 	m, _, err := model.Train(ctx, records, model.Config{
 		Target:  "status",
 		Ignore:  []string{"machine_id"},
-		Learner: model.Trees, // or model.Network (the default) or model.Linear
+		Learner: model.Trees, // or model.Network (the default), model.Linear or model.Forest
 		Impute:  true,        // fill gaps with the median plus an indicator
 	})
 	if err != nil {

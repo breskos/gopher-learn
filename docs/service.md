@@ -166,6 +166,19 @@ On the event logs of gopher-learn-data (`service/deliveries.csv` and `service/of
 
 The live version is an immutable copy of the network behind an `atomic.Pointer`. `Predict` loads the pointer and predicts without any lock on the network; it only takes a short lock to park the input. Training holds a separate lock and changes only the shadow copy. Publishing clones the shadow copy and swaps the pointer, so a prediction always sees exactly one complete version (`Prediction.Version`). `TestConcurrentPredictions` checks under the race detector that every answer of four predicting goroutines equals the output of the version it names, while feedback trains and publishes.
 
+## Forests
+
+`service.NewForest(f, cfg)` runs an adaptive random forest of Hoeffding trees ([online trees](online-trees.md)) instead of a network:
+
+```go
+f, _ := hoeffding.NewForest(hoeffding.DefaultForestConfig(nn.Classification, 4, []string{"ok", "fault"}))
+s, err := service.NewForest(f, service.DefaultConfig())
+// Predict, Feedback, Stats, Rollback, WriteState as with a network
+live := s.Live().Forest // Version.Network is nil
+```
+
+Everything around the learner stays: event IDs, delayed feedback and corrections, the outlier filter, the guardrail on the reference or rolling holdout set, versions, rollback, snapshots (as `forest-000042.json`, readable with `persist.LoadForest`) and the saved state. What differs is the update: every feedback is learned once by the forest, without replay batch, learning rate, gradient clipping or optimizer, so `Steps`, `ReplayBatch`, `LearningRate`, `ClipNorm`, the drift boost and `SnapshotOptimizer` do not apply and `Optimizer` or `Resume` are refused. The forest replaces its own trees after a drift; the drift detector of the service still reports it (`OnDrift`, `Stats.Drifts`). A version is a copy of the forest, taken every `PublishEvery` (100) updates. In a test with a flipped concept the live forest was at 100 % before the flip and 99.8 % after it, with 10 trees replaced.
+
 ## Anomalies
 
 Feedback says whether a prediction was right; it arrives late or not at all. `Config.Anomaly` looks at the inputs themselves at once: an [anomaly.Detector](anomaly.md) scores every input of `Predict` before it learns it, and `Prediction.Anomaly` (between 0 and 1) and `Prediction.Anomalous` (above its threshold) tell the caller that this request does not look like the recent ones, before it acts on the prediction. `Stats.Anomalies` counts them.
@@ -201,6 +214,8 @@ With such a small network, the lock that parks the input dominates, so parallel 
 | `ReplaySize`, `ReplayBatch` | 5000, 15 | replay buffer, samples per update (−1: off) |
 | `LearningRate`, `Steps`, `Optimizer`, `Resume` | 0.05, 1, SGD, – | online update, optimizer after a restart |
 | `State` | – | pending events, replay buffer and holdout set after a restart (`WriteState`, `ReadState`) |
+
+A service of a forest (`NewForest`) ignores `Steps`, `ReplayBatch`, `LearningRate`, `ClipNorm`, the drift boost and `SnapshotOptimizer`, and refuses `Optimizer` and `Resume` (see [forests](#forests)).
 | `ClipNorm` | 1 | gradient clipping (−1: off) |
 | `Drift`, `DriftDelta`, `DriftCooldown` | ADWIN, 0.002, 200 | drift detection |
 | `DriftBoost`, `DriftBoostUpdates` | 3, 200 | learning rate after a drift |

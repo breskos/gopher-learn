@@ -210,6 +210,9 @@ func (c Config) withDefaults() (Config, error) {
 		if _, err := model.ParseLearner(l.String()); err != nil {
 			return c, fmt.Errorf("auto: invalid learner %v", l)
 		}
+		if l == model.Forest {
+			return c, errors.New("auto: the learner forest learns from a stream and is not compared on folds; train it with model.Train (gopher-learn train -learner forest)")
+		}
 	}
 	if c.Weight != "" {
 		if c.Weight == c.Target {

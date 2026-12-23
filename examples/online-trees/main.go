@@ -104,7 +104,7 @@ func main() {
 	limit := flag.Int("n", 0, "records per stream, 0 for all")
 	flag.Parse()
 	w := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', tabwriter.AlignRight)
-	_, _ = fmt.Fprintln(w, "stream\trecords\tmetric\ttree\tforest\tnetwork\tforest µs/record\t")
+	_, _ = fmt.Fprintln(w, "stream\trecords\tmetric\ttree\tforest\tnetwork\tµs per record: tree\tforest\tnetwork\t")
 	for _, s := range streams {
 		if err := compare(w, *dir, s, *limit); err != nil {
 			log.Fatalf("%s: %v", s.file, err)
@@ -173,7 +173,7 @@ func compare(w *tabwriter.Writer, dir string, st stream, limit int) error {
 		metric = "MAE"
 	}
 	row := []string{st.file, strconv.Itoa(len(samples)), metric}
-	var forestTime time.Duration
+	var times []string
 	for _, l := range []learner{tree{t}, forest{f}, net} {
 		score := 0.0
 		start := time.Now()
@@ -190,16 +190,14 @@ func compare(w *tabwriter.Writer, dir string, st stream, limit int) error {
 				score += math.Abs(out[0] - s.Value)
 			}
 		}
-		if _, ok := l.(forest); ok {
-			forestTime = time.Since(start)
-		}
+		times = append(times, fmt.Sprintf("%.1f", float64(time.Since(start).Microseconds())/float64(len(samples))))
 		if v := score / float64(len(samples)); math.IsNaN(v) || v > 1e6 {
 			row = append(row, "diverges")
 		} else {
 			row = append(row, fmt.Sprintf("%.4f", v))
 		}
 	}
-	row = append(row, fmt.Sprintf("%.0f", float64(forestTime.Microseconds())/float64(len(samples))))
+	row = append(row, times...)
 	for _, c := range row {
 		_, _ = fmt.Fprint(w, c, "\t")
 	}

@@ -69,6 +69,10 @@ Trains a motor fault detector on a computer, exports it as a 1 KB float32 model 
 
 Reads an ONNX model into gopher-learn: trees exported here stand in for a model of Python, the imported model predicts what the original predicts on 1,000 new records, explains a prediction after `SetBackground` and saves as JSON. With `-model` it reads your own file from PyTorch, scikit-learn, LightGBM or XGBoost. Needs no data files. See [onnx-import](onnx-import) and [docs/onnx-import.md](../docs/onnx-import.md).
 
+## Online trees
+
+Compares a Hoeffding tree, an adaptive random forest and the online network on the drifting streams of gopher-learn-data, record by record. See [online-trees](online-trees) and [docs/online-trees.md](../docs/online-trees.md).
+
 ## Command line and ONNX
 
 No Go code needed: `gopher-learn train` trains a network or trees on a CSV file, `serve` runs it as an HTTP API (with `-learn` it keeps learning from feedback), and `export` writes an ONNX file for Python, C#, Java or the browser. The walk-through uses the synthetic data of [gopher-learn-data](https://github.com/breskos/gopher-learn-data/tree/main/synthetic). See [cmd/gopher-learn](../cmd/gopher-learn) and [docs/interop.md](../docs/interop.md).

@@ -6,7 +6,7 @@ A `model.Model` takes you from raw records to predictions. It bundles everything
 - the **encoders** for text columns (categories, tags, short phrases),
 - the **scaler** for the numeric features (numbers, dates, durations, yes/no, levels and number lists), fitted on the training data,
 - for regression, the **target scaler** that maps predictions back to the original units,
-- the trained **network** or, with `Config.Learner: model.Trees`, the [gradient-boosted trees](gbdt.md), or with `model.Linear` a [linear or logistic regression](classic.md).
+- the trained **network** or, with `Config.Learner: model.Trees`, the [gradient-boosted trees](gbdt.md), or with `model.Linear` a [linear or logistic regression](classic.md), or with `model.Forest` a forest of [Hoeffding trees](online-trees.md) that goes on learning record by record with `m.Learn(record)`.
 
 All of it is saved and loaded as one file, so the code that serves predictions never has to repeat the preprocessing.
 
