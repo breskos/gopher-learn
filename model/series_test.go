@@ -331,3 +331,34 @@ func TestSeriesWithoutImputeDropsShortPast(t *testing.T) {
 		t.Errorf("Impute predicts without a past: %v", err)
 	}
 }
+
+// FuzzSeriesModel reads broken series models: none that Validate accepts
+// may make History, Forecast or Features panic.
+func FuzzSeriesModel(f *testing.F) {
+	rng := rand.New(rand.NewPCG(9, 9))
+	recs := demand(rng, 2, 400)
+	series := &Series{Time: "t", Entity: "store", Lags: map[string][]int{"demand": {1, 24}},
+		Windows: map[string][]Window{"demand": {{Size: 3, Stats: []Stat{Std}}, {Distance: 5, Stats: []Stat{Max}}}}, Differences: map[string][]int{"demand": {2}}}
+	m, _, err := Train(context.Background(), recs, Config{Target: "demand", Task: nn.Regression, Learner: Linear, Impute: true, Series: series})
+	if err != nil {
+		f.Fatal(err)
+	}
+	b, _ := json.Marshal(m)
+	f.Add(b, "401", "s1", "12.5")
+	f.Fuzz(func(t *testing.T, data []byte, at, store, value string) {
+		var m Model
+		if json.Unmarshal(data, &m) != nil || m.Validate() != nil || m.Series == nil {
+			return
+		}
+		h, err := m.NewHistory()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := Record{"t": at, "store": store, "demand": value, "hour": "3", "weekday": "1"}
+		_ = h.Add(r, Record{"t": "1", "store": store, "demand": "2"})
+		_, _ = h.Predict(r)
+		_, _ = h.Forecast([]Record{r, {"t": at + "1", "store": store}})
+		_, _ = m.Series.Features([]Record{r, r})
+		_, _ = m.PredictSeries([]Record{r}, r)
+	})
+}
