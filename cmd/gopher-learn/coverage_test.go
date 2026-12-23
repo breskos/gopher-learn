@@ -409,3 +409,26 @@ func TestTryDefaults(t *testing.T) {
 		t.Error("-save into a missing folder: no error")
 	}
 }
+
+// TestTrainMissingHint names -impute when a value is missing.
+func TestTrainMissingHint(t *testing.T) {
+	dir := t.TempDir()
+	data := filepath.Join(dir, "gaps.csv")
+	var b strings.Builder
+	b.WriteString("x,y\n")
+	for i := range 50 {
+		x := fmt.Sprint(i)
+		if i == 7 {
+			x = ""
+		}
+		fmt.Fprintf(&b, "%s,%d\n", x, 2*i)
+	}
+	_ = os.WriteFile(data, []byte(b.String()), 0o644)
+	_, err := cli(t, "train", data, "-target", "y", "-learner", "linear", "-out", filepath.Join(dir, "m.json"))
+	if err == nil || !strings.Contains(err.Error(), "-impute") {
+		t.Fatalf("got %v, want a hint to -impute", err)
+	}
+	if out, err := cli(t, "train", data, "-target", "y", "-learner", "linear", "-impute", "-out", filepath.Join(dir, "m.json")); err != nil {
+		t.Fatalf("with -impute: %v\n%s", err, out)
+	}
+}

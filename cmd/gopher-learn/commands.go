@@ -222,6 +222,9 @@ func train(args []string, stdout, stderr io.Writer) error {
 	start := time.Now()
 	m, hist, err := model.Train(context.Background(), trainSet, cfg)
 	if err != nil {
+		if errors.Is(err, model.ErrMissing) && !cfg.Impute && cfg.Series == nil {
+			return fmt.Errorf("%w; -impute fills missing values with the median and adds an indicator, -gaps trees hands them to the trees", err)
+		}
 		return err
 	}
 	took := time.Since(start).Round(time.Millisecond)
