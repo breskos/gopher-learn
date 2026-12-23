@@ -23,7 +23,7 @@ Machine learning for tabular data and streams in pure Go, with no dependencies o
 - Rich evaluation: confusion matrix, precision, recall, F1, balanced accuracy, ROC-AUC, log loss, Brier score, reliability, RMSE, R² and more
 - Model selection and explainability: grid and random hyperparameter search with cross-validation, permutation feature importance, and the contribution of every column to a single prediction (TreeSHAP for trees, exact for linear models)
 - Prediction intervals for networks and trees, with their coverage checked on the folds by `auto`
-- A training doctor that names typical mistakes of a network with a hint (unscaled inputs, a learning rate too high, saturated or dead neurons, overfitting, imbalanced classes), and `gopher-learn try` to explore the synthetic data sets
+- A training doctor that names typical mistakes of a network with a hint (unscaled inputs, a learning rate too high, saturated or dead neurons, overfitting, imbalanced classes), an HTML report of a training run (`train -report`), and `gopher-learn try` to explore the synthetic data sets
 - Time series features: lags, windows and differences per series from the past only, a `History` for services, forecasts of several steps, and lag candidates in `auto`
 - Anomaly detection in a stream: Half-Space Trees that learn one record at a time with bounded memory and follow a drift, also in the service and the HTTP server
 - Encoders that turn strings and float vectors into feature vectors, including the hashing trick and TF-IDF for text streams
@@ -332,7 +332,7 @@ label, err := net.Classify([]float64{0, 1})
 - [Anomaly detection](docs/anomaly.md)
 - [Custom losses and gradients](docs/gradients.md)
 - [Performance](docs/performance.md)
-- [Training doctor](docs/doctor.md)
+- [Training doctor and HTML report](docs/doctor.md)
 - [Embedded systems](docs/embedded.md)
 - [WebAssembly](docs/wasm.md)
 - [Engine](docs/engine.md)

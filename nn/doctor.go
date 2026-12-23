@@ -150,7 +150,7 @@ func checkInputs(xs [][]float64, names []string) []Finding {
 	}
 	if len(constant) > 0 {
 		out = append(out, Finding{"constant", fmt.Sprintf("%s: %s", plural(len(constant), "feature never changes", "features never change"), list(constant)),
-			"they carry no information; leave them out"})
+			"a feature that never changes carries no information; leave it out"})
 	}
 	return out
 }

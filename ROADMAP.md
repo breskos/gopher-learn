@@ -30,7 +30,7 @@ Until v1.0.0 minor versions may change the API; every breaking change is listed 
 | v0.17.0 | Trees with constraints, gaps and categories | done, not released |
 | v0.18.0 | Time series features and performance | done, not released |
 | v0.19.0 | WebAssembly and TinyGo | WebAssembly done, not released; TinyGo open |
-| v0.20.0 | Developer experience | in progress: training doctor, summary, datasets and try done |
+| v0.20.0 | Developer experience | in progress: training doctor, summary, HTML report, datasets and try done |
 | v1.0.0 | Stable API | planned |
 
 ## v0.4.x — Project hygiene
@@ -373,7 +373,7 @@ Make it easy and fun to explore what gopher-learn can do. This comes after the t
 
 - **Training doctor:** warnings with hints for typical mistakes: stagnating or diverging loss, saturated neurons (learning rate too high), unscaled features, strongly imbalanced classes misleading accuracy, NaN values (done: `nn.Diagnose`, `Model.Diagnose`, printed by `train`; also overfitting, dead ReLU neurons, constant features, not converged; [docs/doctor.md](docs/doctor.md))
 - **Model summary:** `network.Summary()` with layers, activations and parameter count (done, with `Params()`)
-- **HTML report:** one call writes `report.html` with loss curves, confusion matrix, per-class metrics and the network summary (standard library and inline SVG only)
+- **HTML report:** one call writes `report.html` with loss curves, confusion matrix, per-class metrics and the network summary (standard library and inline SVG only) (done: package `report`, `train -report`, `evaluate -report`; also the doctor and a scatter plot for regression)
 - **Online learning simulator:** replay a stream such as `online/abrupt-drift.csv`, plot accuracy over time, mark the true drift points from the `concept` column and compare strategies
 - **CLI for exploring:** `gopher-learn datasets list`, `gopher-learn try <data set>` with the synthetic data generated on the fly, plus `train` and `predict` (extends the v0.12 CLI) (done: `gopher-learn datasets [folder]` and `gopher-learn try <name>` with `-rows`, `-seed`, `-save` and every flag of auto)
 - **Browser playground:** gopher-learn compiled to WebAssembly; pick a data set, set layers and learning rate and watch the decision boundary form live (builds on v0.19)

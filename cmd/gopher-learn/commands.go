@@ -10,6 +10,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/breskos/gopher-learn/nn"
 	"github.com/breskos/gopher-learn/onnx"
 	"github.com/breskos/gopher-learn/persist"
+	htmlreport "github.com/breskos/gopher-learn/report"
 )
 
 // comma parses the -comma flag.
@@ -85,6 +87,7 @@ func train(args []string, stdout, stderr io.Writer) error {
 	impute := fs.Bool("impute", false, "fill missing values of columns that are not text (empty, NA, ?) with the median of the column and add an indicator")
 	out := fs.String("out", "model.json", "file to write the model to")
 	test := fs.Float64("test", 0.2, "share of rows held out to report the quality; 0 trains on all rows")
+	reportPath := fs.String("report", "", "write an HTML report to this file: the quality on the test rows, the loss curves, the network and the training doctor")
 	seed := fs.Uint64("seed", 1, "random seed; the same seed gives the same model")
 	hidden := fs.String("hidden", "32", "network: comma-separated sizes of the hidden layers")
 	epochs := fs.Int("epochs", 100, "network: maximum number of epochs (training stops early)")
@@ -239,13 +242,19 @@ func train(args []string, stdout, stderr io.Writer) error {
 		_, _ = fmt.Fprintf(stdout, "trees: %d rounds\n", m.Trees.Rounds)
 	case m.Logistic != nil && !m.Logistic.Converged:
 		_, _ = fmt.Fprintf(stdout, "logistic regression: not converged after %d iterations\n", m.Logistic.Iterations)
-	case m.Network != nil:
-		if err := doctor(stdout, m, trainSet, hist); err != nil {
+	}
+	var findings []nn.Finding
+	if m.Network != nil {
+		if findings, err = doctor(stdout, m, trainSet, hist); err != nil {
 			return err
 		}
 	}
+	page := htmlreport.Report{Title: filepath.Base(pos[0]), History: hist, Network: m.Network, Findings: findings, Diagnosed: m.Network != nil,
+		Facts: []htmlreport.Fact{{Name: "model", Value: fmt.Sprintf("%v (%v), target %s", cfg.Learner, cfg.Task, m.Target)},
+			{Name: "rows", Value: fmt.Sprintf("%d for training, %d for testing", len(trainSet), len(testSet))},
+			{Name: "inputs", Value: strings.Join(cols, ", ")}, {Name: "trained in", Value: took.String()}}}
 	if len(testSet) == 0 {
-		return nil
+		return writeReport(*reportPath, page, m, nil, nil, stdout)
 	}
 	if m.Series != nil {
 		// the test rows with the features of their past, the training rows
@@ -262,23 +271,51 @@ func train(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	_, _ = fmt.Fprintf(stdout, "\nquality on the %d test rows:\n", len(testSet))
-	return report(stdout, e)
+	if err := report(stdout, e); err != nil {
+		return err
+	}
+	return writeReport(*reportPath, page, m, e, testSet, stdout)
+}
+
+// writeReport writes the HTML report if path is set, with the evaluation
+// and, for a regression, the predictions of the records.
+func writeReport(path string, page htmlreport.Report, m *model.Model, e *evaluation.Evaluation, records []model.Record, stdout io.Writer) error {
+	if path == "" {
+		return nil
+	}
+	page.Evaluation = e
+	if m.Task == nn.Regression {
+		for _, r := range records[:min(len(records), 2000)] {
+			actual, err := strconv.ParseFloat(strings.TrimSpace(r[m.Target]), 64)
+			if err != nil {
+				continue
+			}
+			if p, err := m.Predict(r); err == nil {
+				page.Points = append(page.Points, htmlreport.Point{Actual: actual, Predicted: p.Value})
+			}
+		}
+	}
+	if err := writeAtomic(path, page.WriteHTML); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(stdout, "\nwrote the report %s\n", path)
+	return err
 }
 
 // doctor prints the network and what the training doctor found.
-func doctor(w io.Writer, m *model.Model, records []model.Record, h *nn.History) error {
+func doctor(w io.Writer, m *model.Model, records []model.Record, h *nn.History) ([]nn.Finding, error) {
 	_, _ = fmt.Fprintf(w, "\nnetwork:\n%s", m.Network.Summary())
 	if h != nil && len(h.Epochs) > 0 {
 		_, _ = fmt.Fprintf(w, "%d epochs, the best was epoch %d: %s\n", len(h.Epochs), h.BestEpoch+1, h.Stop)
 	}
 	findings, err := m.Diagnose(records, h)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, f := range findings {
 		_, _ = fmt.Fprintf(w, "doctor: %s\n", f)
 	}
-	return nil
+	return findings, nil
 }
 
 // parseLoss reads -loss: squared (nil, the default), absolute or
@@ -320,6 +357,7 @@ func evaluate(args []string, stdout, stderr io.Writer) error {
 	fs := flags("evaluate", "<model.json> <data.csv>", stderr)
 	sep := fs.String("comma", ",", "field delimiter of the CSV file")
 	history := historyFlag(fs)
+	reportPath := fs.String("report", "", "write an HTML report of the quality to this file")
 	pos, err := parse(fs, args, 2)
 	if err != nil {
 		return err
@@ -340,7 +378,12 @@ func evaluate(args []string, stdout, stderr io.Writer) error {
 		return pastHint(m, *history, err)
 	}
 	_, _ = fmt.Fprintf(stdout, "%d rows, target %q:\n", len(records), m.Target)
-	return report(stdout, e)
+	if err := report(stdout, e); err != nil {
+		return err
+	}
+	page := htmlreport.Report{Title: filepath.Base(pos[1]), Network: m.Network,
+		Facts: []htmlreport.Fact{{Name: "model", Value: fmt.Sprintf("%s: %v (%v), target %s", filepath.Base(pos[0]), m.Learner(), m.Task, m.Target)}}}
+	return writeReport(*reportPath, page, m, e, records, stdout)
 }
 
 func predict(args []string, stdout, stderr io.Writer) error {

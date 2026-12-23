@@ -74,3 +74,30 @@ func TestSentence(t *testing.T) {
 		t.Errorf("long: %q", got)
 	}
 }
+
+func TestReportFlag(t *testing.T) {
+	dir := t.TempDir()
+	data := filepath.Join(dir, "loans.csv")
+	if _, err := cli(t, "try", "loans", "-rows", "400", "-save", data, "-out", filepath.Join(dir, "x.json"), "-trials", "-1", "-learners", "linear"); err != nil {
+		t.Fatal(err)
+	}
+	m, page := filepath.Join(dir, "m.json"), filepath.Join(dir, "r.html")
+	if out, err := cli(t, "train", data, "-target", "decision", "-learner", "network", "-epochs", "5", "-out", m, "-report", page); err != nil || !strings.Contains(out, "wrote the report") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	b, _ := os.ReadFile(page)
+	for _, want := range []string{"Confusion matrix", "Training doctor", "<polyline", "layer  inputs"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("train report: no %q", want)
+		}
+	}
+	if _, err := cli(t, "evaluate", m, data, "-report", page); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(page); !strings.Contains(string(b), "Confusion matrix") || strings.Contains(string(b), "<polyline") {
+		t.Error("evaluate report: no matrix, or a loss curve it cannot have")
+	}
+	if _, err := cli(t, "train", data, "-target", "decision", "-learner", "trees", "-out", m, "-report", filepath.Join(dir, "no", "r.html")); err == nil {
+		t.Error("a report in a missing folder: no error")
+	}
+}

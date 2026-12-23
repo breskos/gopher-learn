@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **HTML report, package `report`:** `gopher-learn train -report report.html` and `evaluate -report` write one self-contained page (no scripts, inline SVG) with the quality on the test rows, a confusion matrix and the metrics of every class or predicted against actual values, the loss curves with the best epoch, the training doctor and the layers of the network.
 - **Training doctor, [docs/doctor.md](docs/doctor.md):** `nn.Diagnose` and `Model.Diagnose` find non-finite, unscaled and constant inputs, imbalanced classes, a diverged, unstable or stagnant loss, overfitting, training stopped while still improving, and saturated or dead neurons, each with a hint; `gopher-learn train` prints them for networks. On gopher-learn-data it is silent on blobs, spirals, friedman1 and run-to-failure and warns on imbalanced, high-dim and unscaled with a high learning rate.
 - **`Network.Summary` and `Network.Params`:** the layers with size, activation and parameters, the total and its size as float64 and float32.
 - **`gopher-learn datasets` and `gopher-learn try`:** list the synthetic data sets of the catalog and let auto choose a model for one, generated on the fly (`gopher-learn try orders`); every flag of auto works.

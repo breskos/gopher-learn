@@ -146,6 +146,14 @@ Flags:
     models); predict then writes the columns low and high. 0 (the default)
     means none.
   - -comma ",": the field delimiter, for example -comma ';'.
+  - -report report.html: write an HTML report: the quality on the test
+    rows (a confusion matrix and the metrics of every class, or predicted
+    against actual values), the loss curves of a network, its layers and
+    the training doctor. One file without scripts, the plots inline SVG.
+
+For a network, train prints its layers and what the training doctor
+found: unscaled inputs, a learning rate too high, saturated or dead
+neurons, overfitting, imbalanced classes (see the package nn, Diagnose).
 
 # Auto
 
@@ -246,7 +254,8 @@ column, with the same metrics as train:
 	                late  2641       62
 	             on time    51     2246
 
-Flags: -comma, -history (see Predict).
+Flags: -comma, -history (see Predict), and -report report.html, which
+writes the quality as an HTML report (see Train).
 
 # Predict
 

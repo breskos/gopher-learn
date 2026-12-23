@@ -1,4 +1,4 @@
-# Training doctor
+# Training doctor and report
 
 A network that trains badly rarely says why. The training doctor looks at the data, the course of the training and the trained network for the typical mistakes, and gives a hint for each. `gopher-learn train` runs it after every network:
 
@@ -59,6 +59,17 @@ What `gopher-learn train -learner network` with the default settings reports on 
 | `classification/high-dim.csv` | `overfitting`: the validation loss is lowest after the first epoch and rises from 0.17 to 0.27; 170 of its 200 features are noise |
 | `auto/orders.csv` | `constant`: shop never changes; `overfitting` after epoch 16 |
 | `regression/unscaled.csv` with `-rate 3` | `unstable`, `saturated` |
+
+## HTML report
+
+`gopher-learn train -report report.html` writes one HTML file with everything about the run: the model, rows and inputs, the quality on the test rows (a confusion matrix colored by the share of every actual class and the metrics of every class, or for a regression the predictions plotted against the actual values), the loss curves with the best epoch marked, the findings of the doctor and the layers of the network. `gopher-learn evaluate -report` writes the quality of a saved model on other data.
+
+The file has no scripts and loads nothing: the plots are inline SVG, so it opens anywhere and can be attached to a ticket or mail. The loss axis is logarithmic, so that the first epochs do not flatten the rest. In Go, package `report` writes it:
+
+```go
+r := report.Report{Title: "orders", Evaluation: e, History: h, Network: m.Network, Findings: findings, Diagnosed: true}
+err := r.WriteHTML(f)
+```
 
 ## Summary
 
