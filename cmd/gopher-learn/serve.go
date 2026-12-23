@@ -110,6 +110,7 @@ func writeAtomic(path string, write func(io.Writer) error) error {
 		return err
 	}
 	tmp := f.Name()
+	_ = f.Chmod(0o644) // as os.Create, not the 0600 of a temporary file
 	if err := write(f); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)

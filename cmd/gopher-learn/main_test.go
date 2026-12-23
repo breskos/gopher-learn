@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -751,5 +752,27 @@ func TestServeState(t *testing.T) {
 	_ = os.WriteFile(state, []byte("{"), 0o644)
 	if _, err := newServer(m, options{learn: true, state: state}, slog.New(slog.DiscardHandler)); err == nil {
 		t.Error("a broken state file: accepted")
+	}
+}
+
+func TestWriteAtomic(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f.json")
+	if err := writeAtomic(path, func(w io.Writer) error { _, err := io.WriteString(w, "ok"); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "ok" {
+		t.Fatalf("%q", b)
+	}
+	if info, _ := os.Stat(path); runtime.GOOS != "windows" && info.Mode().Perm()&0o044 == 0 {
+		t.Fatalf("mode %v", info.Mode())
+	}
+	if err := writeAtomic(path, func(io.Writer) error { return errors.New("broken") }); err == nil {
+		t.Fatal("a failing write: accepted")
+	}
+	if b, _ := os.ReadFile(path); string(b) != "ok" {
+		t.Fatalf("a failing write changed the file: %q", b)
+	}
+	if left, _ := filepath.Glob(path + ".*.tmp"); len(left) != 0 {
+		t.Fatalf("temporary files left: %v", left)
 	}
 }
