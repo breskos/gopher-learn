@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,6 +80,9 @@ func TestSeriesCommands(t *testing.T) {
 	if lines := strings.Count(string(b), "\n"); lines != 97 {
 		t.Errorf("%d lines of predictions, want 97", lines)
 	}
+	if _, err := cli(t, "predict", m, next); err == nil || !strings.Contains(err.Error(), "give earlier rows with -history") {
+		t.Errorf("predict without -history: %v", err)
+	}
 	if _, err := cli(t, "predict", filepath.Join(dir, "m.json"), next, "-history", filepath.Join(dir, "missing.csv")); err == nil {
 		t.Error("missing history file")
 	}
@@ -136,6 +140,25 @@ func TestSeriesCommands(t *testing.T) {
 	code, body = request(t, srv, http.MethodPost, "/forecast", `{"records": [{"at": "2026-02-16 01:00", "hour": 1, "store": "s1"}, {"at": "2026-02-16 02:00", "hour": 2, "store": "s1"}]}`)
 	if code != http.StatusOK || json.Unmarshal([]byte(body), &fc) != nil || len(fc.Predictions) != 2 || fc.Predictions[1].Value == nil {
 		t.Fatalf("forecast: %d %s", code, body)
+	}
+	// broken requests
+	for _, c := range []struct{ path, body, want string }{
+		{"/observe", `{`, "unexpected EOF"},
+		{"/observe", `{"records": 5}`, "records must be an array of objects"},
+		{"/observe", `{"records": [{"at": [1]}]}`, "record 0"},
+		{"/forecast", `{"records": [{"hour": 1, "store": "s1"}]}`, "future record 0"},
+		{"/forecast", `{`, "unexpected EOF"},
+		{"/predict", `{"hour": 1, "store": "s1"}`, "missing value"},
+		{"/explain", `{"hour": 1, "store": "s1"}`, "missing value"},
+	} {
+		if code, body := request(t, srv, http.MethodPost, c.path, c.body); code != http.StatusBadRequest || !strings.Contains(body, c.want) {
+			t.Errorf("%s %s: %d %s, want 400 with %q", c.path, c.body, code, body, c.want)
+		}
+	}
+	broken := slices.Clone(past)
+	broken[0] = model.Record{"at": "soon", "hour": "0", "store": "s0", "demand": "1"}
+	if _, err := newServer(sm, options{history: broken}, slog.New(slog.DiscardHandler)); err == nil {
+		t.Error("a history with a broken time: accepted")
 	}
 	// a plain model refuses -history
 	plain := filepath.Join(dir, "plain.json")

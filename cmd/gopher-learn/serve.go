@@ -24,6 +24,14 @@ import (
 )
 
 func serve(args []string, stdout, stderr io.Writer) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return serveUntil(ctx, args, stdout, stderr)
+}
+
+// serveUntil serves until ctx is done (Ctrl-C or SIGTERM for serve) or
+// the server fails.
+func serveUntil(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flags("serve", "<model.json>", stderr)
 	addr := fs.String("addr", ":8080", "address to listen on")
 	learn := fs.Bool("learn", false, "keep learning from feedback (POST /feedback); needs a network or forest model")
@@ -56,8 +64,6 @@ func serve(args []string, stdout, stderr io.Writer) error {
 		_, _ = fmt.Fprintln(stdout, h.restored)
 	}
 	srv := &http.Server{Addr: *addr, Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	done := make(chan error, 1)
 	go func() { done <- srv.ListenAndServe() }()
 	tick := time.NewTicker(30 * time.Second)
