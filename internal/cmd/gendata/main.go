@@ -266,6 +266,10 @@ func writeReadme(w io.Writer, sets []synth.Dataset, rows []int, seed uint64, sca
 					b.WriteString(" Columns hold text.")
 				}
 				b.WriteString("\n")
+				if r, ok := d.Reference(); ok {
+					name := strings.TrimSuffix(d.Path[strings.LastIndex(d.Path, "/")+1:], ".csv")
+					fmt.Fprintf(&b, "\nReference: `gopher-learn try %s` chooses %s with a cross-validated %s of %.4g (at most 5000 rows, seed 1).\n", name, r.Model, r.Metric, r.Score)
+				}
 			}
 		}
 	}
