@@ -51,10 +51,10 @@ func datasetsCmd(args []string, stdout, stderr io.Writer) error {
 				_, _ = fmt.Fprintln(tw)
 			}
 			last = d.Folder()
-			_, _ = fmt.Fprintf(tw, "%s\ttask\trows\ttarget\n", last+"/")
+			_, _ = fmt.Fprintf(tw, "%s\ttask\trows\ttarget\treference\n", last+"/")
 		}
 		n++
-		_, _ = fmt.Fprintf(tw, "  %s\t%s\t%d\t%s\t%s\n", strings.TrimSuffix(strings.TrimPrefix(d.Path, last+"/"), ".csv"), task(d.Task), d.Rows, d.Target, sentence(d.Description))
+		_, _ = fmt.Fprintf(tw, "  %s\t%s\t%d\t%s\t%s\t%s\n", strings.TrimSuffix(strings.TrimPrefix(d.Path, last+"/"), ".csv"), task(d.Task), d.Rows, d.Target, reference(d), sentence(d.Description))
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -62,8 +62,17 @@ func datasetsCmd(args []string, stdout, stderr io.Writer) error {
 	if n == 0 {
 		return fmt.Errorf("no data sets in folder %q", folder)
 	}
-	_, err := fmt.Fprintln(stdout, "\nTry one with: gopher-learn try <name>, e.g. gopher-learn try orders")
+	_, err := fmt.Fprintln(stdout, "\nThe reference is what gopher-learn try reports with its defaults: the model auto chooses\nand its cross-validated score. Try one with: gopher-learn try <name>, e.g. gopher-learn try orders")
 	return err
+}
+
+// reference describes the reference result of a data set.
+func reference(d synth.Dataset) string {
+	r, ok := d.Reference()
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("%s %.4g (%s)", r.Metric, r.Score, r.Model)
 }
 
 // tryCmd generates a synthetic data set and runs auto on it.
@@ -154,7 +163,13 @@ func tryCmd(args []string, stdout, stderr io.Writer) error {
 	if !hasFlag(rest, "task") {
 		autoArgs = append(autoArgs, "-task", task(d.Task))
 	}
-	return autoCmd(append(autoArgs, rest...), stdout, stderr)
+	if err := autoCmd(append(autoArgs, rest...), stdout, stderr); err != nil {
+		return err
+	}
+	if ref := reference(d); ref != "" {
+		_, _ = fmt.Fprintf(stdout, "\nreference with the defaults (%d rows, seed 1, goal balanced): %s\n", min(d.Rows, tryRows), ref)
+	}
+	return nil
 }
 
 const tryUsage = `Usage: gopher-learn try <data set> [flags]
@@ -227,18 +242,19 @@ func task(t nn.Task) string {
 	return "classification"
 }
 
-// sentence returns the first sentence of a description, at most 90
+// sentence returns the first sentence of a description, at most 64
 // characters long.
 func sentence(s string) string {
+	const most = 64
 	for i := 0; i+2 < len(s); i++ {
 		if s[i] == '.' && s[i+1] == ' ' && 'A' <= s[i+2] && s[i+2] <= 'Z' && !strings.HasSuffix(s[:i], "e.g") && !strings.HasSuffix(s[:i], "i.e") {
 			s = s[:i+1]
 			break
 		}
 	}
-	if r := []rune(s); len(r) > 90 {
-		cut := strings.LastIndex(string(r[:89]), " ")
-		s = strings.TrimRight(string(r[:89])[:max(cut, 0)], ",;:(") + " …"
+	if r := []rune(s); len(r) > most {
+		cut := strings.LastIndex(string(r[:most-1]), " ")
+		s = strings.TrimRight(string(r[:most-1])[:max(cut, 0)], ",;:(") + " …"
 	}
 	return s
 }

@@ -62,7 +62,7 @@ func TestTry(t *testing.T) {
 
 func TestSentence(t *testing.T) {
 	for in, want := range map[string]string{
-		"A sensor (e.g. SDS011) against a reference. More.": "A sensor (e.g. SDS011) against a reference.",
+		"A sensor (e.g. SDS011) against a lab device. More.": "A sensor (e.g. SDS011) against a lab device.",
 		"One. Two.": "One.",
 		"No end":    "No end",
 	} {
@@ -70,7 +70,7 @@ func TestSentence(t *testing.T) {
 			t.Errorf("sentence(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if got := sentence(strings.Repeat("word ", 40)); len([]rune(got)) > 90 || !strings.HasSuffix(got, " …") {
+	if got := sentence(strings.Repeat("word ", 40)); len([]rune(got)) > 64 || !strings.HasSuffix(got, " …") {
 		t.Errorf("long: %q", got)
 	}
 }
