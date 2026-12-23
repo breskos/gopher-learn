@@ -17,6 +17,19 @@ type treeNode struct {
 	yes, no int64 // the nodes taken when the condition holds and when not
 	weights map[int64]float64
 	known   bool // the node is defined in the nodes_ attributes
+	// missYes: a missing value (NaN) takes yes, not no
+	// (nodes_missing_value_tracks_true)
+	missYes bool
+}
+
+// missingTracks reads nodes_missing_value_tracks_true for k nodes: absent
+// means no node, otherwise one value per node.
+func missingTracks(s step, k int) ([]int64, error) {
+	tracks := intsAttr(s, "nodes_missing_value_tracks_true")
+	if len(tracks) != 0 && len(tracks) != k {
+		return nil, unsupported("%s: nodes_missing_value_tracks_true has %d values for %d nodes", s, len(tracks), k)
+	}
+	return tracks, nil
 }
 
 type onnxTree struct {
@@ -89,6 +102,10 @@ func readTrees(s step) (*treeDraft, error) {
 	if len(treeIDs) != k || len(featureIDs) != k || len(modes) != k || len(yes) != k || len(no) != k || len(values) != k {
 		return nil, unsupported("%s: the nodes_ attributes differ in length", s)
 	}
+	tracks, err := missingTracks(s, k)
+	if err != nil {
+		return nil, err
+	}
 	trees := map[int64]*onnxTree{}
 	for i := range k {
 		tr := trees[treeIDs[i]]
@@ -100,7 +117,7 @@ func readTrees(s step) (*treeDraft, error) {
 		if nd := tr.nodes[nodeIDs[i]]; nd != nil && nd.known {
 			return nil, unsupported("%s: tree %d has node %d twice", s, treeIDs[i], nodeIDs[i])
 		}
-		nd := &treeNode{feature: featureIDs[i], mode: modes[i], value: values[i], yes: yes[i], no: no[i], known: true}
+		nd := &treeNode{feature: featureIDs[i], mode: modes[i], value: values[i], yes: yes[i], no: no[i], known: true, missYes: len(tracks) > 0 && tracks[i] != 0}
 		switch nd.mode {
 		case "LEAF":
 		case "BRANCH_LEQ", "BRANCH_LT", "BRANCH_GTE", "BRANCH_GT":
@@ -295,6 +312,9 @@ func (t *treeDraft) build(tr *onnxTree, value func(map[int64]float64) float64, s
 		out.Left = append(out.Left, 0)
 		out.Right = append(out.Right, 0)
 		out.Value = append(out.Value, 0)
+		if out.MissingLeft != nil {
+			out.MissingLeft = append(out.MissingLeft, false)
+		}
 		if nd.mode == "LEAF" {
 			out.Value[i] = value(nd.weights)
 			return i, nil
@@ -341,6 +361,17 @@ func (t *treeDraft) build(tr *onnxTree, value func(map[int64]float64) float64, s
 		}
 		out.Feature[i] = int32(nd.feature)
 		out.Threshold[i] = thr
+		// a comparison with NaN fails, so NaN takes no unless it tracks yes
+		missing := nd.no
+		if nd.missYes {
+			missing = nd.yes
+		}
+		if missing == left {
+			if out.MissingLeft == nil {
+				out.MissingLeft = make([]bool, len(out.Feature), len(tr.nodes))
+			}
+			out.MissingLeft[i] = true
+		}
 		l, err := add(left, depth+1)
 		if err != nil {
 			return 0, err
@@ -426,6 +457,10 @@ func readTreeEnsemble(s step) (*treeDraft, error) {
 	}
 	if len(targets) != leaves {
 		return nil, unsupported("%s: leaf_targetids and leaf_weights differ in length", s)
+	}
+	tracks, err := missingTracks(s, k)
+	if err != nil {
+		return nil, err
 	}
 	t.targets = int(getInt(n, "n_targets", 1))
 	if t.targets < 1 || t.targets > 1<<16 {
@@ -517,7 +552,7 @@ func readTreeEnsemble(s step) (*treeDraft, error) {
 				delete(tr.nodes, int64(k)+yes[i])
 				continue
 			}
-			nd := &treeNode{feature: features[i], mode: names[int(modes[i])], value: splits[i], known: true}
+			nd := &treeNode{feature: features[i], mode: names[int(modes[i])], value: splits[i], known: true, missYes: len(tracks) > 0 && tracks[i] != 0}
 			for side, c := range [2]struct {
 				id     int64
 				isLeaf bool

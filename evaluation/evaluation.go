@@ -58,6 +58,9 @@ func New(task nn.Task, classes []string) *Evaluation {
 
 // Evaluate runs the network on every sample of the set.
 func Evaluate(n *nn.Network, set *learn.Set, threshold float64) (*Evaluation, error) {
+	if err := set.CheckComplete(); err != nil {
+		return nil, err
+	}
 	return EvaluatePredictor(n, set, threshold)
 }
 

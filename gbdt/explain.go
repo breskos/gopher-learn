@@ -79,7 +79,7 @@ func (t *Tree) shap(x, phi []float64, n int32, depth int, parent []pathElem, zer
 		return
 	}
 	hot, cold := t.Left[n], t.Right[n]
-	if x[f] > t.Threshold[n] {
+	if !t.goesLeft(n, x[f]) {
 		hot, cold = cold, hot
 	}
 	inZero, inOne := 1.0, 1.0
@@ -189,7 +189,7 @@ func (m *Model) SetCover(x [][]float64, weights []float64) error {
 			}
 			n := int32(0)
 			for t.Feature[n] >= 0 {
-				if v[t.Feature[n]] <= t.Threshold[n] {
+				if t.goesLeft(n, v[t.Feature[n]]) {
 					n = t.Left[n]
 				} else {
 					n = t.Right[n]

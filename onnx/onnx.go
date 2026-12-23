@@ -396,7 +396,8 @@ func (g *graph) logistic(m *linear.Logistic, x string) string {
 // trees adds a TreeEnsembleRegressor on x with the raw scores of a model.
 func (g *graph) trees(m *gbdt.Model, x string) string {
 	g.ml = true
-	var treeIDs, nodeIDs, featureIDs, trueIDs, falseIDs []int64
+	var treeIDs, nodeIDs, featureIDs, trueIDs, falseIDs, missing []int64
+	anyMissing := false
 	var values []float32
 	var modes []string
 	var tTree, tNode, tID []int64
@@ -416,7 +417,15 @@ func (g *graph) trees(m *gbdt.Model, x string) string {
 				tNode = append(tNode, int64(n))
 				tID = append(tID, int64(t%m.Outputs))
 				tWeight = append(tWeight, float32(tr.Value[n]))
+				missing = append(missing, 0)
 				continue
+			}
+			// the true branch is Left: a missing value tracks it if it goes
+			// left
+			if tr.MissingLeft != nil && tr.MissingLeft[n] {
+				missing, anyMissing = append(missing, 1), true
+			} else {
+				missing = append(missing, 0)
 			}
 			featureIDs = append(featureIDs, int64(f))
 			modes = append(modes, "BRANCH_LEQ")
@@ -431,7 +440,11 @@ func (g *graph) trees(m *gbdt.Model, x string) string {
 	}
 	ints := func(name string, v []int64) attr { return attr{name: name, kind: attrInts, ints: v} }
 	out := g.fresh("scores")
-	g.nodes = append(g.nodes, node{op: "TreeEnsembleRegressor", domain: mlDomain, inputs: []string{x}, outputs: []string{out}, attrs: []attr{
+	var extra []attr
+	if anyMissing {
+		extra = append(extra, ints("nodes_missing_value_tracks_true", missing))
+	}
+	g.nodes = append(g.nodes, node{op: "TreeEnsembleRegressor", domain: mlDomain, inputs: []string{x}, outputs: []string{out}, attrs: append([]attr{
 		ints("nodes_treeids", treeIDs), ints("nodes_nodeids", nodeIDs), ints("nodes_featureids", featureIDs),
 		{name: "nodes_modes", kind: attrStrings, strings: modes},
 		{name: "nodes_values", kind: attrFloats, floats: values},
@@ -442,7 +455,7 @@ func (g *graph) trees(m *gbdt.Model, x string) string {
 		{name: "base_values", kind: attrFloats, floats: base},
 		{name: "aggregate_function", kind: attrString, s: "SUM"},
 		{name: "post_transform", kind: attrString, s: "NONE"},
-	}})
+	}, extra...)})
 	return out
 }
 

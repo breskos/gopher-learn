@@ -493,6 +493,9 @@ func (p *PCA) Inverse(z []float64) ([]float64, error) {
 // TransformSet returns a copy of the set with every feature vector replaced
 // by its coordinates. Feature names become pc1, pc2, ….
 func (p *PCA) TransformSet(set *learn.Set) (*learn.Set, error) {
+	if err := set.CheckComplete(); err != nil {
+		return nil, err
+	}
 	out := &learn.Set{Task: set.Task, Labels: slices.Clone(set.Labels), Samples: make([]*learn.Sample, set.Len())}
 	for c := range p.Components {
 		out.Features = append(out.Features, fmt.Sprintf("pc%d", c+1))

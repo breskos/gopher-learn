@@ -137,6 +137,9 @@ func New(data *learn.Set, hidden []int, cfg Config) (*Engine, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	if err := data.CheckComplete(); err != nil {
+		return nil, err
+	}
 	if data == nil || data.Len() < 2 {
 		return nil, errors.New("engine: data set needs at least two samples")
 	}

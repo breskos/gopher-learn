@@ -170,6 +170,22 @@ type Tree struct {
 	// (their number without weights). Explanations (Contributions) need it;
 	// models saved before v0.15 have none.
 	Cover []float64 `json:"cover,omitempty"`
+	// MissingLeft sends a missing value (NaN) of the split feature to Left
+	// instead of Right, per node. The training learns the side from the
+	// missing values of the node, or picks the side with more samples if
+	// the feature has missing values elsewhere but not in the node. A
+	// feature without missing values in the training data sends them right,
+	// as do models saved before v0.17 (nil).
+	MissingLeft []bool `json:"missing_left,omitempty"`
+}
+
+// goesLeft reports whether value v of the split feature of node n goes to
+// the left child.
+func (t *Tree) goesLeft(n int32, v float64) bool {
+	if v <= t.Threshold[n] {
+		return true
+	}
+	return v != v && t.MissingLeft != nil && t.MissingLeft[n]
 }
 
 // leaf returns the value of the leaf x falls into.
@@ -180,7 +196,7 @@ func (t *Tree) leaf(x []float64) float64 {
 		if f < 0 {
 			return t.Value[n]
 		}
-		if x[f] <= t.Threshold[n] {
+		if t.goesLeft(n, x[f]) {
 			n = t.Left[n]
 		} else {
 			n = t.Right[n]
@@ -240,7 +256,8 @@ type Model struct {
 }
 
 // flatNode is 16 bytes, four per cache line. For a leaf, feature is -1 and
-// value the leaf value; otherwise value is the threshold.
+// value the leaf value; otherwise value is the threshold. A split that sends
+// missing values left stores -2-feature (below -1).
 type flatNode struct {
 	value   float64
 	feature int32
@@ -262,7 +279,11 @@ func (m *Model) compile() {
 			flat = append(flat, flatNode{value: t.Value[v], feature: -1})
 			return
 		}
-		flat = append(flat, flatNode{value: t.Threshold[v], feature: t.Feature[v]})
+		f := t.Feature[v]
+		if t.MissingLeft != nil && t.MissingLeft[v] {
+			f = -2 - f
+		}
+		flat = append(flat, flatNode{value: t.Threshold[v], feature: f})
 		emit(t, t.Left[v])
 		flat[at].right = int32(len(flat))
 		emit(t, t.Right[v])
@@ -334,7 +355,7 @@ func (m *Model) validateMonotone() error {
 
 func (t *Tree) validate(inputs int) error {
 	n := len(t.Feature)
-	if n == 0 || len(t.Threshold) != n || len(t.Left) != n || len(t.Right) != n || len(t.Value) != n || len(t.Gain) != 0 && len(t.Gain) != n || len(t.Cover) != 0 && len(t.Cover) != n {
+	if n == 0 || len(t.Threshold) != n || len(t.Left) != n || len(t.Right) != n || len(t.Value) != n || len(t.Gain) != 0 && len(t.Gain) != n || len(t.Cover) != 0 && len(t.Cover) != n || len(t.MissingLeft) != 0 && len(t.MissingLeft) != n {
 		return errors.New("arrays of different length")
 	}
 	for _, c := range t.Cover {
@@ -394,8 +415,17 @@ func (m *Model) ScoresInto(dst, x []float64) error {
 		for {
 			nd := &flat[n]
 			if nd.feature < 0 {
-				dst[i%m.Outputs] += nd.value
-				break
+				if nd.feature == -1 {
+					dst[i%m.Outputs] += nd.value
+					break
+				}
+				// missing values go left
+				if v := x[-2-nd.feature]; v <= nd.value || v != v {
+					n++
+				} else {
+					n = nd.right
+				}
+				continue
 			}
 			if x[nd.feature] <= nd.value {
 				n++

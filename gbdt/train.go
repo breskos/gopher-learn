@@ -82,6 +82,18 @@ type binned struct {
 	n, d  int
 	bins  []uint8 // d × n, column-major
 	edges [][]float64
+	// missing marks the features with NaN; their missing values fall into
+	// the bin after the value bins, len(edges[j])+1
+	missing []bool
+}
+
+// width is the number of bins of feature j, the missing bin included.
+func (b *binned) width(j int) int {
+	w := len(b.edges[j]) + 1
+	if b.missing[j] {
+		w++
+	}
+	return w
 }
 
 // binSample is the number of values the edges of a feature are computed
@@ -92,7 +104,7 @@ const binSample = 50_000
 // its values. A value v falls into bin b if edges[b-1] < v <= edges[b].
 func binData(samples []*learn.Sample, maxBins, workers int) *binned {
 	n, d := len(samples), len(samples[0].Vector)
-	b := &binned{n: n, d: d, bins: make([]uint8, n*d), edges: make([][]float64, d)}
+	b := &binned{n: n, d: d, bins: make([]uint8, n*d), edges: make([][]float64, d), missing: make([]bool, d)}
 	stride := max(1, (n+binSample-1)/binSample)
 	buffers := sync.Pool{New: func() any { s := make([]float64, 0, (n+stride-1)/stride); return &s }}
 	parallelEach(d, workers, n*d*8, func(j int) {
@@ -100,11 +112,34 @@ func binData(samples []*learn.Sample, maxBins, workers int) *binned {
 		defer buffers.Put(buf)
 		sorted := *buf
 		{
+			for _, s := range samples {
+				if math.IsNaN(s.Vector[j]) {
+					b.missing[j] = true
+					break
+				}
+			}
 			for i := 0; i < n; i += stride {
-				sorted = append(sorted, samples[i].Vector[j])
+				if v := samples[i].Vector[j]; !math.IsNaN(v) {
+					sorted = append(sorted, v)
+				}
+			}
+			maxBins := maxBins
+			if b.missing[j] {
+				maxBins = min(maxBins, 255) // one bin for the missing values
 			}
 			slices.Sort(sorted)
 			m := len(sorted)
+			if m == 0 {
+				// all sampled values missing: one value bin, no edges
+				out := b.bins[j*n : (j+1)*n]
+				for i, s := range samples {
+					out[i] = 0
+					if math.IsNaN(s.Vector[j]) {
+						out[i] = 1
+					}
+				}
+				return
+			}
 			var edges []float64
 			// cut at quantiles of all values (not only of the distinct ones)
 			for k := 1; k < maxBins; k++ {
@@ -125,8 +160,13 @@ func binData(samples []*learn.Sample, maxBins, workers int) *binned {
 			}
 			b.edges[j] = slices.Clip(edges)
 			out := b.bins[j*n : (j+1)*n]
+			miss := uint8(len(edges) + 1)
 			for i, s := range samples {
-				out[i] = uint8(sort.SearchFloat64s(edges, s.Vector[j]))
+				if v := s.Vector[j]; math.IsNaN(v) {
+					out[i] = miss
+				} else {
+					out[i] = uint8(sort.SearchFloat64s(edges, v))
+				}
 			}
 		}
 	})
@@ -242,8 +282,8 @@ func newTrainer(set *learn.Set, cfg Config, m *Model, workers int) *trainer {
 	t.data = binData(set.Samples, cfg.Bins, workers)
 	// histograms hold only the bins a feature has
 	t.off = make([]int, t.data.d+1)
-	for j, e := range t.data.edges {
-		t.off[j+1] = t.off[j] + len(e) + 1
+	for j := range t.data.edges {
+		t.off[j+1] = t.off[j] + t.data.width(j)
 	}
 	n := set.Len()
 	t.idx, t.scratch, t.ordered = make([]int32, n), make([]int32, n), make([]float32, 2*n)
@@ -569,7 +609,7 @@ func (t *trainer) buildHist(idx []int32) []bucket {
 func (t *trainer) subtract(parent, child []bucket) []bucket {
 	dst := t.hist()
 	for _, j := range t.cols {
-		for b := range len(t.data.edges[j]) + 1 {
+		for b := range t.data.width(j) {
 			p, c := parent[t.off[j]+b], child[t.off[j]+b]
 			dst[t.off[j]+b] = bucket{p.g - c.g, p.h - c.h, p.n - c.n}
 		}
@@ -586,6 +626,42 @@ type split struct {
 	// wl and wr are the leaf values of both sides within the bounds of
 	// the node (with monotone constraints)
 	wl, wr float64
+	// missLeft sends the missing values left; nl is the number of samples
+	// on the left, missing ones included
+	missLeft bool
+	nl       int
+}
+
+// side holds the sums of one side of a candidate split.
+type side struct {
+	g, h float64
+	n    int
+}
+
+// candidates calls try for every split of feature j in histogram h: the
+// sums of the left side with the missing values on the right, and, if the
+// node has missing values in j, also with them on the left. A node without
+// missing values in a feature that has them elsewhere sends them to the side
+// with more samples.
+func (t *trainer) candidates(h []bucket, j, n int, try func(bin int, l side, missLeft bool)) {
+	bins := len(t.data.edges[j]) + 1
+	var miss bucket
+	if t.data.missing[j] {
+		miss = h[t.off[j]+bins]
+	}
+	var l side
+	for b := range bins - 1 {
+		x := h[t.off[j]+b]
+		l.g, l.h, l.n = l.g+x.g, l.h+x.h, l.n+x.n
+		if miss.n == 0 {
+			// with missing values elsewhere but not here, they go where
+			// most samples go; without any, right, as in older models
+			try(b, l, t.data.missing[j] && 2*l.n >= n)
+			continue
+		}
+		try(b, l, false)
+		try(b, side{l.g + miss.g, l.h + miss.h, l.n + miss.n}, true)
+	}
 }
 
 // bounds are the lowest and highest leaf value a node may have, before
@@ -606,32 +682,21 @@ func (t *trainer) bestMonotone(h []bucket, G, H float64, n int, b bounds) split 
 	parent := score(G, H, weight(G, H))
 	var s split
 	for _, j := range t.cols {
-		var gl, hl float64
-		nl := 0
-		bins := len(t.data.edges[j]) + 1
 		c := t.m.Monotone[j]
-		for bin := range bins - 1 {
-			x := h[t.off[j]+bin]
-			gl, hl, nl = gl+x.g, hl+x.h, nl+x.n
-			if nl < t.cfg.MinLeaf || hl < t.cfg.MinHessian {
-				continue
+		t.candidates(h, j, n, func(bin int, l side, missLeft bool) {
+			hr := H - l.h
+			if l.n < t.cfg.MinLeaf || n-l.n < t.cfg.MinLeaf || l.h < t.cfg.MinHessian || hr < t.cfg.MinHessian {
+				return
 			}
-			nr, hr := n-nl, H-hl
-			if nr < t.cfg.MinLeaf {
-				break
-			}
-			if hr < t.cfg.MinHessian {
-				continue
-			}
-			wl, wr := weight(gl, hl), weight(G-gl, hr)
+			wl, wr := weight(l.g, l.h), weight(G-l.g, hr)
 			if c > 0 && wl > wr || c < 0 && wl < wr {
-				continue
+				return
 			}
-			gain := score(gl, hl, wl) + score(G-gl, hr, wr) - parent
+			gain := score(l.g, l.h, wl) + score(G-l.g, hr, wr) - parent
 			if gain > s.gain && gain > t.cfg.MinGain {
-				s = split{gain, j, bin, gl, hl, wl, wr}
+				s = split{gain, j, bin, l.g, l.h, wl, wr, missLeft, l.n}
 			}
-		}
+		})
 	}
 	return s
 }
@@ -643,6 +708,19 @@ func (t *trainer) best(h []bucket, G, H float64, n int) split {
 	parent := score(G, H)
 	var s split
 	for _, j := range t.cols {
+		if t.data.missing[j] {
+			t.candidates(h, j, n, func(bin int, l side, missLeft bool) {
+				hr := H - l.h
+				if l.n < t.cfg.MinLeaf || n-l.n < t.cfg.MinLeaf || l.h < t.cfg.MinHessian || hr < t.cfg.MinHessian {
+					return
+				}
+				gain := score(l.g, l.h) + score(G-l.g, hr) - parent
+				if gain > s.gain && gain > t.cfg.MinGain {
+					s = split{gain: gain, feature: j, bin: bin, gl: l.g, hl: l.h, missLeft: missLeft, nl: l.n}
+				}
+			})
+			continue
+		}
 		var gl, hl float64
 		nl := 0
 		bins := len(t.data.edges[j]) + 1
@@ -661,7 +739,7 @@ func (t *trainer) best(h []bucket, G, H float64, n int) split {
 			}
 			gain := score(gl, hl) + score(G-gl, hr) - parent
 			if gain > s.gain && gain > t.cfg.MinGain {
-				s = split{gain: gain, feature: j, bin: b, gl: gl, hl: hl}
+				s = split{gain: gain, feature: j, bin: b, gl: gl, hl: hl, nl: nl}
 			}
 		}
 	}
@@ -703,6 +781,9 @@ func (t *trainer) node(idx []int32, h []bucket, G, H float64, depth int, b bound
 	tr.Right = append(tr.Right, 0)
 	tr.Gain = append(tr.Gain, 0)
 	tr.Cover = append(tr.Cover, t.cover(idx))
+	if tr.MissingLeft != nil {
+		tr.MissingLeft = append(tr.MissingLeft, false)
+	}
 	t.splitBin = append(t.splitBin, 0)
 	value := b.clip(-G/(H+t.cfg.L2)) * t.cfg.LearningRate
 	tr.Value = append(tr.Value, value)
@@ -728,7 +809,7 @@ func (t *trainer) node(idx []int32, h []bucket, G, H float64, depth int, b bound
 		return id
 	}
 
-	nl := t.partition(idx, s.feature, uint8(s.bin))
+	nl := t.partition(idx, s.feature, uint8(s.bin), s.missLeft)
 	left, rightIdx := idx[:nl], idx[nl:]
 	gl, hl := s.gl, s.hl
 
@@ -737,6 +818,12 @@ func (t *trainer) node(idx []int32, h []bucket, G, H float64, depth int, b bound
 	tr.Value[id] = 0
 	tr.Gain[id] = s.gain
 	t.splitBin[id] = uint8(s.bin)
+	if s.missLeft {
+		if tr.MissingLeft == nil {
+			tr.MissingLeft = make([]bool, len(tr.Feature))
+		}
+		tr.MissingLeft[id] = true
+	}
 	t.m.Gain[s.feature] += s.gain
 
 	// Histograms only for children that can split. The smaller one is
@@ -792,8 +879,13 @@ const partitionChunk = 1 << 14
 // feature f come first, and returns their number. Large nodes are split
 // into chunks partitioned in parallel and then joined in order, which
 // gives the same result as the sequential loop.
-func (t *trainer) partition(idx []int32, f int, bin uint8) int {
+func (t *trainer) partition(idx []int32, f int, bin uint8, missLeft bool) int {
 	col := t.data.bins[f*t.data.n : (f+1)*t.data.n]
+	// the missing bin of f, or 256 (no bin) if missing values go right
+	miss := 256
+	if missLeft && t.data.missing[f] {
+		miss = len(t.data.edges[f]) + 1
+	}
 	chunks := (len(idx) + partitionChunk - 1) / partitionChunk
 	if cap(t.lefts) < chunks {
 		t.lefts = make([]int, chunks)
@@ -805,7 +897,7 @@ func (t *trainer) partition(idx []int32, f int, bin uint8) int {
 			lo, hi := c*partitionChunk, min((c+1)*partitionChunk, len(idx))
 			nl, nr := lo, lo
 			for _, i := range idx[lo:hi] {
-				if col[i] <= bin {
+				if col[i] <= bin || int(col[i]) == miss {
 					idx[nl] = i
 					nl++
 				} else {
@@ -839,7 +931,9 @@ func (t *trainer) apply(tree *Tree, scores []float64) {
 		for i := lo; i < hi; i++ {
 			v := int32(0)
 			for tree.Feature[v] >= 0 {
-				if bins[int(tree.Feature[v])*n+i] <= split[v] {
+				f := int(tree.Feature[v])
+				b := bins[f*n+i]
+				if b <= split[v] || tree.MissingLeft != nil && tree.MissingLeft[v] && t.data.missing[f] && int(b) == len(t.data.edges[f])+1 {
 					v = tree.Left[v]
 				} else {
 					v = tree.Right[v]

@@ -362,6 +362,9 @@ func Search(ctx context.Context, set *learn.Set, candidates []Candidate, cfg Con
 	if set == nil || set.Len() == 0 {
 		return nil, errors.New("tune: no data")
 	}
+	if err := set.CheckComplete(); err != nil {
+		return nil, err
+	}
 	if len(candidates) == 0 {
 		return nil, errors.New("tune: no candidates")
 	}
@@ -472,6 +475,9 @@ func evaluate(ctx context.Context, folds []fold, set *learn.Set, c Candidate, cf
 func Fit(ctx context.Context, set *learn.Set, c Candidate, cfg Config) (*nn.Network, *learn.Scaler, error) {
 	if set == nil || set.Len() == 0 {
 		return nil, nil, errors.New("tune: no data")
+	}
+	if err := set.CheckComplete(); err != nil {
+		return nil, nil, err
 	}
 	cfg = cfg.withDefaults(set.Task)
 	rng := rand.New(rand.NewPCG(cfg.Seed, cfg.Seed+2))

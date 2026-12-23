@@ -165,6 +165,9 @@ func New(data *learn.Set, inputs int, hidden []int, cfg Config) (*Online, error)
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	if err := data.CheckComplete(); err != nil {
+		return nil, err
+	}
 	if data == nil {
 		return nil, errors.New("online: nil data set")
 	}
