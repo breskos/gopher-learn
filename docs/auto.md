@@ -50,6 +50,8 @@ gopher-learn auto auto/tickets.csv -target status -levels tier=bronze,silver,gol
 | `trees-l` | up to 800 trees of depth 8, learning rate 0.05; needs at least 300 rows | 5 |
 | `trees-gaps` | as `trees-m`, missing numbers go to the trees ([missing values](model.md#missing-values)); only if numbers have gaps | 2 |
 | `trees-cats` | as `trees-m`, every text column one code that the trees split by sets of categories ([categories](model.md#categories-in-the-trees)); only if a text column has more than 10 values | 2 |
+| `linear-lags` | the linear regression with lags and a mean of the target ([time series](time-series.md#in-auto)); only for a regression in time order | 1 |
+| `trees-lags` | as `trees-m`, with the same lags and mean | 3 |
 | `voting` | the best model of every learner, up to three, its predictions averaged and weighted by their scores | 100 |
 | `stacking` | the same members, combined by a logistic or linear regression on their out-of-fold predictions | 101 |
 
@@ -232,6 +234,8 @@ This is `auto/reviews.csv`: on three sets of 5,000 new reviews, the tuned model 
 ## Time order
 
 Random folds on data in time order learn from the future: a fold trains on records of March and is scored on records of February, and its score is better than what the model will reach on next month's records. `auto.Fit` therefore cross-validates in time order when the data has exactly one date column with a day (not only a time of day) and no missing values; the report says so (`5 folds in time order by ordered_at`). The rows are sorted by it and cut into `Folds` + 1 blocks: fold 1 trains on block 1 and is scored on block 2, fold 2 trains on blocks 1 and 2 and is scored on block 3, and so on. Rounds with fewer rows use the most recent ones. `Config.Gap` leaves out the records of a period before every test block, for targets that are known only later (a payment default after 30 days: `Gap: 30 * 24 * time.Hour`).
+
+For a regression, the past of the target is often the best input: the candidates `linear-lags` and `trees-lags` add lags and a mean of the target chosen from the step of the time, and `Config.Entity` names the column of several series (see [Time series](time-series.md#in-auto)). On `regression/smart-meter.csv` without its lag columns, `trees-lags` reaches an RMSE of 0.0579 against 0.0667.
 
 `Config.TimeColumn` names the column, also one that is ignored as an input; `"-"` turns time order off. With several date columns, or gaps in the only one, the report warns that the folds are random, and `TimeColumn` decides. Stacking needs a meta model fitted on other folds and is left out in time order. On a target with a trend, random folds report an RMSE of 1.4 and time folds 10.8, which is what the model reaches on later records. On `auto/demand.csv` of gopher-learn-data (daily sales of four years) the best model has an RMSE of 3.6 units on random folds and 16.3 in time order. The final model trains on all records.
 

@@ -23,6 +23,7 @@ Machine learning for tabular data and streams in pure Go, with no dependencies o
 - Rich evaluation: confusion matrix, precision, recall, F1, balanced accuracy, ROC-AUC, log loss, Brier score, reliability, RMSE, R² and more
 - Model selection and explainability: grid and random hyperparameter search with cross-validation, permutation feature importance, and the contribution of every column to a single prediction (TreeSHAP for trees, exact for linear models)
 - Prediction intervals for networks and trees, with their coverage checked on the folds by `auto`
+- Time series features: lags, windows and differences per series from the past only, a `History` for services, forecasts of several steps, and lag candidates in `auto`
 - Anomaly detection in a stream: Half-Space Trees that learn one record at a time with bounded memory and follow a drift, also in the service and the HTTP server
 - Encoders that turn strings and float vectors into feature vectors, including the hashing trick and TF-IDF for text streams
 - Versioned JSON persistence for models, networks, data sets, online learners, encoders and scalers
@@ -321,6 +322,7 @@ label, err := net.Classify([]float64{0, 1})
 - [Classic models](docs/classic.md)
 - [Model selection](docs/selection.md)
 - [Automatic model choice](docs/auto.md)
+- [Time series](docs/time-series.md)
 - [Explainability](docs/explain.md)
 - [Anomaly detection](docs/anomaly.md)
 - [Custom losses and gradients](docs/gradients.md)

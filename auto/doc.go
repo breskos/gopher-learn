@@ -121,6 +121,11 @@ A regression model gets an 80 % interval ([IntervalReport]) when it held
 on the folds: in time order, a target that leaves the range of the past
 shows here as a coverage far below 80 %, and the interval is left out.
 
+A regression in time order also gets the candidates linear-lags and
+trees-lags, whose features are lags and a mean of the target
+([model.Series]), chosen from the step of the time (1, 24 and 168 for
+hours); [Config.Entity] names the column of several series.
+
 # The report
 
 [Report] prints as text (fmt.Print) and marshals to JSON. It holds the

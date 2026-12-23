@@ -47,6 +47,8 @@ With the command line on gopher-learn-data, reading the CSV file included:
 | `auto/orders.csv` | 5,000 × 9, formats | 0.10 s | | | 0.05 s | |
 | `classification/activity.csv`, 6 classes | 30,000 × 13 | 5.1 s (3,157 trees) | | | | |
 
+A time series model predicts with a `model.History` of 168 hours in about 3 µs for three lags of the target (smart-meter, trees), computing the features and adding the record included; with nine lags, windows and differences, 6 µs.
+
 Trees predict at about 4 ns per visited node: 477 trees of depth 6 take 13 µs per row, 92 trees under 1 µs. The comparison at a node is a coin toss for the CPU; a version without jumps (thresholds as ordered integers) was slower because every step then waits for the previous one, and is not used. Fewer, deeper trees or a larger learning rate are the lever when prediction time matters.
 
 ### Compared with v0.6

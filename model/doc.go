@@ -101,6 +101,16 @@ gap itself. The model stores the fill values and applies them when it
 predicts. Without Impute, a column whose values have gaps stays text, so data
 that trained before still trains. Missing text is always allowed.
 
+# Time series
+
+[Config.Series] adds features from the past of every record: lags, windows
+(mean, minimum, maximum, standard deviation over the last values or a
+period) and differences of chosen columns, the target among them, computed
+per entity from the records before it in time ([Series]). A series model
+predicts with a [History], which keeps the latest records of every series
+in a service, or with [Model.PredictSeries]; [History.Forecast] predicts
+several steps ahead.
+
 # Weights, calibration and threshold
 
 [Config.Weight] names a column with the weight of every record and

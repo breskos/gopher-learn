@@ -28,7 +28,7 @@ Until v1.0.0 minor versions may change the API; every breaking change is listed 
 | v0.15.2 | Tightening: newer trees, explanations without statistics, service state | done, not released |
 | v0.16.0 | Online trees | done, not released |
 | v0.17.0 | Trees with constraints, gaps and categories | done, not released |
-| v0.18.0 | Time series features and performance | planned |
+| v0.18.0 | Time series features and performance | done, not released |
 | v0.19.0 | WebAssembly and TinyGo | planned |
 | v0.20.0 | Developer experience | planned, after the technical work |
 | v1.0.0 | Stable API | planned |
@@ -342,11 +342,11 @@ Goal: simple forecasting without another library, and a core that is measured to
 
 | ID | Requirement | Description | Status |
 | --- | --- | --- | --- |
-| FR-01 | Lags and windows | `model.Config.Series` names a time column and optionally an entity column (store, sensor); `Lags`, `Windows` (mean, minimum, maximum, standard deviation over the last n values or a duration) and `Differences` of chosen columns become features, computed from the past of the same entity only. | planned |
-| FR-02 | Predicting with history | `Model.PredictSeries` takes the recent history of an entity; a `model.History` keeps it in a service. Forecasting several steps ahead by feeding predictions back. | planned |
-| FR-03 | In `auto` | `auto.Fit` tries lags and windows of the target and the numeric columns on time folds (v0.14) and keeps what helps. | planned |
+| FR-01 | Lags and windows | `model.Config.Series` names a time column and optionally an entity column (store, sensor); `Lags`, `Windows` (mean, minimum, maximum, standard deviation over the last n values or a duration) and `Differences` of chosen columns become features, computed from the past of the same entity only. | done: `model.Series` with `Window.Size`, `Span` and `Distance`; `train -time -entity -lags -windows -diffs`; [docs/time-series.md](docs/time-series.md) |
+| FR-02 | Predicting with history | `Model.PredictSeries` takes the recent history of an entity; a `model.History` keeps it in a service. Forecasting several steps ahead by feeding predictions back. | done: `History` (Add, Predict, Forecast; parsed values, 3 µs per prediction), `PredictSeries`, `predict -history`, `serve` with `POST /observe` and `POST /forecast` |
+| FR-03 | In `auto` | `auto.Fit` tries lags and windows of the target and the numeric columns on time folds (v0.14) and keeps what helps. | done for the target: `linear-lags` and `trees-lags` with lags from the step of the time, features computed once over all records; smart-meter 0.0667 → 0.0579. Lags of the numeric inputs are left for later. |
 | FR-04 | Profiling the core | Profiles of training and prediction for `gbdt`, `nn`, `linear`, the encoders and `model.Predict` on the data sets of gopher-learn-data; the hot spots found are optimized (for example allocations per record in `model.Predict` and the encoders, and the binning of `gbdt`; histogram subtraction is already there). | done: `model.Predict` on records with formats 4 × faster (5.4 → 1.35 µs, 58 → 12 allocations), training on them 2.2 ×, the binning of `gbdt` 12 %; tree prediction measured at 4 ns per node, a version without jumps was slower and is not used |
-| NFR-01 | No leakage | A feature at time t only uses values before t (tested on series where the future would be visible). | planned |
+| NFR-01 | No leakage | A feature at time t only uses values before t (tested on series where the future would be visible). | done: `TestSeriesNoLeakage` (R² ≤ 0.05 on a target of pure noise, features unchanged when the record and later ones change) |
 | NFR-02 | Measured | Every optimization is shown by the benchmarks of CI (`benchcheck`), and the guide states training and prediction times on reference data. | done: `BenchmarkPredictOrders`, `BenchmarkTrainOrders` and `gbdt` in the CI comparison; times on gopher-learn-data in [docs/performance.md](docs/performance.md#raw-records-and-reference-data) |
 
 ## v0.19.0 — WebAssembly and TinyGo
