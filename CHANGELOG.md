@@ -1,7 +1,7 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
-## [0.15.1] Unreleased
+## [0.15.1] 2026-12-23
 
 Models from Python come into Go: the `onnx` package reads ONNX models of PyTorch, scikit-learn, LightGBM and XGBoost into gopher-learn models. See [docs/onnx-import.md](docs/onnx-import.md), which defines the graphs the reader understands.
 
