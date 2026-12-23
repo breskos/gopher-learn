@@ -101,8 +101,16 @@ var durationNames = []string{"duration", "dauer", "elapsed", "spent", "length", 
 
 // cleanMinus replaces typographic minus signs with '-'.
 func cleanMinus(s string) string {
-	return strings.NewReplacer("−", "-", "–", "-").Replace(strings.TrimSpace(s))
+	s = strings.TrimSpace(s)
+	if !strings.ContainsAny(s, "−–") {
+		return s // the common case, without allocating
+	}
+	return minusReplacer.Replace(s)
 }
+
+// minusReplacer turns the minus sign and the en dash into a hyphen-minus;
+// built once, as building it costs more than using it.
+var minusReplacer = strings.NewReplacer("−", "-", "–", "-")
 
 // splitUnit returns the number part of s and its unit (prefix or suffix,
 // lower case); ok is false if s has no digits, a unit on both sides, or a
@@ -260,34 +268,57 @@ func parseDuration(s string) (float64, bool) {
 	if v, ok := parseISODuration(s); ok {
 		return v, true
 	}
-	if d, err := time.ParseDuration(s); err == nil {
-		return d.Seconds(), true
-	}
-	// numbers followed by unit words
-	fields := strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return r == ' ' || r == ' ' })
-	var tokens []string
-	for _, f := range fields {
-		// split 45min into 45 and min
-		i := strings.IndexFunc(f, unicode.IsLetter)
-		if i > 0 {
-			tokens = append(tokens, f[:i], f[i:])
-		} else {
-			tokens = append(tokens, f)
+	if goDuration(s) {
+		if d, err := time.ParseDuration(s); err == nil {
+			return d.Seconds(), true
 		}
 	}
-	if len(tokens) == 0 || len(tokens)%2 != 0 {
+	// numbers followed by unit words: the fields split by spaces, a field
+	// such as 45min into 45 and min; then number, unit, number, unit
+	total, count, expectNumber, num := 0.0, 0, true, 0.0
+	for f := range strings.FieldsFuncSeq(strings.ToLower(s), func(r rune) bool { return r == ' ' || r == '\u00a0' }) {
+		parts := [2]string{f}
+		n := 1
+		if i := strings.IndexFunc(f, unicode.IsLetter); i > 0 {
+			parts, n = [2]string{f[:i], f[i:]}, 2
+		}
+		for _, p := range parts[:n] {
+			count++
+			if expectNumber {
+				p = strings.Replace(p, ",", ".", 1) // no copy without a comma
+				v, err := strconv.ParseFloat(p, 64)
+				if err != nil || math.IsInf(v, 0) || math.IsNaN(v) {
+					return 0, false
+				}
+				num, expectNumber = v, false
+				continue
+			}
+			factor, ok := durationUnits[strings.TrimSuffix(p, ".")]
+			if !ok {
+				return 0, false
+			}
+			total, expectNumber = total+num*factor, true
+		}
+	}
+	if count == 0 || !expectNumber {
 		return 0, false
 	}
-	total := 0.0
-	for i := 0; i < len(tokens); i += 2 {
-		v, err := strconv.ParseFloat(strings.Replace(tokens[i], ",", ".", 1), 64)
-		factor, ok := durationUnits[strings.TrimSuffix(tokens[i+1], ".")]
-		if err != nil || !ok || math.IsInf(v, 0) || math.IsNaN(v) {
-			return 0, false
-		}
-		total += v * factor
-	}
 	return total, true
+}
+
+// goDuration reports whether s can be a Go duration such as 1h30m or
+// 2.5s: digits, signs, points and the letters of its units only. It spares
+// time.ParseDuration, whose error allocates, the values that are not.
+func goDuration(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if (r < '0' || r > '9') && r != '.' && r != '+' && r != '-' && !strings.ContainsRune("nsuµμmh", r) {
+			return false
+		}
+	}
+	return true
 }
 
 // parseBool returns 1 for a true and 0 for a false word.

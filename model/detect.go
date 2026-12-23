@@ -355,13 +355,15 @@ func readableLayout(layout string) string {
 	case unixMillis:
 		return "Unix milliseconds"
 	}
-	return strings.NewReplacer(
-		"January", "Month", "Monday", "Weekday", "Jan", "Mmm", "Mon", "Ddd",
-		"2006", "YYYY", "Z07:00", "Z", "-0700", "±hhmm", "MST", "zone",
-		"15", "hh", "03", "hh", "01", "MM", "02", "DD", "04", "mm", "05", "ss",
-		"06", "YY", "PM", "AM/PM", "1", "M", "2", "D", "3", "h",
-	).Replace(layout)
+	return layoutReplacer.Replace(layout)
 }
+
+var layoutReplacer = strings.NewReplacer(
+	"January", "Month", "Monday", "Weekday", "Jan", "Mmm", "Mon", "Ddd",
+	"2006", "YYYY", "Z07:00", "Z", "-0700", "±hhmm", "MST", "zone",
+	"15", "hh", "03", "hh", "01", "MM", "02", "DD", "04", "mm", "05", "ss",
+	"06", "YY", "PM", "AM/PM", "1", "M", "2", "D", "3", "h",
+)
 
 // Format describes the format of a column for people: the date layout
 // ("DD.MM.YYYY hh:mm"), the decimal separator and the unit of a number

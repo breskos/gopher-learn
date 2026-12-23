@@ -625,15 +625,24 @@ func (m *Model) Encode(r Record) ([]float64, error) {
 			return nil, err
 		}
 	}
+	var one, oneText [1]string // a categorical column without allocating
 	for _, c := range m.Columns {
-		keys := c.encoded()
+		var keys []string
+		switch {
+		case c.Kind == Categorical && !c.coded():
+			one[0] = c.Name
+			keys = one[:]
+		default:
+			keys = c.encoded()
+		}
 		if len(keys) == 0 {
 			continue
 		}
 		if m.Encoder == nil {
 			return nil, fmt.Errorf("model: %v column %q without encoder", c.Kind, c.Name)
 		}
-		texts := []string{r[c.Name]}
+		oneText[0] = r[c.Name]
+		texts := oneText[:]
 		if splitKind(c.Kind) {
 			var ok bool
 			if _, texts, ok = c.splitValue(r[c.Name]); !ok {

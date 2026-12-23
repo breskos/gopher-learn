@@ -8,7 +8,6 @@ import (
 	"math/rand/v2"
 	"runtime"
 	"slices"
-	"sort"
 	"sync"
 	"sync/atomic"
 
@@ -232,7 +231,7 @@ func binData(samples []*learn.Sample, maxBins, workers int, categorical []int) *
 				if v := s.Vector[j]; math.IsNaN(v) {
 					out[i] = miss
 				} else {
-					out[i] = uint8(sort.SearchFloat64s(edges, v))
+					out[i] = uint8(lowerBound(edges, v))
 				}
 			}
 		}
@@ -1169,4 +1168,20 @@ func (t *trainer) addGain(tree *Tree) {
 			t.m.Gain[f] += tree.Gain[i]
 		}
 	}
+}
+
+// lowerBound returns the index of the first edge >= v, as
+// sort.SearchFloat64s does, without its closure: the binning of large sets
+// spends most of its time here.
+func lowerBound(edges []float64, v float64) int {
+	lo, hi := 0, len(edges)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if edges[mid] < v {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo
 }
