@@ -86,3 +86,30 @@ func TestEmptyAndDegenerate(t *testing.T) {
 		t.Error("a loss curve without finite losses")
 	}
 }
+
+func TestCharts(t *testing.T) {
+	x := []float64{1000, 2000, 3000, 4000}
+	html := write(t, Report{Charts: []Chart{
+		{Title: "Accuracy over the stream", Text: "per 1000 rows", XLabel: "row", X: x, Marks: []float64{2500, 99999}, MarkLabel: "concept <changes>",
+			Series: []Series{{"static", []float64{0.9, 0.9, 0.5, 0.5}}, {"forest", []float64{0.8, math.NaN(), 0.85, 0.9}}}},
+		{Title: "flat", X: x, Series: []Series{{"one", []float64{1, 1, 1, 1}}}},
+		{Title: "one point", X: x[:1], Series: []Series{{"a", []float64{1}}}},
+		{Title: "backwards", X: []float64{2, 1}, Series: []Series{{"a", []float64{1, 2}}}},
+		{Title: "no values", X: x, Series: []Series{{"a", []float64{math.NaN(), math.NaN(), math.NaN(), math.NaN()}}}},
+	}})
+	contains(t, html, "<h2>Accuracy over the stream</h2>", "<p>per 1000 rows</p>", "● static", "● forest", "concept &lt;changes&gt;", ">1000<", ">4000<")
+	if n := strings.Count(html, "<polyline"); n != 3 {
+		t.Errorf("%d lines, want 3 (two series and the flat one)", n)
+	}
+	if n := strings.Count(html, `stroke="#6b7280" stroke-dasharray`); n != 1 {
+		t.Errorf("%d marks, want 1 inside the chart", n)
+	}
+	for _, title := range []string{"one point", "backwards", "no values"} {
+		if !strings.Contains(html, "<h2>"+title+"</h2>") {
+			t.Errorf("no heading %q", title)
+		}
+	}
+	if label(2.5) != "2.5" || label(3.0) != "3" || label(7) != "7" {
+		t.Error("axis labels")
+	}
+}
