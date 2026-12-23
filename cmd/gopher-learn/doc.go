@@ -116,6 +116,22 @@ Flags:
     only falls (-1) when the column grows and all others stay, for
     numeric, duration, boolean and ordinal columns; for regression and two
     classes (the probability of the second class).
+  - -time at, -entity store: time series: the column that orders the rows
+    (a date with a day or a number) and, optionally, the one that tells
+    the series apart; the test part is then the latest rows, and so are
+    the validation rows of the training.
+  - -lags demand=1,24,168: time series: the values of a column 1, 24 and
+    168 rows back in the same series as inputs (demand_lag24); repeat the
+    flag for more columns. The target may be one of them: a feature only
+    uses rows before its row.
+  - -windows demand=mean:24,max:7d,std:48t: time series: a statistic (mean,
+    min, max or std) of the earlier values of a column, over the last 24
+    rows, the last 7 days of a date (also 24h, 90m) or the last 48 units of
+    a numeric time (demand_mean24, demand_max_7d, demand_std_48t).
+  - -diffs temperature=1: time series: the change of a column, the
+    previous value minus the one 1 row before it (temperature_diff1).
+    Without -impute, rows whose past is too short for a feature are left
+    out of training.
   - -rate 0: the learning rate; 0 uses 0.01 for networks and 0.05 for
     trees.
   - -loss squared|absolute|huber=1: networks for regression: squared error
@@ -228,7 +244,7 @@ column, with the same metrics as train:
 	                late  2641       62
 	             on time    51     2246
 
-Flags: -comma.
+Flags: -comma, -history (see Predict).
 
 # Predict
 
@@ -247,7 +263,14 @@ training: the same formats, levels and fill values. A row that does not fit,
 for example "gestern" in a date column, stops with an error that names the
 line and the column.
 
-Flags: -out file (default standard output), -keep true|false, -comma.
+Flags: -out file (default standard output), -keep true|false, -comma, -history.
+
+A time series model (train -time) computes the lags and windows of a row
+from the rows before it in the file. -history train.csv puts earlier rows
+in front, so the first rows have their past too:
+
+	gopher-learn train load.csv -target load -learner trees -time at -lags load=1,24,168
+	gopher-learn predict model.json tomorrow.csv -history load.csv
 
 # Explain
 
@@ -404,6 +427,20 @@ Flags:
     feedback for predictions it made before a restart.
   - -anomaly 0.01: score every record for anomalies and flag about this
     share of them as anomalous; 0 (the default) means off.
+  - -history load.csv: a time series model: the latest known rows, the
+    start of the history.
+
+A time series model (train -time) keeps a history of the latest rows of
+every series ([github.com/breskos/gopher-learn/model.History]): /predict
+and /explain compute the lags and windows of a record from it, and two more
+endpoints feed and use it:
+
+	POST /observe   rows whose target is known, one or {"records": [...]}     {"added": 2, "kept": 338}
+	POST /forecast  {"records": [future rows]} in time order                  {"predictions": [{...}, ...]}
+
+/forecast predicts the rows one after another, every prediction the target
+of its row for the ones after it, without changing the history. -learn does
+not support time series models yet.
 
 # Input data
 

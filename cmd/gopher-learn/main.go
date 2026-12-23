@@ -5,9 +5,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"runtime/debug"
+	"strconv"
 	"strings"
+	"time"
+
+	"github.com/breskos/gopher-learn/model"
 )
 
 const usage = `gopher-learn trains, evaluates, exports, imports and serves models from CSV files.
@@ -166,6 +171,90 @@ func (m monotone) Set(s string) error {
 		m[name] = d
 	}
 	return nil
+}
+
+// steps collects -lags and -diffs flags of the form demand=1,24,168, one
+// per column.
+type steps map[string][]int
+
+func (st steps) String() string { return "" }
+
+func (st steps) Set(s string) error {
+	name, vals, ok := strings.Cut(s, "=")
+	name = strings.TrimSpace(name)
+	if !ok || name == "" || len(list(vals)) == 0 {
+		return fmt.Errorf("want column=1,24,…, got %q", s)
+	}
+	if _, dup := st[name]; dup {
+		return fmt.Errorf("the steps of %q given twice", name)
+	}
+	for _, v := range list(vals) {
+		k, err := strconv.Atoi(v)
+		if err != nil || k < 1 {
+			return fmt.Errorf("want whole steps of at least 1, got %q in %q", v, s)
+		}
+		st[name] = append(st[name], k)
+	}
+	return nil
+}
+
+// windows collects -windows flags of the form demand=mean:24,max:7d,std:48t:
+// a statistic (mean, min, max, std) over the last n values, a period of a
+// date (7d, 24h, 30m) or a period of a numeric time (48t), one flag per
+// column.
+type windows map[string][]model.Window
+
+func (w windows) String() string { return "" }
+
+func (w windows) Set(s string) error {
+	name, vals, ok := strings.Cut(s, "=")
+	name = strings.TrimSpace(name)
+	if !ok || name == "" || len(list(vals)) == 0 {
+		return fmt.Errorf("want column=mean:24,max:7d,…, got %q", s)
+	}
+	if _, dup := w[name]; dup {
+		return fmt.Errorf("the windows of %q given twice", name)
+	}
+	for _, v := range list(vals) {
+		win, err := parseWindow(v)
+		if err != nil {
+			return err
+		}
+		w[name] = append(w[name], win)
+	}
+	return nil
+}
+
+// parseWindow reads stat:size, stat:span or stat:distance (see windows).
+func parseWindow(v string) (model.Window, error) {
+	stat, length, ok := strings.Cut(v, ":")
+	var st model.Stat
+	if !ok || st.UnmarshalText([]byte(strings.TrimSpace(stat))) != nil {
+		return model.Window{}, fmt.Errorf("want statistic:length with mean, min, max or std, e.g. mean:24, got %q", v)
+	}
+	w := model.Window{Stats: []model.Stat{st}}
+	length = strings.TrimSpace(length)
+	if n, err := strconv.Atoi(length); err == nil && n >= 1 {
+		w.Size = n
+		return w, nil
+	}
+	if d, ok := strings.CutSuffix(length, "t"); ok {
+		if x, err := strconv.ParseFloat(d, 64); err == nil && x > 0 && !math.IsInf(x, 0) {
+			w.Distance = x
+			return w, nil
+		}
+	}
+	if d, ok := strings.CutSuffix(length, "d"); ok {
+		if n, err := strconv.Atoi(d); err == nil && n >= 1 {
+			w.Span = time.Duration(n) * 24 * time.Hour
+			return w, nil
+		}
+	}
+	if d, err := time.ParseDuration(length); err == nil && d > 0 {
+		w.Span = d
+		return w, nil
+	}
+	return model.Window{}, fmt.Errorf("want a length of values (24), of a date (7d, 24h) or of a numeric time (48t), got %q", v)
 }
 
 // levelsFlag adds the -levels flag to fs.

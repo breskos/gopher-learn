@@ -31,6 +31,7 @@ func serve(args []string, stdout, stderr io.Writer) error {
 	state := fs.String("state", "", "with -learn: file that keeps the predictions waiting for feedback, the replay buffer and the holdout set across restarts; read at the start if it exists, written every 30 s, after every new version and when the server stops")
 	holdout := fs.Int("holdout", 500, "with -learn: size of the rolling holdout set that guards each new version")
 	anomalies := fs.Float64("anomaly", 0, "score every record for anomalies and flag the most unusual share of them, e.g. 0.01; the answer gets \"anomaly\" (0 to 1) and \"anomalous\" once 256 records have been seen; 0 means off")
+	history := fs.String("history", "", "time series model: CSV file with the latest known rows, the start of the history that POST /observe extends")
 	pos, err := parse(fs, args, 1)
 	if err != nil {
 		return err
@@ -40,7 +41,13 @@ func serve(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
-	h, err := newServer(m, options{learn: *learn, save: *save, state: *state, holdout: *holdout, anomaly: *anomalies}, logger)
+	o := options{learn: *learn, save: *save, state: *state, holdout: *holdout, anomaly: *anomalies}
+	if *history != "" {
+		if o.history, err = load(*history, ","); err != nil {
+			return err
+		}
+	}
+	h, err := newServer(m, o, logger)
 	if err != nil {
 		return err
 	}
@@ -76,10 +83,11 @@ func serve(args []string, stdout, stderr io.Writer) error {
 // server answers predictions for raw records and, with a service, learns
 // from feedback.
 type server struct {
-	m   *model.Model
-	svc *service.Service
-	det *anomaly.Detector // with -learn the service scores with it
-	mux *http.ServeMux
+	m    *model.Model
+	svc  *service.Service
+	hist *model.History    // the past of a time series model
+	det  *anomaly.Detector // with -learn the service scores with it
+	mux  *http.ServeMux
 
 	state    string     // -state: the file of the service state
 	smu      sync.Mutex // one write of the state at a time
@@ -129,13 +137,28 @@ type options struct {
 	save    string
 	state   string
 	holdout int
-	anomaly float64 // the share of anomalies, 0 for none
+	anomaly float64        // the share of anomalies, 0 for none
+	history []model.Record // the first records of the history of a series model
 }
 
 func newServer(m *model.Model, o options, logger *slog.Logger) (*server, error) {
 	s := &server{m: m, state: o.state, logger: logger}
 	if o.state != "" && !o.learn {
 		return nil, errors.New("-state needs -learn: only a learning server has a state")
+	}
+	switch {
+	case m.Series != nil && o.learn:
+		return nil, errors.New("-learn does not support time series models yet")
+	case m.Series != nil:
+		var err error
+		if s.hist, err = m.NewHistory(); err != nil {
+			return nil, err
+		}
+		if err := s.hist.Add(o.history...); err != nil {
+			return nil, fmt.Errorf("history: %w", err)
+		}
+	case o.history != nil:
+		return nil, errors.New("-history needs a time series model")
 	}
 	var det *anomaly.Detector
 	if o.anomaly != 0 {
@@ -214,6 +237,10 @@ func newServer(m *model.Model, o options, logger *slog.Logger) (*server, error) 
 	mux.HandleFunc("GET /model", s.info)
 	mux.HandleFunc("POST /predict", s.predict)
 	mux.HandleFunc("POST /explain", s.explain)
+	if s.hist != nil {
+		mux.HandleFunc("POST /observe", s.observe)
+		mux.HandleFunc("POST /forecast", s.forecast)
+	}
 	if s.svc != nil {
 		mux.HandleFunc("POST /feedback", s.feedback)
 		mux.HandleFunc("GET /stats", func(w http.ResponseWriter, _ *http.Request) { reply(w, http.StatusOK, s.svc.Stats()) })
@@ -225,6 +252,7 @@ func (s *server) info(w http.ResponseWriter, _ *http.Request) {
 	reply(w, http.StatusOK, map[string]any{
 		"task": s.m.Task.String(), "target": s.m.Target, "columns": s.m.Columns,
 		"labels": s.m.Labels(), "learner": s.m.Learner().String(), "learning": s.svc != nil, "anomaly": s.det != nil,
+		"series": s.series(),
 	})
 }
 
@@ -306,19 +334,17 @@ func (s *server) one(r model.Record, id string) (prediction, int) {
 		}
 		return out, http.StatusOK
 	}
+	if s.hist != nil {
+		var err error
+		if r, err = s.hist.Features(r); err != nil {
+			return prediction{Error: err.Error()}, http.StatusBadRequest
+		}
+	}
 	p, err := s.m.Predict(r)
 	if err != nil {
 		return prediction{Error: err.Error()}, http.StatusBadRequest
 	}
-	var out prediction
-	if s.m.Task == nn.Regression {
-		out.Value = &p.Value
-		if p.Interval != nil {
-			out.Low, out.High = &p.Interval.Low, &p.Interval.High
-		}
-	} else {
-		out.Label, out.Scores = p.Label, p.Scores
-	}
+	out := s.toPrediction(p)
 	if s.det != nil {
 		x, err := s.m.Encode(r)
 		if err != nil {
@@ -366,6 +392,11 @@ func (s *server) explain(w http.ResponseWriter, req *http.Request) {
 		r, err := record(raw)
 		if err != nil {
 			return explanation{Error: err.Error()}, err
+		}
+		if s.hist != nil {
+			if r, err = s.hist.Features(r); err != nil {
+				return explanation{Error: err.Error()}, err
+			}
 		}
 		e, err := m.Explain(r)
 		if err != nil {
@@ -475,4 +506,89 @@ func reply(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// toPrediction turns a prediction of the model into the answer.
+func (s *server) toPrediction(p model.Prediction) prediction {
+	var out prediction
+	if s.m.Task == nn.Regression {
+		out.Value = &p.Value
+		if p.Interval != nil {
+			out.Low, out.High = &p.Interval.Low, &p.Interval.High
+		}
+	} else {
+		out.Label, out.Scores = p.Label, p.Scores
+	}
+	return out
+}
+
+// records reads a body of one record or {"records": [...]}.
+func records(w http.ResponseWriter, req *http.Request) ([]model.Record, bool) {
+	var body map[string]json.RawMessage
+	if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, 8<<20)).Decode(&body); err != nil {
+		reply(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return nil, false
+	}
+	raws := []map[string]json.RawMessage{body}
+	if batch, ok := body["records"]; ok && len(body) == 1 {
+		raws = nil // Unmarshal would decode into the map of body
+		if err := json.Unmarshal(batch, &raws); err != nil {
+			reply(w, http.StatusBadRequest, map[string]string{"error": "records must be an array of objects"})
+			return nil, false
+		}
+	}
+	out := make([]model.Record, len(raws))
+	for i, raw := range raws {
+		r, err := record(raw)
+		if err != nil {
+			reply(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("record %d: %v", i, err)})
+			return nil, false
+		}
+		out[i] = r
+	}
+	return out, true
+}
+
+// observe adds records whose values are known, the target among them, to
+// the history of a series model: {"t": ..., "demand": 12} or
+// {"records": [...]}.
+func (s *server) observe(w http.ResponseWriter, req *http.Request) {
+	rs, ok := records(w, req)
+	if !ok {
+		return
+	}
+	if err := s.hist.Add(rs...); err != nil {
+		reply(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	reply(w, http.StatusOK, map[string]int{"added": len(rs), "kept": s.hist.Len()})
+}
+
+// forecast predicts future records of a series model in time order, every
+// prediction the target of its record for the ones after it:
+// {"records": [{"t": ..., "store": "s1"}, ...]}. The history stays as it is.
+func (s *server) forecast(w http.ResponseWriter, req *http.Request) {
+	rs, ok := records(w, req)
+	if !ok {
+		return
+	}
+	ps, err := s.hist.Forecast(rs)
+	if err != nil {
+		reply(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	out := make([]prediction, len(ps))
+	for i, p := range ps {
+		out[i] = s.toPrediction(p)
+	}
+	reply(w, http.StatusOK, map[string]any{"predictions": out})
+}
+
+// series describes the time series of the model for GET /model: its
+// columns and features and the records the history keeps; nil without.
+func (s *server) series() map[string]any {
+	if s.hist == nil {
+		return nil
+	}
+	return map[string]any{"time": s.m.Series.Time, "entity": s.m.Series.Entity, "features": s.m.Series.Names(), "kept": s.hist.Len()}
 }

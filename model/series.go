@@ -568,3 +568,26 @@ func timeSplit(times []float64, ratio float64) (train, val []int) {
 	slices.Sort(val)
 	return train, val
 }
+
+// Order returns the indices of the records in time order, stable for
+// records of the same time. A Series that Train has not fitted reads its
+// time column from these records.
+func (s *Series) Order(records []Record) ([]int, error) {
+	if s.TimeColumn == nil {
+		fitted, err := s.fit(records, Config{})
+		if err != nil {
+			return nil, err
+		}
+		s = fitted
+	}
+	_, times, err := s.order(records)
+	if err != nil {
+		return nil, err
+	}
+	idx := make([]int, len(records))
+	for i := range idx {
+		idx[i] = i
+	}
+	slices.SortStableFunc(idx, func(a, b int) int { return cmp.Compare(times[a], times[b]) })
+	return idx, nil
+}
