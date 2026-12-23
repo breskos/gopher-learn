@@ -71,3 +71,20 @@ func BenchmarkFitLarge(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkContributions explains one sample of 200 trees of depth 5
+// (NFR-04 of v0.15: below 1 ms).
+func BenchmarkContributions(b *testing.B) {
+	set := friedman(5000, 1)
+	m, err := Fit(set, Config{Trees: 200, MaxDepth: 5, MinLeaf: 5})
+	if err != nil {
+		b.Fatal(err)
+	}
+	x := set.Samples[0].Vector
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, _, err := m.Contributions(x, 0); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

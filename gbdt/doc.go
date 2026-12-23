@@ -38,6 +38,8 @@ need [Config.MinLeaf] samples (20); [Config.L2], [Config.MinGain] and
 [Config.ColSample] draw rows and features per tree. With a
 [Config.Validation] set, training stops when its loss has not improved for
 [Config.EarlyStopping] rounds (20) and keeps the trees up to the best round.
+[Config.Loss] [Quantile] with [Config.Alpha] learns a quantile of a
+regression target instead of its mean, for the bounds of an interval.
 
 # Determinism and speed
 
@@ -51,7 +53,10 @@ microsecond for hundreds of trees.
 
 [Model.Importance] returns the total gain of every feature's splits; for an
 importance measured on held-out data, use
-[github.com/breskos/gopher-learn/explain]. Models serialize to JSON
+[github.com/breskos/gopher-learn/explain]. [Model.Contributions] explains
+one prediction with TreeSHAP: the part of every feature, which add up to the
+score exactly, from the weight of the training samples in every node
+([Tree.Cover]). Models serialize to JSON
 ([github.com/breskos/gopher-learn/persist]) and export to ONNX as
 TreeEnsembleRegressor ([github.com/breskos/gopher-learn/onnx]).
 */
