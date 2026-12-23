@@ -41,8 +41,19 @@ def meta(model, **entries):
         p.key, p.value = k, v if isinstance(v, str) else json.dumps(v)
 
 
+failed = []
+
+
 def save(name, model, x, readers=None, unsupported=None, labels=None, output=None):
     """Saves a model and what ONNX Runtime computes for the rows x."""
+    try:
+        _save(name, model, x, readers, unsupported, labels, output)
+    except Exception as e:  # noqa: BLE001 (report every failure at the end)
+        print(f"export failed: {name}: {type(e).__name__}: {e}")
+        failed.append(name)
+
+
+def _save(name, model, x, readers, unsupported, labels, output):
     path = os.path.join(folder, name + ".onnx")
     if not isinstance(model, bytes):
         onnx.checker.check_model(model)
@@ -136,7 +147,8 @@ def torch_models():
         return
     torch.manual_seed(1)
 
-    def export(name, net, d, readers, labels=None, dynamo=False, **metadata):
+    def export(name, net, d, readers, labels=None, dynamo=False, metadata=None):
+        metadata = metadata or {}
         net.eval()
         x = (rng.normal(size=(100, d)) * 2).astype(np.float32)
         path = os.path.join(folder, name + ".onnx")
@@ -190,9 +202,9 @@ def torch_models():
 
     export("torch-relu-regression", trained(MLP(5, 1, nn.ReLU), 5), 5, ["model", "network"])
     net = trained(MLP(4, 3, nn.Tanh, "batch", nn.Softmax(dim=1)), 4)
-    export("torch-tanh-batchnorm-softmax", net, 4, ["model", "network"], ["a", "b", "c"], **{"labels": ["a", "b", "c"]})
+    export("torch-tanh-batchnorm-softmax", net, 4, ["model", "network"], ["a", "b", "c"], metadata={"labels": ["a", "b", "c"]})
     net = trained(MLP(3, 1, nn.ReLU, "layer", nn.Sigmoid()), 3)
-    export("torch-layernorm-sigmoid-binary", net, 3, ["model", "network"], ["no", "yes"], **{"labels": ["no", "yes"], "features": ["a", "b", "c"]})
+    export("torch-layernorm-sigmoid-binary", net, 3, ["model", "network"], ["no", "yes"], metadata={"labels": ["no", "yes"], "features": ["a", "b", "c"]})
     net = trained(MLP(6, 1, nn.Sigmoid), 6)
     export("torch-sigmoid-regression", net, 6, ["model", "network"])
     try:
@@ -238,7 +250,11 @@ def boosting_models():
         print("skipping XGBoost:", e)
 
 
-sklearn_models()
-torch_models()
-boosting_models()
+for part in (sklearn_models, torch_models, boosting_models):
+    try:
+        part()
+    except Exception as e:  # noqa: BLE001 (go on with the other tools)
+        print(f"export failed: {part.__name__}: {type(e).__name__}: {e}")
+        failed.append(part.__name__)
 print(f"wrote {len(written)} models to {folder} (ONNX Runtime {ort.__version__}, ONNX {onnx.__version__})")
+sys.exit(1 if failed else 0)
