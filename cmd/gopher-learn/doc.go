@@ -51,6 +51,7 @@ Then predict new rows, or serve the model:
 	gopher-learn export <model.json> [flags]                 export a model to ONNX
 	gopher-learn import <model.onnx> [flags]                 read an ONNX model into a model file
 	gopher-learn serve <model.json> [flags]                  serve a model over HTTP
+	gopher-learn stream <data.csv> -target <column> [flags]  replay a stream and compare how models keep up with drift
 	gopher-learn datasets [folder]                           list the synthetic data sets
 	gopher-learn try <data set> [flags]                      generate a data set and let auto choose a model
 	gopher-learn version                                     print the version
@@ -452,6 +453,48 @@ endpoints feed and use it:
 /forecast predicts the rows one after another, every prediction the target
 of its row for the ones after it, without changing the history. -learn does
 not support time series models yet.
+
+# Stream
+
+stream replays a stream in the order of its rows and compares three ways
+to keep a model up to date, each predicting every row before it learns it
+(test then train):
+
+  - static: trees trained on the first rows that never learn again
+  - retrain: trees trained anew every -retrain rows on the last -retrain rows
+  - forest: an adaptive random forest of Hoeffding trees that learns every
+    row and replaces trees when it detects a drift
+
+For example, on a stream whose concept changes in the middle:
+
+	gopher-learn stream online/abrupt-drift.csv -target label -ignore t -report stream.html
+
+	the concept changes at rows 50001
+	accuracy per 1000 rows:
+	  up to row  static  retrain  forest
+	      50000   0.921    0.901   0.926
+	      54000   0.519    0.908   0.867  ← the concept changes at row 50001
+	      ...
+	accuracy over the 99000 rows after the warm-up: static 0.7104 retrain 0.9106 forest 0.9126
+	forest: trees replaced at 9 rows
+	  the change at row 50001: first replaced at row 50232, 231 rows later
+
+A column named concept (or the one -concept names) tells which concept
+generated a row, as in the streams of gopher-learn-data: its changes are
+marked as the true drifts, and it is no input. The metric is accuracy for
+a classification and the mean absolute error for a regression. Flags:
+
+  - -target label: the column to predict (required).
+  - -task auto: classification, regression or auto.
+  - -ignore t: columns that are not inputs.
+  - -concept concept: the column of the true concept; - for none.
+  - -warmup 1000: the first rows every model trains on.
+  - -window 1000: rows per point of the curve.
+  - -retrain 1000: how often, and on how many of the last rows, the strategy
+    retrain trains anew.
+  - -report stream.html: an HTML report with the curves and the drifts.
+  - -seed 1: the random seed.
+  - -comma ",": the field delimiter.
 
 # Datasets
 

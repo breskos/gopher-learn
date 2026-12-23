@@ -46,8 +46,33 @@ type Report struct {
 	// Diagnosed reports that the doctor ran, so that no findings show as
 	// "no typical mistakes found".
 	Diagnosed bool
+	// Charts are more line charts, for example the accuracy of a stream
+	// over time, shown after the quality.
+	Charts []Chart
 	// Created is the time shown in the footer; zero means now.
 	Created time.Time
+}
+
+// Chart is a line chart of one or more series over a common x axis.
+type Chart struct {
+	// Title is the heading of the chart, Text a paragraph under it.
+	Title, Text string
+	// XLabel names the x axis.
+	XLabel string
+	// X holds the x value of every point.
+	X []float64
+	// Series are the lines; every one has a value per x.
+	Series []Series
+	// Marks are x values marked by a vertical line, such as the rows where
+	// the data changed; MarkLabel names them in the legend.
+	Marks     []float64
+	MarkLabel string
+}
+
+// Series is a named line of a chart.
+type Series struct {
+	Name   string
+	Values []float64
 }
 
 // Fact is a named line of a report.
@@ -91,6 +116,9 @@ func (r Report) WriteHTML(w io.Writer) error {
 	if r.Network != nil {
 		p.Summary = r.Network.Summary()
 	}
+	for _, c := range r.Charts {
+		p.Lines = append(p.Lines, chartPage{c.Title, c.Text, lineChart(c)})
+	}
 	return tmpl.Execute(w, p)
 }
 
@@ -104,6 +132,68 @@ type page struct {
 	Loss    template.HTML
 	Stop    string
 	Summary string
+	Lines   []chartPage
+}
+
+type chartPage struct {
+	Title, Text string
+	SVG         template.HTML
+}
+
+// palette colors the series of a chart.
+var palette = []string{"#2563eb", "#ea580c", "#16a34a", "#9333ea", "#0891b2", "#be123c"}
+
+func lineChart(c Chart) template.HTML {
+	if len(c.X) < 2 {
+		return ""
+	}
+	lo, hi := math.Inf(1), math.Inf(-1)
+	for _, s := range c.Series {
+		for _, v := range s.Values {
+			if !math.IsNaN(v) && !math.IsInf(v, 0) {
+				lo, hi = min(lo, v), max(hi, v)
+			}
+		}
+	}
+	if lo > hi {
+		return ""
+	}
+	if pad := (hi - lo) * 0.05; pad > 0 {
+		lo, hi = lo-pad, hi+pad
+	} else {
+		lo, hi = lo-1, hi+1
+	}
+	x0, x1 := c.X[0], c.X[len(c.X)-1]
+	if x1 <= x0 {
+		return ""
+	}
+	x := func(v float64) float64 { return left + (v-x0)/(x1-x0)*(width-left-right) }
+	y := func(v float64) float64 { return top + (1-(v-lo)/(hi-lo))*(height-top-bottom) }
+	var b strings.Builder
+	b.WriteString(svgOpen(c.Title))
+	axes(&b, lo, hi, false, c.XLabel, x0, x1)
+	var legend []string
+	for _, m := range c.Marks {
+		if m >= x0 && m <= x1 {
+			fmt.Fprintf(&b, `<line x1="%.1f" x2="%.1f" y1="%d" y2="%d" stroke="#6b7280" stroke-dasharray="4 3"/>`, x(m), x(m), top, height-bottom)
+		}
+	}
+	for i, s := range c.Series {
+		color := palette[i%len(palette)]
+		var pts []string
+		for j, v := range s.Values {
+			if j < len(c.X) && !math.IsNaN(v) && !math.IsInf(v, 0) {
+				pts = append(pts, fmt.Sprintf("%.1f,%.1f", x(c.X[j]), y(v)))
+			}
+		}
+		fmt.Fprintf(&b, `<polyline fill="none" stroke="%s" stroke-width="2" points="%s"/>`, color, strings.Join(pts, " "))
+		legend = append(legend, fmt.Sprintf(`<tspan fill="%s">● %s</tspan>`, color, template.HTMLEscapeString(s.Name)))
+	}
+	if len(c.Marks) > 0 && c.MarkLabel != "" {
+		legend = append(legend, `<tspan fill="#6b7280">┆ `+template.HTMLEscapeString(c.MarkLabel)+`</tspan>`)
+	}
+	fmt.Fprintf(&b, `<text x="%d" y="%d" font-size="12">%s</text></svg>`, left, top-10, strings.Join(legend, " "))
+	return template.HTML(b.String())
 }
 
 type classRow struct {
@@ -279,6 +369,9 @@ func axes(b *strings.Builder, lo, hi float64, logScale bool, xname string, x0, x
 
 func label(v any) string {
 	if f, ok := v.(float64); ok {
+		if f == math.Trunc(f) && math.Abs(f) < 1e12 {
+			return strconv.FormatFloat(f, 'f', 0, 64)
+		}
 		return g3(f)
 	}
 	return fmt.Sprint(v)
@@ -337,6 +430,11 @@ footer { margin-top: 3rem; color: #9ca3af; font-size: .8rem; }
 <div class="metrics">{{range .}}<div class="metric"><div>{{.Name}}</div><div>{{.Value}}</div></div>{{end}}</div>
 {{end}}
 {{with .Scatter}}<p>{{.}}</p>{{end}}
+{{range .Lines}}
+<h2>{{.Title}}</h2>
+{{with .Text}}<p>{{.}}</p>{{end}}
+<p>{{.SVG}}</p>
+{{end}}
 {{with .Matrix}}
 <h2>Confusion matrix</h2>
 <p>Rows are the actual classes, columns the predicted ones; the color is the share of the actual class.</p>

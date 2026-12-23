@@ -52,5 +52,9 @@ func (m *Model) Learn(r Record) (Prediction, error) {
 	if m.Task == nn.Classification {
 		p = scores(m.labels(), res.Output)
 	}
-	return m.finish(p)
+	if p, err = m.finish(p); err != nil {
+		return p, err
+	}
+	p.Replaced = res.Replaced
+	return p, nil
 }

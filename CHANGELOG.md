@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Stream simulator, `gopher-learn stream`:** replays a stream in order and compares a static model, trees retrained on the latest rows and the adaptive forest, test then train, with the true drifts from the concept column marked, a table, the detection delay of the forest and an HTML report with the curves (`-report`). On abrupt-drift the static model falls to chance after the change, the forest notices it 231 rows later.
+- **`Prediction.Replaced`:** how many trees `Model.Learn` replaced after a drift on this record.
+- **Line charts in reports:** `report.Chart` with several series and marked x values.
 - **HTML report, package `report`:** `gopher-learn train -report report.html` and `evaluate -report` write one self-contained page (no scripts, inline SVG) with the quality on the test rows, a confusion matrix and the metrics of every class or predicted against actual values, the loss curves with the best epoch, the training doctor and the layers of the network.
 - **Training doctor, [docs/doctor.md](docs/doctor.md):** `nn.Diagnose` and `Model.Diagnose` find non-finite, unscaled and constant inputs, imbalanced classes, a diverged, unstable or stagnant loss, overfitting, training stopped while still improving, and saturated or dead neurons, each with a hint; `gopher-learn train` prints them for networks. On gopher-learn-data it is silent on blobs, spirals, friedman1 and run-to-failure and warns on imbalanced, high-dim and unscaled with a high learning rate.
 - **`Network.Summary` and `Network.Params`:** the layers with size, activation and parameters, the total and its size as float64 and float32.

@@ -219,6 +219,10 @@ type Prediction struct {
 	// Interval is the predicted range of the target for a model trained
 	// with Config.Intervals (regression networks only), nil otherwise.
 	Interval *Interval `json:"interval,omitempty"`
+	// Replaced counts the trees of a forest that Learn replaced after a
+	// drift on this record (learner Forest only); a sign that the data
+	// changed.
+	Replaced int `json:"replaced,omitempty"`
 }
 
 // Model turns raw records into predictions. The number features of the

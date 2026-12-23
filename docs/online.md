@@ -51,6 +51,26 @@ log.Printf("accuracy on the last %d samples: %.3f", o.Prequential.Len(), o.Prequ
 
 Prefer `nn.Tanh` with `nn.Softmax` outputs for online classification: sigmoid outputs trained on squared error saturate and can get stuck after a change of concept.
 
+## Simulate a stream
+
+`gopher-learn stream` replays a CSV file in order and shows how three strategies keep up when the data changes: a static model trained on the first rows, trees retrained on the latest rows every 1,000 rows, and the adaptive forest that learns every row (see [Online trees](online-trees.md)). Every model predicts a row before it learns it. A `concept` column, as in the streams of gopher-learn-data, marks the true drifts; `-report` draws the curves.
+
+```bash
+gopher-learn stream online/abrupt-drift.csv -target label -ignore t -report stream.html
+```
+
+On gopher-learn-data, accuracy (MAE for regression) over the rows after the first 1,000:
+
+| Stream | static | retrain | forest | Forest notices the drift |
+| --- | ---: | ---: | ---: | --- |
+| `online/abrupt-drift.csv` | 0.7104 | 0.9106 | 0.9126 | 231 rows after the change |
+| `online/recurring-concepts.csv` | 0.7111 | 0.8849 | 0.8810 | after 190 to 246 rows, each of 7 changes |
+| `online/sensor-health.csv` | 0.3700 | 0.7786 | 0.8402 | |
+| `online/incremental-drift.csv` (MAE) | 0.2133 | 0.0301 | 0.0223 | |
+| `online/air-quality-aging.csv` (MAE) | 0.0277 | 0.0088 | 0.0167 | |
+
+After the abrupt change the static model is at chance (0.50), the retrained trees are back at the next retraining, and the forest replaces trees after a few hundred rows. A slowly aging sensor favors retraining on the latest rows. A run over 100,000 rows takes about 1.3 seconds. `Prediction.Replaced` tells a program on which records `Model.Learn` replaced trees.
+
 ## Memory
 
 | `Config.Memory` | Keeps | Suited for |
