@@ -85,7 +85,7 @@ func TestTrainTrees(t *testing.T) {
 	if l, err := ParseLearner("trees"); err != nil || l != Trees || l.String() != "trees" || Learner(9).String() != "Learner(9)" {
 		t.Fatal("ParseLearner")
 	}
-	if _, err := ParseLearner("forest"); err == nil {
+	if _, err := ParseLearner("jungle"); err == nil {
 		t.Fatal("unknown learner")
 	}
 }

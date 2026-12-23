@@ -11,6 +11,7 @@ import (
 
 	"github.com/breskos/gopher-learn/encoders"
 	"github.com/breskos/gopher-learn/gbdt"
+	"github.com/breskos/gopher-learn/hoeffding"
 	"github.com/breskos/gopher-learn/learn"
 	"github.com/breskos/gopher-learn/linear"
 	"github.com/breskos/gopher-learn/nn"
@@ -33,9 +34,15 @@ const (
 	// Combined is the learner of an ensemble of models (see Ensemble). It
 	// is trained with TrainEnsemble, Vote or Stack, not with Train.
 	Combined
+	// Forest is an adaptive random forest of Hoeffding trees
+	// (github.com/breskos/gopher-learn/hoeffding), a learner for streams:
+	// Train feeds it the records once, in their order, and it keeps
+	// learning afterwards with Model.Learn or in gopher-learn serve -learn,
+	// replacing trees when the data drifts. Numeric columns are not scaled.
+	Forest
 )
 
-var learnerNames = [...]string{"network", "trees", "linear", "ensemble"}
+var learnerNames = [...]string{"network", "trees", "linear", "ensemble", "forest"}
 
 // String returns the name of the learner.
 func (l Learner) String() string {
@@ -46,7 +53,7 @@ func (l Learner) String() string {
 }
 
 // ParseLearner returns the learner with the given name ("network", "trees",
-// "linear" or "ensemble").
+// "linear", "ensemble" or "forest").
 func ParseLearner(name string) (Learner, error) {
 	i := slices.Index(learnerNames[:], name)
 	if i < 0 {
@@ -65,6 +72,10 @@ type Config struct {
 	// Linear configures the linear regression of the learner Linear
 	// (task Regression).
 	Linear linear.RegressionConfig
+	// Forest configures the learner Forest; Train sets the task, the
+	// inputs and the labels, zero values mean the defaults of
+	// hoeffding.DefaultForestConfig.
+	Forest hoeffding.ForestConfig
 	// Logistic configures the logistic regression of the learner Linear
 	// (task Classification).
 	Logistic linear.LogisticConfig
@@ -175,6 +186,8 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 		cfg.NoScaling = true // splits do not depend on the scale
 	case Linear:
 		cfg.NoScaling = true // the linear models standardize internally
+	case Forest:
+		cfg.NoScaling = true // splits do not depend on the scale
 	case Combined:
 		return nil, nil, errors.New("model: train an ensemble with TrainEnsemble")
 	default:
@@ -229,8 +242,9 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 		ratio = 0.2
 	}
 	var trainIdx, valIdx []int
-	if cfg.Learner == Linear {
-		// all records in their order: the result does not depend on Rand
+	if cfg.Learner == Linear || cfg.Learner == Forest {
+		// all records in their order: the result does not depend on Rand,
+		// and a stream is learned in the order it came
 		trainIdx = make([]int, len(records))
 		for i := range trainIdx {
 			trainIdx[i] = i
@@ -280,6 +294,8 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 		return m, nil, m.fitTrees(records, trainIdx, valIdx, labels, classes, values, weights, cfg)
 	case Linear:
 		return m, nil, m.fitLinear(records, trainIdx, labels, classes, values, weights, cfg)
+	case Forest:
+		return m, nil, m.fitForest(records, trainIdx, labels, classes, values, weights, cfg)
 	}
 	hidden := cfg.Hidden
 	if hidden == nil {
@@ -396,6 +412,25 @@ func (m *Model) fitLinear(records []Record, idx []int, labels, classes []string,
 	}
 	m.Logistic, err = linear.FitLogistic(train, cfg.Logistic)
 	return err
+}
+
+// fitForest feeds the records to a new forest once, in their order.
+func (m *Model) fitForest(records []Record, idx []int, labels, classes []string, values, weights []float64, cfg Config) error {
+	train, err := m.set(records, idx, labels, classes, values, weights)
+	if err != nil {
+		return err
+	}
+	fc := cfg.Forest
+	fc.Tree.Task, fc.Tree.Inputs, fc.Tree.Labels = m.Task, train.InputSize(), labels
+	if m.Forest, err = hoeffding.NewForest(fc); err != nil {
+		return err
+	}
+	for _, s := range train.Samples {
+		if err := m.Forest.Learn(s); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // set encodes the records with the given indices as a data set with the

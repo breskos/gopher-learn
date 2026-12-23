@@ -508,6 +508,9 @@ func Model(w io.Writer, m *model.Model) error {
 	if m.Ensemble != nil {
 		return fmt.Errorf("onnx: %v ensembles cannot be exported yet; export a member", m.Ensemble.Method)
 	}
+	if m.Forest != nil {
+		return errors.New("onnx: forests of Hoeffding trees cannot be exported; their leaves predict with Naive Bayes or linear models, which the ONNX tree operators cannot express")
+	}
 	if m.Intervals != nil {
 		return errors.New("onnx: models with intervals cannot be exported yet")
 	}

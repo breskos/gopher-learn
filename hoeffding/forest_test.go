@@ -120,3 +120,52 @@ func TestForestErrors(t *testing.T) {
 		t.Error("negative weight accepted")
 	}
 }
+
+// TestClone checks that a clone goes on like the original and shares no
+// memory with it.
+func TestClone(t *testing.T) {
+	cfg := DefaultForestConfig(nn.Classification, 5, []string{"a", "b", "c"})
+	cfg.Trees, cfg.Seed = 4, 7
+	a, _ := NewForest(cfg)
+	rng := rand.New(rand.NewPCG(8, 9))
+	for range 4000 {
+		_ = a.Learn(boxes(rng, 0.1))
+	}
+	before, _ := json.Marshal(a)
+	c := a.Clone()
+	for range 4000 {
+		s := flipped(rng)
+		pa, _ := a.Predict(s.Vector)
+		pc, _ := c.Predict(s.Vector)
+		if !slices.Equal(pa, pc) {
+			t.Fatalf("%v, clone %v", pa, pc)
+		}
+		_ = a.Learn(s)
+		_ = c.Learn(s)
+	}
+	// learning on the clone alone leaves the original as it was
+	d := a.Clone()
+	frozen, _ := json.Marshal(a)
+	for range 2000 {
+		_ = d.Learn(boxes(rng, 0.1))
+	}
+	if after, _ := json.Marshal(a); string(after) != string(frozen) || string(before) == string(frozen) {
+		t.Fatal("the clone shares memory with the original")
+	}
+	tr, _ := New(DefaultConfig(nn.Regression, 10, nil))
+	for range 100 { // the buffer is not full yet
+		_ = tr.Learn(friedman(rng))
+	}
+	tc := tr.Clone()
+	for range 3000 {
+		s := friedman(rng)
+		_ = tr.Learn(s)
+		_ = tc.Learn(s)
+	}
+	x := friedman(rng).Vector
+	pa, _ := tr.Predict(x)
+	pc, _ := tc.Predict(x)
+	if pa[0] != pc[0] || tr.NumLeaves != tc.NumLeaves {
+		t.Fatalf("tree clone: %v and %v", pa, pc)
+	}
+}

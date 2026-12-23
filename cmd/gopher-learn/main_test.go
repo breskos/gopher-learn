@@ -175,7 +175,7 @@ func TestErrors(t *testing.T) {
 		"no target":        {"train", data},
 		"missing target":   {"train", data, "-target", "nope", "-comma", ";"},
 		"bad task":         {"train", data, "-target", "y", "-task", "x", "-comma", ";"},
-		"bad learner":      {"train", data, "-target", "y", "-learner", "forest", "-comma", ";"},
+		"bad learner":      {"train", data, "-target", "y", "-learner", "jungle", "-comma", ";"},
 		"bad hidden":       {"train", data, "-target", "y", "-hidden", "a", "-comma", ";", "-ignore", "id,class"},
 		"bad test":         {"train", data, "-target", "y", "-test", "1"},
 		"bad comma":        {"train", data, "-target", "y", "-comma", ";;"},

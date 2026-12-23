@@ -13,6 +13,7 @@ import (
 	"github.com/breskos/gopher-learn/evaluation"
 	"github.com/breskos/gopher-learn/explain"
 	"github.com/breskos/gopher-learn/gbdt"
+	"github.com/breskos/gopher-learn/hoeffding"
 	"github.com/breskos/gopher-learn/learn"
 	"github.com/breskos/gopher-learn/linear"
 	"github.com/breskos/gopher-learn/nn"
@@ -219,6 +220,7 @@ type Model struct {
 	Trees    *gbdt.Model        `json:"trees,omitempty"`
 	Linear   *linear.Regression `json:"linear,omitempty"`
 	Logistic *linear.Logistic   `json:"logistic,omitempty"`
+	Forest   *hoeffding.Forest  `json:"forest,omitempty"`
 	Ensemble *Ensemble          `json:"ensemble,omitempty"`
 	// Calibration, if set, maps the class scores to calibrated
 	// probabilities when the model predicts (see TrainCalibrated).
@@ -251,6 +253,8 @@ func (m *Model) Learner() Learner {
 		return Linear
 	case m.Ensemble != nil:
 		return Combined
+	case m.Forest != nil:
+		return Forest
 	}
 	return Network
 }
@@ -268,6 +272,11 @@ func (m *Model) labels() []string {
 		return nil
 	case m.Ensemble != nil:
 		return m.Ensemble.Members[0].labels()
+	case m.Forest != nil:
+		if m.Task != nn.Classification {
+			return nil
+		}
+		return m.Forest.Config.Tree.Labels
 	}
 	return m.Network.Labels
 }
@@ -281,6 +290,8 @@ func (m *Model) inputs() int {
 		return len(m.Logistic.Weights[0])
 	case m.Linear != nil:
 		return len(m.Linear.Weights)
+	case m.Forest != nil:
+		return m.Forest.Config.Tree.Inputs
 	}
 	return m.Network.InputSize()
 }
@@ -288,7 +299,7 @@ func (m *Model) inputs() int {
 // learners returns the number of learners the model holds.
 func (m *Model) learners() int {
 	n := 0
-	for _, set := range []bool{m.Network != nil, m.Trees != nil, m.Linear != nil, m.Logistic != nil, m.Ensemble != nil} {
+	for _, set := range []bool{m.Network != nil, m.Trees != nil, m.Linear != nil, m.Logistic != nil, m.Ensemble != nil, m.Forest != nil} {
 		if set {
 			n++
 		}
@@ -363,7 +374,7 @@ func (m *Model) Validate() error {
 func (m *Model) validate() error {
 	switch {
 	case m.learners() != 1:
-		return errors.New("model: needs exactly one of network, trees, linear or logistic regression, or an ensemble")
+		return errors.New("model: needs exactly one of network, trees, linear or logistic regression, a forest, or an ensemble")
 	case m.Ensemble != nil:
 		if m.Encoder != nil || m.Scaler != nil || m.TargetScaler != nil {
 			return errors.New("model: an ensemble has no encoder or scalers of its own")
@@ -391,6 +402,10 @@ func (m *Model) validate() error {
 		}
 		if m.Task != nn.Classification || m.TargetScaler != nil {
 			return errors.New("model: logistic regression needs the task classification and no target scaler")
+		}
+	case m.Forest != nil:
+		if m.Forest.Config.Tree.Task != m.Task || m.TargetScaler != nil || m.Intervals != nil {
+			return errors.New("model: the forest has another task, or the model a target scaler or intervals")
 		}
 	default:
 		if err := m.Network.Validate(); err != nil {
@@ -636,6 +651,15 @@ func (m *Model) predictEncoded(x []float64) (Prediction, error) {
 			return Prediction{}, err
 		}
 		return scores(m.Logistic.Labels, p), nil
+	case m.Forest != nil:
+		out, err := m.Forest.Predict(x)
+		if err != nil {
+			return Prediction{}, err
+		}
+		if m.Task == nn.Regression {
+			return Prediction{Value: out[0]}, nil
+		}
+		return scores(m.Forest.Config.Tree.Labels, out), nil
 	}
 	out, err := m.Network.Predict(x)
 	if err != nil {

@@ -78,7 +78,7 @@ func train(args []string, stdout, stderr io.Writer) error {
 	fs := flags("train", "<data.csv>", stderr)
 	target := fs.String("target", "", "column to predict (required)")
 	task := fs.String("task", "auto", "classification, regression or auto (numbers with more than 20 distinct values are regression)")
-	learner := fs.String("learner", "network", "network, trees (gradient-boosted trees) or linear (linear or logistic regression)")
+	learner := fs.String("learner", "network", "network, trees (gradient-boosted trees), linear (linear or logistic regression) or forest (Hoeffding trees that keep learning with serve -learn)")
 	ignore := fs.String("ignore", "", "comma-separated columns that are not inputs, e.g. IDs")
 	impute := fs.Bool("impute", false, "fill missing values of columns that are not text (empty, NA, ?) with the median of the column and add an indicator")
 	out := fs.String("out", "model.json", "file to write the model to")
@@ -415,6 +415,8 @@ func importCmd(args []string, stdout, stderr io.Writer) error {
 		learner += " " + strings.Join(sizes, "-")
 	case m.Trees != nil:
 		learner = fmt.Sprintf("%d trees", len(m.Trees.Trees))
+	case m.Forest != nil:
+		learner = fmt.Sprintf("forest of %d trees, %d leaves", len(m.Forest.Members), m.Forest.Leaves())
 	}
 	if len(extras) > 0 {
 		learner += " with " + strings.Join(extras, ", ")
