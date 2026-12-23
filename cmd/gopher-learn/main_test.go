@@ -2,17 +2,21 @@ package main
 
 import (
 	"bytes"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -97,6 +101,24 @@ func TestTrainEvaluatePredictExport(t *testing.T) {
 			if out, err = cli(t, "export", m, "-out", onnxFile); err != nil || !strings.Contains(out, "input: float32 [N, 2]") {
 				t.Fatalf("export: %v\n%s", err, out)
 			}
+			// read the ONNX file back: the model predicts what the original does
+			back := filepath.Join(dir, c.name+"-imported.json")
+			learner := "(" + c.learner // (network 2-…, (linear
+			if c.learner == "trees" {
+				learner = " trees)" // (498 trees)
+			}
+			if out, err = cli(t, "import", onnxFile, "-out", back); err != nil || !strings.Contains(out, "columns: a, b") || !strings.Contains(out, learner) {
+				t.Fatalf("import: %v\n%s", err, out)
+			}
+			t.Log(out)
+			if out, err = cli(t, "evaluate", back, data, "-comma", ";"); err != nil || !strings.Contains(out, c.want[:3]) {
+				t.Fatalf("evaluate imported: %v\n%s", err, out)
+			}
+			predBack := filepath.Join(dir, c.name+"-imported.csv")
+			if out, err = cli(t, "predict", back, data, "-comma", ";", "-out", predBack); err != nil {
+				t.Fatalf("predict imported: %v\n%s", err, out)
+			}
+			samePredictions(t, pred, predBack)
 		})
 	}
 	// predictions to standard output, without the input columns
@@ -452,7 +474,7 @@ func TestDocumentation(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := string(src)
-	for _, cmd := range []string{"train", "auto", "evaluate", "predict", "explain", "export", "serve"} {
+	for _, cmd := range []string{"train", "auto", "evaluate", "predict", "explain", "export", "import", "serve"} {
 		if !strings.Contains(doc, "# "+strings.ToUpper(cmd[:1])+cmd[1:]+"\n") {
 			t.Errorf("no section for %s", cmd)
 		}
@@ -622,5 +644,40 @@ func TestServeAnomaly(t *testing.T) {
 	old.Means = nil
 	if _, err := newServer(&old, options{anomaly: 0.01}, slog.New(slog.DiscardHandler)); err != nil {
 		t.Errorf("model without means: %v", err)
+	}
+}
+
+// samePredictions compares two prediction files: the same labels, and
+// numbers within float32 rounding.
+func samePredictions(t *testing.T, a, b string) {
+	t.Helper()
+	read := func(path string) [][]string {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		rows, err := csv.NewReader(f).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	x, y := read(a), read(b)
+	if len(x) != len(y) || !slices.Equal(x[0], y[0]) {
+		t.Fatalf("%d and %d rows, headers %v and %v", len(x), len(y), x[0], y[0])
+	}
+	for r := 1; r < len(x); r++ {
+		for c := range x[r] {
+			u, err1 := strconv.ParseFloat(x[r][c], 64)
+			v, err2 := strconv.ParseFloat(y[r][c], 64)
+			if err1 == nil && err2 == nil {
+				if math.Abs(u-v) > 1e-4*max(1, math.Abs(u)) {
+					t.Fatalf("row %d %s: %v and %v", r, x[0][c], u, v)
+				}
+			} else if x[r][c] != y[r][c] {
+				t.Fatalf("row %d %s: %q and %q", r, x[0][c], x[r][c], y[r][c])
+			}
+		}
 	}
 }

@@ -2,7 +2,7 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/breskos/gopher-learn/cmd/gopher-learn.svg)](https://pkg.go.dev/github.com/breskos/gopher-learn/cmd/gopher-learn)
 
-Machine learning on CSV files from the command line: train a network, gradient-boosted trees or a linear model, let them compete for the best fit, then predict, export to ONNX or serve over HTTP. One static binary, no dependencies, no Go code to write.
+Machine learning on CSV files from the command line: train a network, gradient-boosted trees or a linear model, let them compete for the best fit, then predict, export to ONNX or serve over HTTP. Models of PyTorch or scikit-learn come in through ONNX too. One static binary, no dependencies, no Go code to write.
 
 ```
 go install github.com/breskos/gopher-learn/cmd/gopher-learn@latest
@@ -16,6 +16,7 @@ go install github.com/breskos/gopher-learn/cmd/gopher-learn@latest
 | `gopher-learn predict model.json new.csv` | predictions and class probabilities as CSV, with `low` and `high` for a model with an interval |
 | `gopher-learn explain model.json record.json` | how much every column moved the prediction of a record (Shapley values, exact for trees and linear models) |
 | `gopher-learn export model.json -out model.onnx` | ONNX for ONNX Runtime in Python, C#, Java, JavaScript or C++ |
+| `gopher-learn import model.onnx -out model.json` | reads an ONNX model of PyTorch, scikit-learn, LightGBM or XGBoost, so that `predict`, `evaluate` and `serve` work with it ([profile](../../docs/onnx-import.md)) |
 | `gopher-learn serve model.json -addr :8080` | `POST /predict` and `POST /explain` for single records and batches; with `-learn` it keeps learning from feedback, with `-anomaly 0.01` it flags records that do not fit |
 
 ## Try it

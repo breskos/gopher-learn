@@ -127,6 +127,16 @@ func newGraph(kind string, inputs int, features []string) *graph {
 // if it has one.
 func (g *graph) finish(m *model.Model, raw string, labels []string) error {
 	probs, decide := raw, raw
+	// The calibration and threshold are stored in the metadata as well, so
+	// that ReadModel can restore them: "scores" names the class scores
+	// before calibration.
+	if m.Calibration != nil {
+		g.metadata("calibration", m.Calibration)
+		g.metadata("scores", raw)
+	}
+	if m.Threshold != nil {
+		g.metadata("threshold", m.Threshold)
+	}
 	if c := m.Calibration; c != nil {
 		switch c.Method {
 		case model.Platt:
@@ -514,6 +524,7 @@ func Model(w io.Writer, m *model.Model) error {
 	x := "input"
 	g := newGraph("model", len(names), names)
 	g.metadata("target", m.Target)
+	g.metadata("learner", m.Learner().String())
 	if sc := m.Scaler; sc != nil {
 		x = g.scale(x, sc)
 	}

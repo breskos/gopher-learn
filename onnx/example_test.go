@@ -8,6 +8,8 @@ import (
 
 	"github.com/breskos/gopher-learn/gbdt"
 	"github.com/breskos/gopher-learn/learn"
+	"github.com/breskos/gopher-learn/linear"
+	"github.com/breskos/gopher-learn/model"
 	"github.com/breskos/gopher-learn/nn"
 	"github.com/breskos/gopher-learn/onnx"
 )
@@ -50,4 +52,23 @@ func Example() {
 	// written: true
 	// input: float32 [batch, 2]
 	// outputs: probabilities, label
+}
+
+func ExampleLoadModel() {
+	// A model from another tool; here a linear regression written to ONNX,
+	// with the column names in the metadata entry "features".
+	path := filepath.Join(os.TempDir(), "prices.onnx")
+	defer func() { _ = os.Remove(path) }()
+	_ = onnx.SaveRegression(path, &linear.Regression{Weights: []float64{2500, 10000}, Bias: 50000, Features: []string{"area", "rooms"}})
+
+	m, err := onnx.LoadModel(path)
+	if err != nil {
+		panic(err) // errors.Is(err, onnx.ErrUnsupported): the message names the node
+	}
+	p, _ := m.Predict(model.Record{"area": "84", "rooms": "3"})
+	fmt.Println(m.Learner(), m.Columns[0].Name, m.Columns[1].Name)
+	fmt.Printf("%.0f\n", p.Value)
+	// Output:
+	// linear area rooms
+	// 290000
 }

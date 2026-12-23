@@ -81,6 +81,7 @@ jobs:
           - { name: FuzzADWIN, pkg: ./drift/ }
           - { name: FuzzNetwork32Binary, pkg: ./nn/ }
           - { name: FuzzRead, pkg: ./persist/ }
+          - { name: FuzzReadONNX, pkg: ./onnx/ }
     name: fuzz (${{ matrix.target.name }})
     steps:
       - uses: actions/checkout@v7
@@ -127,6 +128,29 @@ jobs:
           mkdir -p "$RUNNER_TEMP/onnx"
           ONNX_FIXTURES="$RUNNER_TEMP/onnx" go test -run '^TestFixtures$' ./onnx/
           python onnx/testdata/check.py "$RUNNER_TEMP/onnx" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Exports models of scikit-learn, PyTorch, LightGBM and XGBoost in their
+  # newest versions, reads them with the onnx package and compares the
+  # predictions with ONNX Runtime.
+  onnx-import:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install --index-url https://download.pytorch.org/whl/cpu torch
+      - run: pip install onnx onnxruntime onnxscript numpy scikit-learn skl2onnx lightgbm xgboost onnxmltools
+      - name: Read the models of other tools
+        shell: bash # with pipefail: a failing test fails the step
+        run: |
+          python onnx/testdata/foreign.py "$RUNNER_TEMP/foreign" | tee -a "$GITHUB_STEP_SUMMARY"
+          ONNX_FOREIGN="$RUNNER_TEMP/foreign" go test -v -run '^TestForeignFiles$' ./onnx/ | grep -E 'agree|unsupported|FAIL|^ok' | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Compares the hot paths with the base branch: prediction, training,
   # online learning and drift detection.

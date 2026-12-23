@@ -1,6 +1,25 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
+## [0.15.1] Unreleased
+
+Models from Python come into Go: the `onnx` package reads ONNX models of PyTorch, scikit-learn, LightGBM and XGBoost into gopher-learn models. See [docs/onnx-import.md](docs/onnx-import.md), which defines the graphs the reader understands.
+
+No breaking API changes: new functions only. `onnx.Model` writes three more metadata entries (`learner`, and `calibration`, `scores` and `threshold` for models that have them), so the files read back as they were; the graph is unchanged.
+
+### Added
+- **ONNX import:** `onnx.ReadModel` and `LoadModel` read an ONNX model into a `model.Model` with numeric columns, which predicts, saves as JSON, serves and, for a network, keeps learning like a model that gopher-learn trained; `ReadNetwork`, `ReadGBDT`, `ReadRegression`, `ReadLogistic` and their `Load` functions return the learner alone with the scaling folded in. The reader understands one profile of tabular models: one input `[N, features]`, scaling of the inputs (`Sub`, `Add`, `Mul`, `Div`, `Scaler`, `BatchNormalization`), one learner (dense layers of `Gemm` or `MatMul` with ReLU, tanh, sigmoid and softmax, `BatchNormalization` and `LayerNormalization`; `TreeEnsembleRegressor` with `SUM` or `AVERAGE` and `TreeEnsembleClassifier` with `LOGISTIC` or `SOFTMAX`; `LinearRegressor` and `LinearClassifier`), and the scaling of the result. The metadata entries `features`, `labels`, `target` and `learner` name what the graph cannot. Everything else fails with `onnx.ErrUnsupported` and a message that names the node and the reason; broken files with `onnx.ErrFormat`, files above `onnx.MaxFileSize` (1 GiB) with `onnx.ErrTooLarge`. No dependency: the protocol buffers are decoded by hand.
+- **Exact at the thresholds:** a tree threshold becomes the largest float64 that rounds to it as a float32, so a float64 input takes the branch that an ONNX runtime takes with the float32 input, also halfway between two float32 values.
+- **Round trips:** every model `onnx.Model` writes reads back with the same predictions, its calibration and threshold included.
+- **Command line:** `gopher-learn import model.onnx -out model.json` reads a file and says what it read, or which node it cannot read.
+- **Tests:** the 25 kinds of export read back; 60 random networks and 12 tree models with every weight and threshold equal to their float32 values; 19 graphs as other tools write them against an independent computation of the ONNX operators (largest relative difference 1.3·10⁻¹¹); 39 refusals with their messages; `FuzzReadONNX`; [testdata/foreign.py](onnx/testdata/foreign.py) exports models of scikit-learn, PyTorch, LightGBM and XGBoost and `TestForeignFiles` compares the imported models with ONNX Runtime.
+
+### Changed
+- `onnx.Model` writes the metadata entries `learner`, and `calibration`, `scores` and `threshold` for models that have them, so that `onnx.ReadModel` restores the model as it was.
+
+### Removed
+- The concept pages `docs/analysis.md`, `docs/recos.md` and `docs/textos.md` from before v0.4, for packages that were never built and that no page links to.
+
 ## [0.15.0] 2026-12-23
 
 Explanations, intervals, anomalies and custom losses: the answers to *why?*, *how sure?* and *is this record normal?* for a model inside a Go service, and networks that train with a loss of their own. See [docs/explain.md](docs/explain.md), [docs/anomaly.md](docs/anomaly.md), [docs/gradients.md](docs/gradients.md) and the example [trust](examples/trust).
