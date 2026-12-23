@@ -119,8 +119,11 @@ def sklearn_models():
 
     # ai.onnx.ml opset 5: newer converters may write TreeEnsemble
     opset5 = {"": 21, "ai.onnx.ml": 5}
-    save("sklearn-gb-regressor-ml5", to_onnx(GradientBoostingRegressor(n_estimators=20, max_depth=3, random_state=1).fit(x, y), x[:1], target_opset=opset5),
-         x[:200], ["model", "gbdt"])
+    try:
+        onx = to_onnx(GradientBoostingRegressor(n_estimators=20, max_depth=3, random_state=1).fit(x, y), x[:1], target_opset=opset5)
+        save("sklearn-gb-regressor-ml5", onx, x[:200], ["model", "gbdt"])
+    except Exception as e:  # noqa: BLE001 (an older converter)
+        print("skipping ai.onnx.ml opset 5:", e)
 
     for k in (2, 3):
         x, y = data(kind="classification", classes=k)
