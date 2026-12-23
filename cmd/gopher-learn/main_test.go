@@ -763,7 +763,7 @@ func TestWriteAtomic(t *testing.T) {
 	if b, _ := os.ReadFile(path); string(b) != "ok" {
 		t.Fatalf("%q", b)
 	}
-	if info, _ := os.Stat(path); runtime.GOOS != "windows" && info.Mode().Perm()&0o044 == 0 {
+	if info, _ := os.Stat(path); runtime.GOOS != "windows" && runtime.GOOS != "wasip1" && info.Mode().Perm()&0o044 == 0 { // WASI has no file permissions
 		t.Fatalf("mode %v", info.Mode())
 	}
 	if err := writeAtomic(path, func(io.Writer) error { return errors.New("broken") }); err == nil {

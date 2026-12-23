@@ -59,7 +59,11 @@ if err := n.UnmarshalBinary(data); err != nil {
 label, err := n.NewPredictor().Classify(reading) // no allocation
 ```
 
-A motor fault detector with 234 parameters is a 1 KB model file; the complete device program is 1.5 to 1.9 MB and classifies 1.5 million readings per second on one core of an M1. CI builds for ARMv7, RISC-V and WebAssembly and runs the tests on 32-bit.
+A motor fault detector with 234 parameters is a 1 KB model file; the complete device program is 1.5 to 1.9 MB and classifies 1.5 million readings per second on one core of an M1. CI builds for ARMv7, RISC-V and WebAssembly and runs the tests on 32-bit and in WebAssembly.
+
+## WebAssembly
+
+Every test also runs in WebAssembly (`js/wasm` and `wasip1`), and the command line runs in WASI runtimes with the same results as natively ([guide](docs/wasm.md)). To predict in the browser, see [gopher-learn-ui](https://github.com/breskos/gopher-learn-ui): a Go package that exposes a model to JavaScript, `gopher-learn.js` and a demo page.
 
 ## Online learning in production
 
@@ -328,6 +332,7 @@ label, err := net.Classify([]float64{0, 1})
 - [Custom losses and gradients](docs/gradients.md)
 - [Performance](docs/performance.md)
 - [Embedded systems](docs/embedded.md)
+- [WebAssembly](docs/wasm.md)
 - [Engine](docs/engine.md)
 - [Online learning](docs/online.md)
 - [Production online learning](docs/service.md)

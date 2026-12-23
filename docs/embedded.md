@@ -7,7 +7,7 @@ gopher-learn runs on small devices: single-board computers, industrial gateways,
 | | |
 | --- | --- |
 | Dependencies | none: pure Go, standard library only, no cgo |
-| Targets checked in CI | `linux/arm` (ARMv7), `linux/riscv64`, `js/wasm`, `wasip1/wasm`; tests run on 32-bit `386` |
+| Targets checked in CI | `linux/arm` (ARMv7), `linux/riscv64`, `js/wasm`, `wasip1/wasm`; tests run on 32-bit `386` and in WebAssembly (`js/wasm` and `wasip1`, see [WebAssembly](wasm.md)) |
 | Also builds for | everything Go supports, e.g. `linux/arm64`, `linux/mips` |
 | Program size | 1.5 to 1.9 MB for the example device program (stripped) |
 | Model size | 4 bytes per parameter plus a few bytes per layer; 1 KB for a typical sensor model |

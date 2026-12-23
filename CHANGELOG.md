@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **WebAssembly, [docs/wasm.md](docs/wasm.md):** every test also runs in WebAssembly in CI, in Node.js for `js/wasm` and in the WASI of Node.js for `wasip1` (`.github/wasi_exec.mjs`); the command line runs under `wasip1` with the same results as natively. Predicting in the browser lives in [gopher-learn-ui](https://github.com/breskos/gopher-learn-ui), so gopher-learn stays free of JavaScript.
 - **Time series features, [`model.Series`](docs/time-series.md):** lags, windows (mean, minimum, maximum, standard deviation over the last n values, a period of a date or of a numeric time) and differences of chosen columns, the target among them, computed per entity only from earlier records (`TestSeriesNoLeakage`). `Config.Series` trains with them and validates on the latest records; `model.History` keeps the latest records of every series for a service, `Model.PredictSeries` predicts from given records, `History.Forecast` several steps ahead. On smart-meter the computed lags equal the file's lag columns in all 17,320 records.
 - **Time series on the command line:** `train -time -entity -lags -windows -diffs` (the test part is the latest rows), `predict` and `evaluate -history`, `serve -history` with `POST /observe` and `POST /forecast`.
 - **Lag candidates in `auto`:** `linear-lags` and `trees-lags` for a regression in time order, lags chosen from the step of the time, `Config.Entity` (`-entity`) for several series; on smart-meter without its lag columns `trees-lags` wins with an RMSE of 0.0579 against 0.0667.
@@ -20,6 +21,7 @@ All notable changes to this project will be documented in this file.
 - **Monotone constraints for gradient-boosted trees:** `gbdt.Config.Monotone` (+1, -1 or 0 per feature), `model.Config.Monotone` (per column name), `gopher-learn train -monotone income=+1,debt=-1`. Splits respect the order of their leaf values and pass bounds to their children, so the prediction is monotone on every input, also after saving and the ONNX export. Regression, quantiles, intervals and two classes.
 
 ### Changed
+- Three tests no longer assume more than one thread or file permissions, so they pass in WebAssembly too.
 - **Faster on raw records:** `model.Model.Predict` on records with formats (dates, durations, numbers with units) is 4 times faster with a fifth of the allocations (5.4 → 1.35 µs for trees), training on them 2.2 times; `gbdt.Fit` bins large sets 12 % faster. Times on gopher-learn-data in [docs/performance.md](docs/performance.md#raw-records-and-reference-data); the CI benchmark comparison covers records with formats and `gbdt`.
 - `gbdt.Config` holds a slice now (`Monotone`), so it can no longer be compared with `==` or used as a map key.
 - ONNX export of a forest fails with a clear message; `onnx.Model` refuses it instead of panicking.

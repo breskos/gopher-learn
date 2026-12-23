@@ -29,7 +29,7 @@ Until v1.0.0 minor versions may change the API; every breaking change is listed 
 | v0.16.0 | Online trees | done, not released |
 | v0.17.0 | Trees with constraints, gaps and categories | done, not released |
 | v0.18.0 | Time series features and performance | done, not released |
-| v0.19.0 | WebAssembly and TinyGo | planned |
+| v0.19.0 | WebAssembly and TinyGo | WebAssembly done, not released; TinyGo open |
 | v0.20.0 | Developer experience | planned, after the technical work |
 | v1.0.0 | Stable API | planned |
 
@@ -351,9 +351,21 @@ Goal: simple forecasting without another library, and a core that is measured to
 
 ## v0.19.0 — WebAssembly and TinyGo
 
-- Inference in the browser (WebAssembly) and on edge devices (TinyGo)
+Goal: a model trained with gopher-learn predicts in the browser, in any WebAssembly runtime and on small devices, with the same results as in Go and without a server, cgo or dependencies.
 
-Planned as v0.14 first and moved back behind the model work. Partly done, not merged yet: the command line under WASI (`wasip1`), every test in `js/wasm` and `wasip1` in CI, and the JavaScript API, the browser example and embedded models in [gopher-learn-ui](https://github.com/breskos/gopher-learn-ui). Open: TinyGo and the binary format it needs.
+Planned as v0.14 first and moved back behind the model work. Everything with JavaScript, HTML or Node.js (FR-01, FR-02, FR-05) lives in the separate repository [gopher-learn-ui](https://github.com/breskos/gopher-learn-ui); gopher-learn stays a pure Go library.
+
+| ID | Requirement | Description | Status |
+| --- | --- | --- | --- |
+| FR-01 | JavaScript API | A WebAssembly module (`GOOS=js`) that loads a saved model from JSON and predicts raw records from JavaScript (`gl.load(json).predict({...})`), with `labels`, `columns` and `predictBatch`; errors become JavaScript exceptions. | done in gopher-learn-ui |
+| FR-02 | Browser example | An HTML page with a model, a form generated from its columns and the prediction as you type, built with one `go build`. | done in gopher-learn-ui |
+| FR-03 | WASI | `gopher-learn` runs under `wasip1` (wasmtime, wazero, Node.js); `serve` needs sockets and stays native. | done: all commands but `serve`; a series model predicts byte for byte as natively ([docs/wasm.md](docs/wasm.md)) |
+| FR-04 | TinyGo | The inference paths (`nn.Network32`, `gbdt`, `linear`, `model.Model`) compile with TinyGo for WebAssembly and microcontrollers; where `encoding/json` is not available, a compact binary format loads the model. | open: needs TinyGo, which is not installed here and not in CI yet |
+| FR-05 | Embedded model | A model compiled into the binary (`//go:embed`), so the device or page needs no file access. | done in gopher-learn-ui (`wasm.ExposeModel`) |
+| NFR-01 | Same predictions | WebAssembly builds predict as native Go on the same models. | done: all tests pass in `js/wasm` and `wasip1`; gopher-learn-ui checks the browser; TinyGo open |
+| NFR-02 | CI | The tests run under `js/wasm` and `wasip1`; the sizes of the `.wasm` files are known. | done: the job `wasm` of CI; sizes in [docs/wasm.md](docs/wasm.md#sizes) |
+| NFR-03 | Small | The browser module stays below 2 MB gzip with the standard compiler; with TinyGo well below 500 KB. | standard compiler: 1.5 MB gzip for a `model.Model`, 0.84 MB for a `Network32`; TinyGo open |
+| NFR-04 | No dependencies | Only the standard library and `wasm_exec.js` of the Go distribution; no npm packages, no cgo. | done |
 
 ## v0.20.0 — Developer experience
 

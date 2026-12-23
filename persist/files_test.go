@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -34,7 +35,8 @@ func TestSetFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o644 {
+	// WASI has no file permissions.
+	if runtime.GOOS != "wasip1" && info.Mode().Perm() != 0o644 {
 		t.Errorf("file mode = %v, want 0644", info.Mode().Perm())
 	}
 }

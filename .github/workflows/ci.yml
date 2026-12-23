@@ -32,7 +32,7 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "go=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qE '(\.go|go\.mod|go\.sum|\.github/workflows/.*)$'; then
+          elif git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qE '(\.go|go\.mod|go\.sum|\.github/.*)$'; then
             echo "go=true" >> "$GITHUB_OUTPUT"
           else
             echo "go=false" >> "$GITHUB_OUTPUT"
@@ -107,6 +107,22 @@ jobs:
           GOOS=linux GOARCH=riscv64 go build ./...
           GOOS=js GOARCH=wasm go build ./...
           GOOS=wasip1 GOARCH=wasm go build ./...
+
+  # Runs every test in WebAssembly: in Node.js for js/wasm, with the runner of
+  # the Go distribution, and in the WASI of Node.js for wasip1.
+  wasm:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - name: Test in js/wasm (Node.js)
+        run: GOOS=js GOARCH=wasm go test -short -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./...
+      - name: Test in wasip1 (WASI of Node.js)
+        run: GOOS=wasip1 GOARCH=wasm go test -short -exec="node --no-warnings $PWD/.github/wasi_exec.mjs" ./...
 
   # Exports every kind of model to ONNX and checks the files with the ONNX
   # checker and ONNX Runtime against the results of the Go models.
