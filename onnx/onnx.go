@@ -393,6 +393,19 @@ func (g *graph) logistic(m *linear.Logistic, x string) string {
 	return g.op("Softmax", "", []string{z}, attr{name: "axis", kind: attrInt, i: 1})
 }
 
+// treesExportable refuses trees that split by sets of categories, which
+// TreeEnsembleRegressor of ai.onnx.ml opset 3 cannot express.
+func treesExportable(m *gbdt.Model) error {
+	for i := range m.Trees {
+		for _, cs := range m.Trees[i].Categories {
+			if cs != nil {
+				return errors.New("onnx: the trees split by sets of categories (gbdt.Config.Categorical), which TreeEnsembleRegressor of ai.onnx.ml opset 3 cannot express; train with the categories one-hot or as numbers to export")
+			}
+		}
+	}
+	return nil
+}
+
 // trees adds a TreeEnsembleRegressor on x with the raw scores of a model.
 func (g *graph) trees(m *gbdt.Model, x string) string {
 	g.ml = true
@@ -477,6 +490,9 @@ func gbdtGraph(m *gbdt.Model) (*graph, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
+	if err := treesExportable(m); err != nil {
+		return nil, err
+	}
 	g := newGraph("gbdt", m.Inputs, m.Features)
 	s := g.trees(m, "input")
 	if m.Task == nn.Regression {
@@ -546,6 +562,9 @@ func Model(w io.Writer, m *model.Model) error {
 	}
 	switch {
 	case m.Trees != nil:
+		if err := treesExportable(m.Trees); err != nil {
+			return err
+		}
 		s := g.trees(m.Trees, x)
 		if m.Task == nn.Regression {
 			g.op("Identity", "value", []string{s})

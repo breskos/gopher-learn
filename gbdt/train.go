@@ -1,6 +1,7 @@
 package gbdt
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -58,6 +59,22 @@ func Fit(set *learn.Set, cfg Config) (*Model, error) {
 		}
 		m.Monotone = slices.Clone(cfg.Monotone)
 	}
+	if len(cfg.Categorical) > 0 {
+		seen := make([]bool, d)
+		for _, j := range cfg.Categorical {
+			switch {
+			case j < 0 || j >= d || seen[j]:
+				return nil, fmt.Errorf("gbdt: Categorical holds %d for %d inputs, or twice", j, d)
+			case m.Monotone != nil && m.Monotone[j] != 0:
+				return nil, fmt.Errorf("gbdt: feature %d is categorical and monotone", j)
+			}
+			seen[j] = true
+		}
+		if err := checkCategories(set.Samples, cfg.Categorical); err != nil {
+			return nil, err
+		}
+		m.Categorical = slices.Sorted(slices.Values(cfg.Categorical))
+	}
 	if v := cfg.Validation; v != nil {
 		if v.Task != set.Task || v.Len() == 0 || v.InputSize() != d {
 			return nil, errors.New("gbdt: validation set must have the task and inputs of the training set")
@@ -83,17 +100,47 @@ type binned struct {
 	bins  []uint8 // d × n, column-major
 	edges [][]float64
 	// missing marks the features with NaN; their missing values fall into
-	// the bin after the value bins, len(edges[j])+1
+	// the bin after the value bins, valueBins(j)
 	missing []bool
+	// cats is the number of categories of a categorical feature, whose
+	// codes are its bins, and 0 for a numeric feature
+	cats []int
+}
+
+// valueBins is the number of bins of feature j without the missing bin;
+// the missing bin, if any, has this index.
+func (b *binned) valueBins(j int) int {
+	if b.cats[j] > 0 {
+		return b.cats[j]
+	}
+	return len(b.edges[j]) + 1
 }
 
 // width is the number of bins of feature j, the missing bin included.
 func (b *binned) width(j int) int {
-	w := len(b.edges[j]) + 1
+	w := b.valueBins(j)
 	if b.missing[j] {
 		w++
 	}
 	return w
+}
+
+// maxCategories is the number of categories a categorical feature may have:
+// codes 0 to 254, one bin left for missing values.
+const maxCategories = 255
+
+// checkCategories returns an error unless every value of the categorical
+// features is a code 0 to 254 or NaN.
+func checkCategories(samples []*learn.Sample, categorical []int) error {
+	for _, j := range categorical {
+		for i, s := range samples {
+			v := s.Vector[j]
+			if !math.IsNaN(v) && (v < 0 || v >= maxCategories || v != math.Trunc(v)) {
+				return fmt.Errorf("gbdt: sample %d: categorical feature %d is %v, want a code 0 to %d or NaN", i, j, v, maxCategories-1)
+			}
+		}
+	}
+	return nil
 }
 
 // binSample is the number of values the edges of a feature are computed
@@ -102,9 +149,18 @@ const binSample = 50_000
 
 // binData cuts every feature into at most maxBins ranges at quantiles of
 // its values. A value v falls into bin b if edges[b-1] < v <= edges[b].
-func binData(samples []*learn.Sample, maxBins, workers int) *binned {
+func binData(samples []*learn.Sample, maxBins, workers int, categorical []int) *binned {
 	n, d := len(samples), len(samples[0].Vector)
-	b := &binned{n: n, d: d, bins: make([]uint8, n*d), edges: make([][]float64, d), missing: make([]bool, d)}
+	b := &binned{n: n, d: d, bins: make([]uint8, n*d), edges: make([][]float64, d), missing: make([]bool, d), cats: make([]int, d)}
+	for _, j := range categorical {
+		// codes as bins: the number of categories is the largest code + 1
+		b.cats[j] = 1
+		for _, s := range samples {
+			if v := s.Vector[j]; !math.IsNaN(v) {
+				b.cats[j] = max(b.cats[j], int(v)+1)
+			}
+		}
+	}
 	stride := max(1, (n+binSample-1)/binSample)
 	buffers := sync.Pool{New: func() any { s := make([]float64, 0, (n+stride-1)/stride); return &s }}
 	parallelEach(d, workers, n*d*8, func(j int) {
@@ -117,6 +173,17 @@ func binData(samples []*learn.Sample, maxBins, workers int) *binned {
 					b.missing[j] = true
 					break
 				}
+			}
+			if b.cats[j] > 0 {
+				out := b.bins[j*n : (j+1)*n]
+				for i, s := range samples {
+					if v := s.Vector[j]; math.IsNaN(v) {
+						out[i] = uint8(b.cats[j])
+					} else {
+						out[i] = uint8(v)
+					}
+				}
+				return
 			}
 			for i := 0; i < n; i += stride {
 				if v := samples[i].Vector[j]; !math.IsNaN(v) {
@@ -257,12 +324,12 @@ type trainer struct {
 	free    [][]bucket
 
 	// the tree being built
-	tree     *Tree
-	g        []float32 // gradients of the current output
-	cur      []float64 // scores of the current output
-	direct   bool      // leaves update cur for their samples
-	cols     []int
-	splitBin []uint8
+	tree      *Tree
+	g         []float32 // gradients of the current output
+	cur       []float64 // scores of the current output
+	direct    bool      // leaves update cur for their samples
+	cols      []int
+	splitMask []mask // per node: the bins that go left
 }
 
 func newTrainer(set *learn.Set, cfg Config, m *Model, workers int) *trainer {
@@ -279,7 +346,7 @@ func newTrainer(set *learn.Set, cfg Config, m *Model, workers int) *trainer {
 		}
 	}
 	t.rng = rand.New(rand.NewPCG(cfg.Seed, cfg.Seed^0x9bd7))
-	t.data = binData(set.Samples, cfg.Bins, workers)
+	t.data = binData(set.Samples, cfg.Bins, workers, cfg.Categorical)
 	// histograms hold only the bins a feature has
 	t.off = make([]int, t.data.d+1)
 	for j := range t.data.edges {
@@ -630,6 +697,79 @@ type split struct {
 	// on the left, missing ones included
 	missLeft bool
 	nl       int
+	// cats is the set of categories (bins) that go left, for a split on a
+	// categorical feature
+	cats        mask
+	categorical bool
+}
+
+// mask is a set of bins.
+type mask [4]uint64
+
+func (m *mask) add(b int)         { m[b>>6] |= 1 << (b & 63) }
+func (m *mask) has(b uint8) bool  { return m[b>>6]>>(b&63)&1 != 0 }
+func (m *mask) hasInt(b int) bool { return m[b>>6]>>(b&63)&1 != 0 }
+
+// catSmooth smooths the ratio of gradient to Hessian by which categories
+// are ordered, and catL2 is the extra L2 of categorical splits; both keep
+// rare categories from deciding splits, as in LightGBM.
+const (
+	catSmooth = 10
+	catL2     = 10
+	// maxOneHot is the number of categories up to which every category is
+	// tried alone against the rest instead of in order.
+	maxOneHot = 4
+)
+
+// categories calls try for the splits of a categorical feature j: with few
+// categories every one against the rest, otherwise the categories sorted
+// by their ratio of gradient to Hessian and every prefix of them against
+// the rest; each with the missing values on both sides, as candidates does.
+func (t *trainer) categories(h []bucket, j, n int, try func(l side, cats mask, missLeft bool)) {
+	bins := t.data.valueBins(j)
+	var miss bucket
+	if t.data.missing[j] {
+		miss = h[t.off[j]+bins]
+	}
+	var present [maxCategories]int
+	k := 0
+	for c := range bins {
+		if h[t.off[j]+c].n > 0 {
+			present[k] = c
+			k++
+		}
+	}
+	if k < 2 {
+		return
+	}
+	order := present[:k]
+	both := func(l side, cats mask) {
+		if miss.n == 0 {
+			try(l, cats, t.data.missing[j] && 2*l.n >= n)
+			return
+		}
+		try(l, cats, false)
+		try(side{l.g + miss.g, l.h + miss.h, l.n + miss.n}, cats, true)
+	}
+	if k <= maxOneHot {
+		for _, c := range order {
+			x := h[t.off[j]+c]
+			var cats mask
+			cats.add(c)
+			both(side(x), cats)
+		}
+		return
+	}
+	ratio := func(c int) float64 { x := h[t.off[j]+c]; return x.g / (x.h + catSmooth) }
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(ratio(a), ratio(b)) })
+	var l side
+	var cats mask
+	for _, c := range order[:k-1] {
+		x := h[t.off[j]+c]
+		l.g, l.h, l.n = l.g+x.g, l.h+x.h, l.n+x.n
+		cats.add(c)
+		both(l, cats)
+	}
 }
 
 // side holds the sums of one side of a candidate split.
@@ -644,7 +784,7 @@ type side struct {
 // missing values in a feature that has them elsewhere sends them to the side
 // with more samples.
 func (t *trainer) candidates(h []bucket, j, n int, try func(bin int, l side, missLeft bool)) {
-	bins := len(t.data.edges[j]) + 1
+	bins := t.data.valueBins(j)
 	var miss bucket
 	if t.data.missing[j] {
 		miss = h[t.off[j]+bins]
@@ -682,6 +822,21 @@ func (t *trainer) bestMonotone(h []bucket, G, H float64, n int, b bounds) split 
 	parent := score(G, H, weight(G, H))
 	var s split
 	for _, j := range t.cols {
+		if t.data.cats[j] > 0 {
+			// not constrained itself, but within the bounds of the node
+			t.categories(h, j, n, func(l side, cats mask, missLeft bool) {
+				hr := H - l.h
+				if l.n < t.cfg.MinLeaf || n-l.n < t.cfg.MinLeaf || l.h < t.cfg.MinHessian || hr < t.cfg.MinHessian {
+					return
+				}
+				wl, wr := b.clip(-l.g/(l.h+lambda)), b.clip(-(G-l.g)/(hr+lambda))
+				gain := score(l.g, l.h, wl) + score(G-l.g, hr, wr) - parent
+				if gain > s.gain && gain > t.cfg.MinGain {
+					s = split{gain: gain, feature: j, gl: l.g, hl: l.h, wl: wl, wr: wr, missLeft: missLeft, nl: l.n, cats: cats, categorical: true}
+				}
+			})
+			continue
+		}
 		c := t.m.Monotone[j]
 		t.candidates(h, j, n, func(bin int, l side, missLeft bool) {
 			hr := H - l.h
@@ -694,7 +849,7 @@ func (t *trainer) bestMonotone(h []bucket, G, H float64, n int, b bounds) split 
 			}
 			gain := score(l.g, l.h, wl) + score(G-l.g, hr, wr) - parent
 			if gain > s.gain && gain > t.cfg.MinGain {
-				s = split{gain, j, bin, l.g, l.h, wl, wr, missLeft, l.n}
+				s = split{gain: gain, feature: j, bin: bin, gl: l.g, hl: l.h, wl: wl, wr: wr, missLeft: missLeft, nl: l.n}
 			}
 		})
 	}
@@ -708,6 +863,22 @@ func (t *trainer) best(h []bucket, G, H float64, n int) split {
 	parent := score(G, H)
 	var s split
 	for _, j := range t.cols {
+		if t.data.cats[j] > 0 {
+			lc := lambda + catL2
+			sc := func(g, h float64) float64 { return g * g / (h + lc) }
+			pc := sc(G, H)
+			t.categories(h, j, n, func(l side, cats mask, missLeft bool) {
+				hr := H - l.h
+				if l.n < t.cfg.MinLeaf || n-l.n < t.cfg.MinLeaf || l.h < t.cfg.MinHessian || hr < t.cfg.MinHessian {
+					return
+				}
+				gain := sc(l.g, l.h) + sc(G-l.g, hr) - pc
+				if gain > s.gain && gain > t.cfg.MinGain {
+					s = split{gain: gain, feature: j, gl: l.g, hl: l.h, missLeft: missLeft, nl: l.n, cats: cats, categorical: true}
+				}
+			})
+			continue
+		}
 		if t.data.missing[j] {
 			t.candidates(h, j, n, func(bin int, l side, missLeft bool) {
 				hr := H - l.h
@@ -749,7 +920,7 @@ func (t *trainer) best(h []bucket, G, H float64, n int) split {
 // grow builds one tree on the samples idx.
 func (t *trainer) grow(idx []int32) *Tree {
 	t.tree = &Tree{}
-	t.splitBin = t.splitBin[:0]
+	t.splitMask = t.splitMask[:0]
 	var G, H float64
 	for _, i := range idx {
 		G += float64(t.g[2*i])
@@ -784,7 +955,10 @@ func (t *trainer) node(idx []int32, h []bucket, G, H float64, depth int, b bound
 	if tr.MissingLeft != nil {
 		tr.MissingLeft = append(tr.MissingLeft, false)
 	}
-	t.splitBin = append(t.splitBin, 0)
+	if tr.Categories != nil {
+		tr.Categories = append(tr.Categories, nil)
+	}
+	t.splitMask = append(t.splitMask, mask{})
 	value := b.clip(-G/(H+t.cfg.L2)) * t.cfg.LearningRate
 	tr.Value = append(tr.Value, value)
 	var s split
@@ -809,15 +983,41 @@ func (t *trainer) node(idx []int32, h []bucket, G, H float64, depth int, b bound
 		return id
 	}
 
-	nl := t.partition(idx, s.feature, uint8(s.bin), s.missLeft)
+	// the bins that go left: a set of categories, or every bin up to the
+	// split; plus the missing bin if missing values go left
+	m := s.cats
+	if !s.categorical {
+		for b := range s.bin + 1 {
+			m.add(b)
+		}
+	}
+	if s.missLeft && t.data.missing[s.feature] {
+		m.add(t.data.valueBins(s.feature))
+	}
+	upTo := -1 // a plain split: the bins up to upTo go left
+	if !s.categorical && (!s.missLeft || !t.data.missing[s.feature]) {
+		upTo = s.bin
+	}
+	nl := t.partition(idx, s.feature, &m, upTo)
 	left, rightIdx := idx[:nl], idx[nl:]
 	gl, hl := s.gl, s.hl
 
 	tr.Feature[id] = int32(s.feature)
-	tr.Threshold[id] = t.data.edges[s.feature][s.bin]
 	tr.Value[id] = 0
 	tr.Gain[id] = s.gain
-	t.splitBin[id] = uint8(s.bin)
+	t.splitMask[id] = m
+	if s.categorical {
+		if tr.Categories == nil {
+			tr.Categories = make([][]int32, len(tr.Feature))
+		}
+		for c := range t.data.cats[s.feature] {
+			if s.cats.hasInt(c) {
+				tr.Categories[id] = append(tr.Categories[id], int32(c))
+			}
+		}
+	} else {
+		tr.Threshold[id] = t.data.edges[s.feature][s.bin]
+	}
 	if s.missLeft {
 		if tr.MissingLeft == nil {
 			tr.MissingLeft = make([]bool, len(tr.Feature))
@@ -875,17 +1075,13 @@ func (t *trainer) node(idx []int32, h []bucket, G, H float64, depth int, b bound
 // partitionChunk is the number of samples one goroutine partitions.
 const partitionChunk = 1 << 14
 
-// partition reorders idx stably so that the samples with a bin <= bin in
-// feature f come first, and returns their number. Large nodes are split
+// partition reorders idx stably so that the samples whose bin in feature f
+// is in left (or, if upTo >= 0, at most upTo) come first, and returns their
+// number. Large nodes are split
 // into chunks partitioned in parallel and then joined in order, which
 // gives the same result as the sequential loop.
-func (t *trainer) partition(idx []int32, f int, bin uint8, missLeft bool) int {
+func (t *trainer) partition(idx []int32, f int, left *mask, upTo int) int {
 	col := t.data.bins[f*t.data.n : (f+1)*t.data.n]
-	// the missing bin of f, or 256 (no bin) if missing values go right
-	miss := 256
-	if missLeft && t.data.missing[f] {
-		miss = len(t.data.edges[f]) + 1
-	}
 	chunks := (len(idx) + partitionChunk - 1) / partitionChunk
 	if cap(t.lefts) < chunks {
 		t.lefts = make([]int, chunks)
@@ -896,13 +1092,26 @@ func (t *trainer) partition(idx []int32, f int, bin uint8, missLeft bool) int {
 		for c := clo; c < chi; c++ {
 			lo, hi := c*partitionChunk, min((c+1)*partitionChunk, len(idx))
 			nl, nr := lo, lo
-			for _, i := range idx[lo:hi] {
-				if col[i] <= bin || int(col[i]) == miss {
-					idx[nl] = i
-					nl++
-				} else {
-					scratch[nr] = i
-					nr++
+			if upTo >= 0 {
+				bin := uint8(upTo)
+				for _, i := range idx[lo:hi] {
+					if col[i] <= bin {
+						idx[nl] = i
+						nl++
+					} else {
+						scratch[nr] = i
+						nr++
+					}
+				}
+			} else {
+				for _, i := range idx[lo:hi] {
+					if left.has(col[i]) {
+						idx[nl] = i
+						nl++
+					} else {
+						scratch[nr] = i
+						nr++
+					}
 				}
 			}
 			lefts[c] = nl - lo
@@ -926,14 +1135,12 @@ func (t *trainer) partition(idx []int32, f int, bin uint8, missLeft bool) int {
 // It is needed only for samples a subsampled tree did not see.
 func (t *trainer) apply(tree *Tree, scores []float64) {
 	n := t.data.n
-	bins, split := t.data.bins, t.splitBin
+	bins, split := t.data.bins, t.splitMask
 	parallel(n, t.workers, n*8, func(lo, hi int) {
 		for i := lo; i < hi; i++ {
 			v := int32(0)
 			for tree.Feature[v] >= 0 {
-				f := int(tree.Feature[v])
-				b := bins[f*n+i]
-				if b <= split[v] || tree.MissingLeft != nil && tree.MissingLeft[v] && t.data.missing[f] && int(b) == len(t.data.edges[f])+1 {
+				if split[v].has(bins[int(tree.Feature[v])*n+i]) {
 					v = tree.Left[v]
 				} else {
 					v = tree.Right[v]

@@ -202,7 +202,7 @@ func TestBinning(t *testing.T) {
 	for range 10000 {
 		samples = append(samples, &learn.Sample{Vector: []float64{rng.NormFloat64(), float64(rng.IntN(3))}})
 	}
-	b := binData(samples, 16, 4)
+	b := binData(samples, 16, 4, nil)
 	if len(b.edges[0]) != 15 || len(b.edges[1]) != 2 {
 		t.Fatalf("edges %d and %d", len(b.edges[0]), len(b.edges[1]))
 	}
@@ -224,7 +224,7 @@ func TestBinning(t *testing.T) {
 		}
 		samples = append(samples, &learn.Sample{Vector: []float64{v}})
 	}
-	b = binData(samples, 8, 1)
+	b = binData(samples, 8, 1, nil)
 	seen := map[uint8]bool{}
 	for _, x := range b.bins {
 		seen[x] = true

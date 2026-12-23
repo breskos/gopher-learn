@@ -90,3 +90,19 @@ func TestMissingBuild(t *testing.T) {
 		}
 	}
 }
+
+func TestCategoricalExportRefused(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 3))
+	set := learn.NewSet(nn.Regression)
+	for range 1000 {
+		c := rng.IntN(10)
+		_ = set.Add(learn.NewRegressionSample([]float64{float64(c), rng.Float64()}, float64(c%3)))
+	}
+	m, err := gbdt.Fit(set, gbdt.Config{Trees: 10, Categorical: []int{0}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := GBDT(&bytes.Buffer{}, m); err == nil {
+		t.Fatal("categorical splits exported")
+	}
+}

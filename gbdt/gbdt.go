@@ -64,6 +64,13 @@ type Config struct {
 	// of inputs. For regression and two classes (the log odds); several
 	// classes have no single score to constrain.
 	Monotone []int
+	// Categorical lists the features that hold categories, coded 0 to 254
+	// (NaN for a missing one, with a set with Missing). Their splits send a
+	// set of categories left instead of the values up to a threshold: the
+	// categories sorted by their gradient statistics, as in LightGBM, or
+	// with up to four categories each one against the rest. A code the
+	// training did not see goes right.
+	Categorical []int
 }
 
 // Loss is the loss a regression model learns.
@@ -177,15 +184,23 @@ type Tree struct {
 	// feature without missing values in the training data sends them right,
 	// as do models saved before v0.17 (nil).
 	MissingLeft []bool `json:"missing_left,omitempty"`
+	// Categories holds, for a split on a categorical feature, the sorted
+	// codes that go left (Threshold is then unused); nil for other nodes,
+	// and nil as a whole without categorical splits.
+	Categories [][]int32 `json:"categories,omitempty"`
 }
 
 // goesLeft reports whether value v of the split feature of node n goes to
 // the left child.
 func (t *Tree) goesLeft(n int32, v float64) bool {
-	if v <= t.Threshold[n] {
-		return true
+	if v != v {
+		return t.MissingLeft != nil && t.MissingLeft[n]
 	}
-	return v != v && t.MissingLeft != nil && t.MissingLeft[n]
+	if t.Categories != nil && t.Categories[n] != nil {
+		_, found := slices.BinarySearch(t.Categories[n], int32(v))
+		return found && v == math.Trunc(v)
+	}
+	return v <= t.Threshold[n]
 }
 
 // leaf returns the value of the leaf x falls into.
@@ -248,16 +263,42 @@ type Model struct {
 	// Monotone is the constraint per feature the model was trained with
 	// (see Config.Monotone), nil without one.
 	Monotone []int `json:"monotone,omitempty"`
+	// Categorical lists the categorical features (see Config.Categorical).
+	Categorical []int `json:"categorical,omitempty"`
 
 	// flat holds all trees in a compact form for prediction, built by Fit
 	// and Validate: nodes in preorder, so a left child follows its parent.
 	flat  []flatNode
 	roots []int32
+	// special holds the splits that are not "x ≤ threshold, NaN right"
+	special []specialNode
+}
+
+// specialNode is a split that sends missing values left or splits by a set
+// of categories.
+type specialNode struct {
+	threshold   float64
+	feature     int32
+	missingLeft bool
+	categorical bool
+	cats        [4]uint64 // the codes that go left
+}
+
+// left reports whether the value v goes left.
+func (s *specialNode) left(v float64) bool {
+	switch {
+	case v != v:
+		return s.missingLeft
+	case s.categorical:
+		return v >= 0 && v < 256 && v == math.Trunc(v) && s.cats[int(v)>>6]>>(int(v)&63)&1 != 0
+	}
+	return v <= s.threshold
 }
 
 // flatNode is 16 bytes, four per cache line. For a leaf, feature is -1 and
-// value the leaf value; otherwise value is the threshold. A split that sends
-// missing values left stores -2-feature (below -1).
+// value the leaf value; otherwise value is the threshold. A special split
+// (missing values left, or categories) stores -2-index of its entry in
+// Model.special.
 type flatNode struct {
 	value   float64
 	feature int32
@@ -272,6 +313,7 @@ func (m *Model) compile() {
 	}
 	flat := make([]flatNode, 0, n)
 	roots := make([]int32, len(m.Trees))
+	var special []specialNode
 	var emit func(t *Tree, v int32)
 	emit = func(t *Tree, v int32) {
 		at := len(flat)
@@ -280,8 +322,17 @@ func (m *Model) compile() {
 			return
 		}
 		f := t.Feature[v]
-		if t.MissingLeft != nil && t.MissingLeft[v] {
-			f = -2 - f
+		ml := t.MissingLeft != nil && t.MissingLeft[v]
+		cat := t.Categories != nil && t.Categories[v] != nil
+		if ml || cat {
+			sp := specialNode{threshold: t.Threshold[v], feature: f, missingLeft: ml, categorical: cat}
+			if cat {
+				for _, c := range t.Categories[v] {
+					sp.cats[c>>6] |= 1 << (c & 63)
+				}
+			}
+			f = int32(-2 - len(special))
+			special = append(special, sp)
 		}
 		flat = append(flat, flatNode{value: t.Threshold[v], feature: f})
 		emit(t, t.Left[v])
@@ -292,7 +343,7 @@ func (m *Model) compile() {
 		roots[i] = int32(len(flat))
 		emit(&m.Trees[i], 0)
 	}
-	m.flat, m.roots = flat, roots
+	m.flat, m.roots, m.special = flat, roots, special
 }
 
 // Validate checks the model, e.g. after decoding it.
@@ -317,6 +368,9 @@ func (m *Model) Validate() error {
 		return errors.New("gbdt: invalid inputs, feature names or gain")
 	}
 	if err := m.validateMonotone(); err != nil {
+		return err
+	}
+	if err := m.validateCategorical(); err != nil {
 		return err
 	}
 	switch {
@@ -353,10 +407,37 @@ func (m *Model) validateMonotone() error {
 	return nil
 }
 
+// validateCategorical checks the categorical features and that only they
+// split by categories.
+func (m *Model) validateCategorical() error {
+	if !slices.IsSorted(m.Categorical) || len(slices.Compact(slices.Clone(m.Categorical))) != len(m.Categorical) ||
+		slices.ContainsFunc(m.Categorical, func(j int) bool { return j < 0 || j >= m.Inputs || m.Monotone != nil && m.Monotone[j] != 0 }) {
+		return errors.New("gbdt: invalid categorical features")
+	}
+	for i := range m.Trees {
+		for n, cs := range m.Trees[i].Categories {
+			if cs != nil {
+				if _, ok := slices.BinarySearch(m.Categorical, int(m.Trees[i].Feature[n])); !ok {
+					return fmt.Errorf("gbdt: tree %d node %d splits feature %d by categories, which is not categorical", i, n, m.Trees[i].Feature[n])
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (t *Tree) validate(inputs int) error {
 	n := len(t.Feature)
-	if n == 0 || len(t.Threshold) != n || len(t.Left) != n || len(t.Right) != n || len(t.Value) != n || len(t.Gain) != 0 && len(t.Gain) != n || len(t.Cover) != 0 && len(t.Cover) != n || len(t.MissingLeft) != 0 && len(t.MissingLeft) != n {
+	if n == 0 || len(t.Threshold) != n || len(t.Left) != n || len(t.Right) != n || len(t.Value) != n || len(t.Gain) != 0 && len(t.Gain) != n || len(t.Cover) != 0 && len(t.Cover) != n || len(t.MissingLeft) != 0 && len(t.MissingLeft) != n || len(t.Categories) != 0 && len(t.Categories) != n {
 		return errors.New("arrays of different length")
+	}
+	for i, cs := range t.Categories {
+		if cs == nil {
+			continue
+		}
+		if t.Feature[i] < 0 || len(cs) == 0 || !slices.IsSorted(cs) || slices.ContainsFunc(cs, func(c int32) bool { return c < 0 || c > 254 }) || len(slices.Compact(slices.Clone(cs))) != len(cs) {
+			return fmt.Errorf("node %d has invalid categories", i)
+		}
 	}
 	for _, c := range t.Cover {
 		if !(c >= 0) || math.IsInf(c, 0) {
@@ -410,6 +491,32 @@ func (m *Model) ScoresInto(dst, x []float64) error {
 		return nil
 	}
 	flat := m.flat
+	if len(m.special) > 0 {
+		m.scoresSpecial(dst, x)
+		return nil
+	}
+	for i, root := range m.roots {
+		n := root
+		for {
+			nd := &flat[n]
+			if nd.feature < 0 {
+				dst[i%m.Outputs] += nd.value
+				break
+			}
+			if x[nd.feature] <= nd.value {
+				n++
+			} else {
+				n = nd.right
+			}
+		}
+	}
+	return nil
+}
+
+// scoresSpecial is the loop of ScoresInto for models with special splits;
+// the plain loop stays as fast as it was without them.
+func (m *Model) scoresSpecial(dst, x []float64) {
+	flat, special := m.flat, m.special
 	for i, root := range m.roots {
 		n := root
 		for {
@@ -419,8 +526,7 @@ func (m *Model) ScoresInto(dst, x []float64) error {
 					dst[i%m.Outputs] += nd.value
 					break
 				}
-				// missing values go left
-				if v := x[-2-nd.feature]; v <= nd.value || v != v {
+				if sp := &special[-2-nd.feature]; sp.left(x[sp.feature]) {
 					n++
 				} else {
 					n = nd.right
@@ -434,7 +540,6 @@ func (m *Model) ScoresInto(dst, x []float64) error {
 			}
 		}
 	}
-	return nil
 }
 
 // Predict returns the predicted value of a regression model.
