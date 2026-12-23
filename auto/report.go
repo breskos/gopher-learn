@@ -116,6 +116,9 @@ type Report struct {
 	Calibration *Calibration `json:"calibration,omitempty"`
 	// Threshold is the decision threshold chosen for Config.Threshold.
 	Threshold *ThresholdReport `json:"threshold,omitempty"`
+	// Interval is the 80 % prediction interval of a regression winner and
+	// its coverage on the folds; nil for classification.
+	Interval *IntervalReport `json:"interval,omitempty"`
 	// Duration is the time of the whole of Fit, the final training included.
 	Duration time.Duration `json:"duration"`
 }
@@ -231,6 +234,9 @@ func (r *Report) String() string {
 		} else {
 			fmt.Fprintf(&b, "\ncalibration: %s.\n", c.Status)
 		}
+	}
+	if r.Interval != nil {
+		r.writeInterval(&b)
 	}
 	if t := r.Threshold; t != nil {
 		if t.Status != "" {

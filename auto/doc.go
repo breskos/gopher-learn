@@ -61,7 +61,11 @@ late" does the same.
     linear models), compared on its folds with successive halving. One is
     adopted only if it is more than one standard deviation better and
     keeps the limits and the goal; [Report.Tuning] shows before and after.
- 8. Train the winner on all records and return it.
+ 8. For a regression won by a network or trees, train it with an 80 %
+    prediction interval on the folds and count how often the interval held
+    the target ([Report.Interval]); the final model gets the interval only
+    if that is 70 to 90 % and it keeps the limits.
+ 9. Train the winner on all records and return it.
 
 # Candidates
 
@@ -101,7 +105,7 @@ levels, [Config.Encodings] its encoder and [Config.Ignore] leaves it out; a
 column set this way is not tried otherwise. [Config.Task] and
 [Config.Metric] override the detected task and metric.
 
-# Time order, rare classes and probabilities
+# Time order, rare classes, intervals and probabilities
 
 With exactly one date column (with a day, without gaps), Fit cross-validates
 in time order: every fold trains on the past and is scored on the period
@@ -113,6 +117,9 @@ the Huber loss, as the "+huber" twin. After the choice, Fit calibrates the score
 of a classifier if that lowers the log loss of its out-of-fold predictions
 ([Calibration], [Config.Calibration]), keeping its labels, and with
 [Config.Threshold] chooses a decision threshold on them ([ThresholdReport]).
+A regression model gets an 80 % interval ([IntervalReport]) when it held
+on the folds: in time order, a target that leaves the range of the past
+shows here as a coverage far below 80 %, and the interval is left out.
 
 # The report
 
