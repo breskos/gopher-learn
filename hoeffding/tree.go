@@ -568,27 +568,32 @@ func (t *Tree) predict(x []float64) []float64 {
 // the leaf, with Laplace smoothing.
 func (t *Tree) naiveBayes(l *Leaf, x []float64) []float64 {
 	k := len(t.Config.Labels)
-	logp := make([]float64, k)
+	p := make([]float64, k)
 	total := 0.0
 	for _, w := range l.Classes {
 		total += w
 	}
 	for c := range k {
-		logp[c] = math.Log((l.Classes[c] + 1) / (total + float64(k)))
+		p[c] = (l.Classes[c] + 1) / (total + float64(k))
 	}
+	// products instead of sums of logarithms, rescaled before they
+	// underflow: every factor is at least 1/(weight+bins)
 	for _, h := range l.Hists {
 		b := h.bin(x[h.Feature])
 		bins := float64(h.bins())
+		largest := 0.0
 		for c := range k {
-			logp[c] += math.Log((h.Counts[b*k+c] + 1) / (h.Totals[c] + bins))
+			p[c] *= (h.Counts[b*k+c] + 1) / (h.Totals[c] + bins)
+			largest = math.Max(largest, p[c])
+		}
+		if largest < 1e-150 {
+			for c := range p {
+				p[c] /= largest
+			}
 		}
 	}
-	m := slices.Max(logp)
-	for c := range logp {
-		logp[c] = math.Exp(logp[c] - m)
-	}
-	normalize(logp)
-	return logp
+	normalize(p)
+	return p
 }
 
 func normalize(p []float64) {
