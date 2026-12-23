@@ -140,6 +140,34 @@ func (l levels) Set(s string) error {
 	return nil
 }
 
+// monotone collects -monotone flags of the form income=+1,debt=-1: the
+// direction of every constrained column.
+type monotone map[string]int
+
+func (m monotone) String() string { return "" }
+
+func (m monotone) Set(s string) error {
+	for _, part := range list(s) {
+		name, dir, ok := strings.Cut(part, "=")
+		name = strings.TrimSpace(name)
+		var d int
+		switch strings.TrimSpace(dir) {
+		case "+1", "1", "+", "up":
+			d = 1
+		case "-1", "-", "down":
+			d = -1
+		}
+		if !ok || name == "" || d == 0 {
+			return fmt.Errorf("want column=+1 or column=-1, got %q", part)
+		}
+		if _, dup := m[name]; dup {
+			return fmt.Errorf("the direction of %q given twice", name)
+		}
+		m[name] = d
+	}
+	return nil
+}
+
 // levelsFlag adds the -levels flag to fs.
 func levelsFlag(fs *flag.FlagSet) levels {
 	l := levels{}

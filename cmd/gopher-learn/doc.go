@@ -103,6 +103,10 @@ Flags:
     (comma-separated) and the maximum number of epochs.
   - -trees 500, -depth 6: trees: the maximum number of boosting rounds and
     the maximum depth.
+  - -monotone income=+1,debt=-1: trees: the prediction only rises (+1) or
+    only falls (-1) when the column grows and all others stay, for
+    numeric, duration, boolean and ordinal columns; for regression and two
+    classes (the probability of the second class).
   - -rate 0: the learning rate; 0 uses 0.01 for networks and 0.05 for
     trees.
   - -loss squared|absolute|huber=1: networks for regression: squared error

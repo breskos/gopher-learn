@@ -93,6 +93,8 @@ func train(args []string, stdout, stderr io.Writer) error {
 	interval := fs.Float64("interval", 0, "regression with a network or trees: probability of a prediction interval, e.g. 0.8 for the 10 % and 90 % quantiles; predict then writes the columns low and high; 0 means none")
 	sep := fs.String("comma", ",", "field delimiter of the CSV file")
 	lv := levelsFlag(fs)
+	mono := monotone{}
+	fs.Var(mono, "monotone", "trees: the prediction only rises (+1) or only falls (-1) with a column, e.g. income=+1,debt=-1; for regression and two classes")
 	pos, err := parse(fs, args, 1)
 	if err != nil {
 		return err
@@ -121,12 +123,16 @@ func train(args []string, stdout, stderr io.Writer) error {
 	default:
 		return fmt.Errorf("unknown task %q", *task)
 	}
+	if len(mono) > 0 && *learner != "trees" {
+		return errors.New("-monotone needs -learner trees")
+	}
 	if cfg.Learner, err = model.ParseLearner(*learner); err != nil {
 		return err
 	}
 	switch cfg.Learner {
 	case model.Linear:
 	case model.Trees:
+		cfg.Monotone = mono
 		cfg.Trees = gbdt.Config{Trees: *trees, MaxDepth: *depth, LearningRate: *rate, Seed: *seed}
 		if *rate == 0 {
 			cfg.Trees.LearningRate = 0.05

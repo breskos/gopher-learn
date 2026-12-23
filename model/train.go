@@ -72,6 +72,14 @@ type Config struct {
 	// Linear configures the linear regression of the learner Linear
 	// (task Regression).
 	Linear linear.RegressionConfig
+	// Monotone constrains the predictions of the learner Trees per column:
+	// +1 the prediction never falls when the column grows (all other
+	// columns fixed), -1 it never rises, for example
+	// {"income": +1, "debt": -1} for a credit score. For numeric, duration,
+	// boolean and ordinal columns, regression and two classes (the
+	// probability of the second class). Config.Trees.Monotone is set from
+	// it.
+	Monotone map[string]int
 	// Forest configures the learner Forest; Train sets the task, the
 	// inputs and the labels, zero values mean the defaults of
 	// hoeffding.DefaultForestConfig.
@@ -195,6 +203,9 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 	}
 	if err := checkLoss(cfg); err != nil {
 		return nil, nil, err
+	}
+	if len(cfg.Monotone) > 0 && cfg.Learner != Trees {
+		return nil, nil, fmt.Errorf("model: Monotone needs the learner trees, not %v", cfg.Learner)
 	}
 	rng := cfg.Rand
 	if rng == nil {
@@ -381,6 +392,11 @@ func (m *Model) fitTrees(records []Record, trainIdx, valIdx []int, labels, class
 	if tc.Seed == 0 && cfg.Rand != nil {
 		tc.Seed = cfg.Rand.Uint64()
 	}
+	if len(cfg.Monotone) > 0 {
+		if tc.Monotone, err = m.monotone(cfg.Monotone); err != nil {
+			return err
+		}
+	}
 	if m.Trees, err = gbdt.Fit(train, tc); err != nil {
 		return err
 	}
@@ -412,6 +428,32 @@ func (m *Model) fitLinear(records []Record, idx []int, labels, classes []string,
 	}
 	m.Logistic, err = linear.FitLogistic(train, cfg.Logistic)
 	return err
+}
+
+// monotone turns constraints per column into constraints per feature: on
+// the value of the column, not on its indicator of missing values.
+func (m *Model) monotone(byColumn map[string]int) ([]int, error) {
+	cols, err := m.featureColumns()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]int, len(cols))
+	for name, c := range byColumn {
+		if c != 1 && c != -1 {
+			return nil, fmt.Errorf("model: Monotone of %q is %d, want +1 or -1", name, c)
+		}
+		i := slices.IndexFunc(m.Columns, func(col Column) bool { return col.Name == name })
+		if i < 0 {
+			return nil, fmt.Errorf("model: Monotone names %q, which is not an input column", name)
+		}
+		switch m.Columns[i].Kind {
+		case Numeric, Duration, Boolean, Ordinal:
+		default:
+			return nil, fmt.Errorf("model: Monotone needs a numeric, duration, boolean or ordinal column; %q is %v", name, m.Columns[i].Kind)
+		}
+		out[slices.Index(cols, i)] = c
+	}
+	return out, nil
 }
 
 // fitForest feeds the records to a new forest once, in their order.

@@ -34,6 +34,7 @@ Each round adds a small regression tree that corrects the errors of all trees be
 | `Validation`, `EarlyStopping` | –, 20 | stop when the validation loss has not improved for 20 rounds, keep the best round |
 | `Workers`, `Seed` | all cores, 0 | parallelism, randomness |
 | `Loss`, `Alpha` | `SquaredError`, – | regression: the mean, or with `Quantile` the quantile `Alpha` (default 0.5, the median) |
+| `Monotone` | – | per feature +1, -1 or 0: the score only rises, only falls or is free when the feature grows ([monotone constraints](#monotone-constraints)) |
 
 A good recipe: set a `Validation` set, a small learning rate (0.05) and many trees (1000); early stopping picks the number of trees.
 
@@ -48,6 +49,18 @@ hi, _ := gbdt.Fit(train, gbdt.Config{Loss: gbdt.Quantile, Alpha: 0.9, Validation
 ```
 
 On noise whose spread grows from 0.1 to 1.6, the models with `Alpha` 0.1, 0.5 and 0.9 have 9.2 %, 51.8 % and 90.4 % of new samples below them, and the interval is five times wider where the noise is large. `model.Config.Intervals` trains both bounds next to the trees of a `model.Model` ([Models](model.md#losses-and-intervals)). Classification always uses the log loss.
+
+## Monotone constraints
+
+Some relations are known before the data is seen: more income never lowers a credit score, a longer delay never raises the satisfaction. A model that has learned noise can still break such a rule here and there, and a rule broken for one customer is hard to explain. `Monotone` makes the rule part of the model: per feature +1 (the score never falls when the feature grows and all other features stay), -1 (it never rises) or 0 (free).
+
+```go
+m, _ := gbdt.Fit(train, gbdt.Config{Monotone: []int{+1, -1, 0}}) // income, debt, age
+```
+
+How it works, as in XGBoost and LightGBM: a split on a constrained feature is only taken if the leaf values of its sides are in the right order, and its children inherit bounds: everything below the left side stays below the middle of both values, everything below the right side above it. So no deeper split can turn the order around, every tree is monotone, and so is their sum. The score of regression (also with `Quantile`) and the log odds of two classes are constrained, so the probability of the second class is monotone too; several classes have no single score and are refused. The guarantee holds on every input, not only on the training data: the tests walk a grid over each constrained feature from hundreds of points, also for models saved as JSON and exported to ONNX.
+
+The cost is small where the rule is true. On a wavy relation with noise, R² goes from 0.9856 to 0.9829 and the accuracy of two classes from 0.958 to 0.957. On the wine quality data of gopher-learn-data (with the column names of the UCI description as a header), with `alcohol` +1 and `volatile_acidity` -1, R² goes from 0.445 to 0.442 (red) and 0.445 to 0.437 (white), mean of three seeds. `model.Config.Monotone` sets the constraints by column name ([Models](model.md#monotone-constraints)), `gopher-learn train -monotone income=+1,debt=-1` on the command line.
 
 ## Explaining a prediction
 

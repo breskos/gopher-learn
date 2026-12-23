@@ -58,6 +58,12 @@ type Config struct {
 	// Alpha is the level of Loss Quantile, in (0, 1). Default 0.5, the
 	// median.
 	Alpha float64
+	// Monotone constrains the score per feature: +1 never falls when the
+	// feature grows (all other features fixed), -1 never rises, 0 is free.
+	// Nil or empty leaves every feature free. The length must be the number
+	// of inputs. For regression and two classes (the log odds); several
+	// classes have no single score to constrain.
+	Monotone []int
 }
 
 // Loss is the loss a regression model learns.
@@ -139,6 +145,8 @@ func (c Config) validate() error {
 		return fmt.Errorf("gbdt: Alpha %v must be in (0, 1)", c.Alpha)
 	case c.Loss == SquaredError && c.Alpha != 0:
 		return errors.New("gbdt: Alpha needs Loss Quantile")
+	case slices.ContainsFunc(c.Monotone, func(v int) bool { return v < -1 || v > 1 }):
+		return errors.New("gbdt: Monotone holds -1, 0 or +1 per feature")
 	}
 	return nil
 }
@@ -221,6 +229,9 @@ type Model struct {
 	// level (see Config.Loss); empty for squared error.
 	Loss  Loss    `json:"loss,omitempty"`
 	Alpha float64 `json:"alpha,omitempty"`
+	// Monotone is the constraint per feature the model was trained with
+	// (see Config.Monotone), nil without one.
+	Monotone []int `json:"monotone,omitempty"`
 
 	// flat holds all trees in a compact form for prediction, built by Fit
 	// and Validate: nodes in preorder, so a left child follows its parent.
@@ -284,6 +295,9 @@ func (m *Model) Validate() error {
 	if m.Inputs < 1 || len(m.Features) > 0 && len(m.Features) != m.Inputs || len(m.Gain) != m.Inputs {
 		return errors.New("gbdt: invalid inputs, feature names or gain")
 	}
+	if err := m.validateMonotone(); err != nil {
+		return err
+	}
 	switch {
 	case m.Loss == SquaredError && m.Alpha != 0, m.Loss == Quantile && (m.Task != nn.Regression || !(m.Alpha > 0 && m.Alpha < 1)), m.Loss != SquaredError && m.Loss != Quantile:
 		return fmt.Errorf("gbdt: invalid loss %v with alpha %v", m.Loss, m.Alpha)
@@ -308,6 +322,16 @@ func (m *Model) Validate() error {
 // validate checks that the tree is a proper binary tree: every node except
 // the root has exactly one parent, children come after their parent (so
 // there are no cycles), and all values are finite.
+func (m *Model) validateMonotone() error {
+	if m.Monotone == nil {
+		return nil
+	}
+	if len(m.Monotone) != m.Inputs || m.Outputs != 1 || slices.ContainsFunc(m.Monotone, func(v int) bool { return v < -1 || v > 1 }) {
+		return errors.New("gbdt: invalid monotone constraints")
+	}
+	return nil
+}
+
 func (t *Tree) validate(inputs int) error {
 	n := len(t.Feature)
 	if n == 0 || len(t.Threshold) != n || len(t.Left) != n || len(t.Right) != n || len(t.Value) != n || len(t.Gain) != 0 && len(t.Gain) != n || len(t.Cover) != 0 && len(t.Cover) != n {

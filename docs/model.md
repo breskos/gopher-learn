@@ -38,6 +38,20 @@ if err := persist.SaveModel("model.json", m); err != nil {
 3. **Fit the preprocessing on the training part only:** an encoder per categorical column (the `encoders` package picks tags, dictionary, split dictionary or n-grams from the data, or use `Config.Encodings`) and a scaler for the numeric features (`Config.Scale`, default `learn.Standardize`; `Config.NoScaling` turns it off). Regression targets are standardized as well.
 4. **Train** a network with `nn.Fit`: one hidden layer of 32 neurons by default (`Config.Hidden`), Softmax output for classification, Linear output for regression, Adam, and early stopping with a patience of 10 epochs that keeps the weights of the best epoch. `Config.Fit` passes every other `nn.FitConfig` option through.
 
+### Monotone constraints
+
+With trees, `Config.Monotone` names the columns the prediction may only rise (+1) or only fall (-1) with:
+
+```go
+m, _, err := model.Train(ctx, records, model.Config{
+	Target:   "approved",
+	Learner:  model.Trees,
+	Monotone: map[string]int{"income": +1, "debt": -1, "rating": +1},
+})
+```
+
+Numeric, duration, boolean and ordinal columns can be constrained; a formatted number such as `52 000 €` and an ordinal such as `low/medium/high` work as their values. With `Impute`, the indicator of a missing value stays free. The interval trees of `Config.Intervals` get the same constraints. On loans whose approval rises with income and rating and falls with debt, the accuracy goes from 0.917 to 0.913, and no record with a higher income gets a lower probability. The method and more measurements are in [gbdt](gbdt.md#monotone-constraints).
+
 ### Trees instead of a network
 
 `Config.Learner: model.Trees` trains [gradient-boosted trees](gbdt.md) in step 4 instead of a network. Categorical columns are encoded as before, but numeric columns and the target are not scaled, because trees don't need it. `Config.Trees` passes the `gbdt.Config` options through, and the validation records stop the training early. On tabular data, trees are usually the stronger and faster choice; `model.ParseLearner("trees")` reads the choice from a flag or a config file.

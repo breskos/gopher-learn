@@ -833,3 +833,18 @@ func TestServeForest(t *testing.T) {
 		t.Errorf("export of a forest: %v %s", err, out)
 	}
 }
+
+func TestMonotoneFlag(t *testing.T) {
+	m := monotone{}
+	if err := m.Set("income=+1, debt=-1"); err != nil || m["income"] != 1 || m["debt"] != -1 {
+		t.Fatalf("%v %v", m, err)
+	}
+	if err := m.Set("age=up"); err != nil || m["age"] != 1 {
+		t.Fatalf("%v %v", m, err)
+	}
+	for _, bad := range []string{"income=+1", "x=0", "=1", "y"} {
+		if err := m.Set(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

@@ -49,6 +49,15 @@ func Fit(set *learn.Set, cfg Config) (*Model, error) {
 	default:
 		return nil, fmt.Errorf("gbdt: invalid task %v", set.Task)
 	}
+	if slices.ContainsFunc(cfg.Monotone, func(v int) bool { return v != 0 }) {
+		switch {
+		case len(cfg.Monotone) != d:
+			return nil, fmt.Errorf("gbdt: Monotone has %d values for %d inputs", len(cfg.Monotone), d)
+		case m.Outputs > 1:
+			return nil, errors.New("gbdt: Monotone needs regression or two classes")
+		}
+		m.Monotone = slices.Clone(cfg.Monotone)
+	}
 	if v := cfg.Validation; v != nil {
 		if v.Task != set.Task || v.Len() == 0 || v.InputSize() != d {
 			return nil, errors.New("gbdt: validation set must have the task and inputs of the training set")
@@ -574,6 +583,57 @@ type split struct {
 	bin     int
 	// gl and hl are the gradient and Hessian sums of the left side
 	gl, hl float64
+	// wl and wr are the leaf values of both sides within the bounds of
+	// the node (with monotone constraints)
+	wl, wr float64
+}
+
+// bounds are the lowest and highest leaf value a node may have, before
+// the learning rate; monotone constraints narrow them.
+type bounds struct{ lo, hi float64 }
+
+var free = bounds{math.Inf(-1), math.Inf(1)}
+
+func (b bounds) clip(w float64) float64 { return math.Max(b.lo, math.Min(b.hi, w)) }
+
+// bestMonotone finds the best split whose leaf values respect the bounds
+// of the node and the monotone constraints. The gain is that of the
+// clipped values: the reduction of G·w + (H+λ)·w²/2.
+func (t *trainer) bestMonotone(h []bucket, G, H float64, n int, b bounds) split {
+	lambda := t.cfg.L2
+	score := func(g, h, w float64) float64 { return -(2*g*w + (h+lambda)*w*w) }
+	weight := func(g, h float64) float64 { return b.clip(-g / (h + lambda)) }
+	parent := score(G, H, weight(G, H))
+	var s split
+	for _, j := range t.cols {
+		var gl, hl float64
+		nl := 0
+		bins := len(t.data.edges[j]) + 1
+		c := t.m.Monotone[j]
+		for bin := range bins - 1 {
+			x := h[t.off[j]+bin]
+			gl, hl, nl = gl+x.g, hl+x.h, nl+x.n
+			if nl < t.cfg.MinLeaf || hl < t.cfg.MinHessian {
+				continue
+			}
+			nr, hr := n-nl, H-hl
+			if nr < t.cfg.MinLeaf {
+				break
+			}
+			if hr < t.cfg.MinHessian {
+				continue
+			}
+			wl, wr := weight(gl, hl), weight(G-gl, hr)
+			if c > 0 && wl > wr || c < 0 && wl < wr {
+				continue
+			}
+			gain := score(gl, hl, wl) + score(G-gl, hr, wr) - parent
+			if gain > s.gain && gain > t.cfg.MinGain {
+				s = split{gain, j, bin, gl, hl, wl, wr}
+			}
+		}
+	}
+	return s
 }
 
 // best finds the split with the largest gain, or gain 0 if there is none.
@@ -601,7 +661,7 @@ func (t *trainer) best(h []bucket, G, H float64, n int) split {
 			}
 			gain := score(gl, hl) + score(G-gl, hr) - parent
 			if gain > s.gain && gain > t.cfg.MinGain {
-				s = split{gain, j, b, gl, hl}
+				s = split{gain: gain, feature: j, bin: b, gl: gl, hl: hl}
 			}
 		}
 	}
@@ -621,7 +681,7 @@ func (t *trainer) grow(idx []int32) *Tree {
 	if t.splittable(len(idx), 0) {
 		h = t.buildHist(idx)
 	}
-	t.node(idx, h, G, H, 0)
+	t.node(idx, h, G, H, 0, free)
 	return t.tree
 }
 
@@ -634,7 +694,7 @@ func (t *trainer) splittable(n, depth int) bool {
 // node adds a node for the samples idx with histogram h (nil if the node
 // cannot be split) and returns its index. It releases h. Nodes are added
 // in preorder, so a left child always follows its parent.
-func (t *trainer) node(idx []int32, h []bucket, G, H float64, depth int) int32 {
+func (t *trainer) node(idx []int32, h []bucket, G, H float64, depth int, b bounds) int32 {
 	tr := t.tree
 	id := int32(len(tr.Feature))
 	tr.Feature = append(tr.Feature, -1)
@@ -644,15 +704,19 @@ func (t *trainer) node(idx []int32, h []bucket, G, H float64, depth int) int32 {
 	tr.Gain = append(tr.Gain, 0)
 	tr.Cover = append(tr.Cover, t.cover(idx))
 	t.splitBin = append(t.splitBin, 0)
-	value := -G / (H + t.cfg.L2) * t.cfg.LearningRate
+	value := b.clip(-G/(H+t.cfg.L2)) * t.cfg.LearningRate
 	tr.Value = append(tr.Value, value)
 	var s split
 	if h != nil {
-		s = t.best(h, G, H, len(idx))
+		if t.m.Monotone != nil {
+			s = t.bestMonotone(h, G, H, len(idx), b)
+		} else {
+			s = t.best(h, G, H, len(idx))
+		}
 	}
 	if s.gain <= 0 {
 		if t.cfg.Loss == Quantile {
-			value = t.quantile(idx, t.cur) * t.cfg.LearningRate
+			value = b.clip(t.quantile(idx, t.cur)) * t.cfg.LearningRate
 			tr.Value[id] = value
 		}
 		t.release(h)
@@ -705,8 +769,19 @@ func (t *trainer) node(idx []int32, h []bucket, G, H float64, depth int) int32 {
 		}
 	}
 	t.release(h)
-	tr.Left[id] = t.node(left, hLeft, gl, hl, depth+1)
-	tr.Right[id] = t.node(rightIdx, hRight, G-gl, H-hl, depth+1)
+	// a constrained split divides the range of values between its sides
+	bl, br := b, b
+	if t.m.Monotone != nil {
+		mid := (s.wl + s.wr) / 2
+		switch t.m.Monotone[s.feature] {
+		case 1:
+			bl.hi, br.lo = mid, mid
+		case -1:
+			bl.lo, br.hi = mid, mid
+		}
+	}
+	tr.Left[id] = t.node(left, hLeft, gl, hl, depth+1, bl)
+	tr.Right[id] = t.node(rightIdx, hRight, G-gl, H-hl, depth+1, br)
 	return id
 }
 

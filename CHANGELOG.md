@@ -12,7 +12,10 @@ All notable changes to this project will be documented in this file.
 - **Example [onnx-import](examples/onnx-import):** reads an ONNX model, predicts like the original on 1,000 new records, explains after `SetBackground` and saves as JSON; `-model` reads your own file.
 - **ONNX import of `TreeEnsemble`** (`ai.onnx.ml` opset 5), the tree operator of ONNX 1.16 and later that replaces `TreeEnsembleRegressor` and `TreeEnsembleClassifier`: regressors (`SUM`, `AVERAGE`), binary classifiers (`LOGISTIC`) and multi-class classifiers (`SOFTMAX`), with float or double thresholds and the same float32 semantics at the thresholds.
 
+- **Monotone constraints for gradient-boosted trees:** `gbdt.Config.Monotone` (+1, -1 or 0 per feature), `model.Config.Monotone` (per column name), `gopher-learn train -monotone income=+1,debt=-1`. Splits respect the order of their leaf values and pass bounds to their children, so the prediction is monotone on every input, also after saving and the ONNX export. Regression, quantiles, intervals and two classes.
+
 ### Changed
+- `gbdt.Config` holds a slice now (`Monotone`), so it can no longer be compared with `==` or used as a map key.
 - ONNX export of a forest fails with a clear message; `onnx.Model` refuses it instead of panicking.
 
 ## [0.15.1] 2026-12-23
