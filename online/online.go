@@ -259,7 +259,9 @@ func (o *Online) hotShots(sample *learn.Sample) error {
 // Iterate retrains the network with nn.Fit on a random split of the
 // collected data, keeps the weights of the epoch with the lowest loss on the
 // remaining samples and returns its score on them: the macro F1 score for
-// classification, the ratio of correct predictions for regression.
+// classification, the ratio of correct predictions for regression. A loss
+// that is not finite from the first epoch on is an error wrapping
+// nn.ErrNonFinite.
 func (o *Online) Iterate(ctx context.Context) (float64, error) {
 	if o.Data.Len() < o.Config.MinimumDataPoints {
 		return 0, ErrNotEnoughData
@@ -276,14 +278,19 @@ func (o *Online) Iterate(ctx context.Context) (float64, error) {
 		optimizer = o.Config.Optimizer()
 	}
 	// The held-out part selects the best epoch; its weights are kept.
-	if _, err := nn.Fit(ctx, o.Network, training.Data(), testing.Data(), nn.FitConfig{
+	h, err := nn.Fit(ctx, o.Network, training.Data(), testing.Data(), nn.FitConfig{
 		Epochs:       epochs,
 		BatchSize:    max(o.Config.BatchSize, 1),
 		Optimizer:    optimizer,
 		LearningRate: lr,
 		Rand:         rng,
-	}); err != nil {
+	})
+	if err != nil {
 		return 0, err
+	}
+	if h.Stop == nn.StopDiverged && h.BestEpoch == 0 && len(h.Epochs) == 1 {
+		// not one epoch with a finite loss: the network is no better than before
+		return 0, fmt.Errorf("online: %w: the loss diverged in the first epoch", nn.ErrNonFinite)
 	}
 	eval, err := evaluation.Evaluate(o.Network, testing, o.Config.RegressionThreshold)
 	if err != nil {

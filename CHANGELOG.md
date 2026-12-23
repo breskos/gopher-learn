@@ -29,6 +29,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - `nn.EpochStats.Epoch` was documented as counting from 1; it counts from 0, as `Schedule` and `History.BestEpoch` (`Epochs[BestEpoch]`). The documentation now says so; the behaviour is unchanged.
+- `online.Online.Iterate` returned a score for a network whose loss was not finite from the first epoch on (a NaN weight, for example), as if it had trained. It now returns an error that wraps `nn.ErrNonFinite`.
 
 ### Changed
 - Three tests no longer assume more than one thread or file permissions, so they pass in WebAssembly too.

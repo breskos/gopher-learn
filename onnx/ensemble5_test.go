@@ -2,6 +2,7 @@ package onnx
 
 import (
 	"errors"
+	"math"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -233,11 +234,86 @@ func TestReadTreeEnsemble5Unsupported(t *testing.T) {
 		ts["nodes_modes"] = b
 		return a
 	}
+	length := func(a []attr, name string) int {
+		for _, x := range a {
+			if x.name == name {
+				return len(x.ints)
+			}
+		}
+		return 0
+	}
+	// setAll sets every value of an integer attribute
+	setAll := func(name string, v int64) func(map[string]buf, []attr) []attr {
+		return func(_ map[string]buf, a []attr) []attr {
+			for i := range a {
+				if a[i].name == name {
+					a[i].ints = slices.Repeat([]int64{v}, len(a[i].ints))
+				}
+			}
+			return a
+		}
+	}
+	both := func(fs ...func(map[string]buf, []attr) []attr) func(map[string]buf, []attr) []attr {
+		return func(ts map[string]buf, a []attr) []attr {
+			for _, f := range fs {
+				a = f(ts, a)
+			}
+			return a
+		}
+	}
+	// setTensor sets every value of a float tensor; the length is that of
+	// the integer attribute of the same items
+	setTensor := func(name, items string, v float64) func(map[string]buf, []attr) []attr {
+		return func(ts map[string]buf, a []attr) []attr {
+			n := length(a, items)
+			var b buf
+			b.packedInts(1, []int64{int64(n)})
+			b.int(2, typeFloat)
+			b.packedFloats(4, slices.Repeat([]float32{float32(v)}, n))
+			ts[name] = b
+			return a
+		}
+	}
+	strings8 := func(ts map[string]buf, a []attr) []attr {
+		var b buf
+		b.packedInts(1, []int64{1})
+		b.int(2, 8) // STRING
+		ts["nodes_modes"] = b
+		return a
+	}
 	for _, c := range []struct {
 		name, want string
 		file       []byte
 	}{
 		{"member", "BRANCH_MEMBER", write(nil, member)},
+		{"no nodes", "no nodes", write(nil, setInts("nodes_featureids", nil))},
+		{"targets", "leaf_targetids and leaf_weights", write(nil, setInts("leaf_targetids", []int64{0}))},
+		{"n_targets", "has 0 targets", write(nil, func(_ map[string]buf, a []attr) []attr {
+			for i := range a {
+				if a[i].name == "n_targets" {
+					a[i].i = 0
+				}
+			}
+			return a
+		})},
+		{"feature", "splits on feature -1", write(nil, setAll("nodes_featureids", -1))},
+		{"threshold", "threshold NaN", write(nil, setTensor("nodes_splits", "nodes_featureids", math.NaN()))},
+		{"leaf target", "is for target 3 of 1", write(nil, setAll("leaf_targetids", 3))},
+		{"leaf weight", "leaf weight +Inf", write(nil, setTensor("leaf_weights", "leaf_targetids", math.Inf(1)))},
+		{"missing leaf", "missing leaf 999", write(nil, both(setAll("nodes_truenodeids", 999), setAll("nodes_trueleafs", 1)))},
+		{"missing node", "missing node 999", write(nil, both(setAll("nodes_falsenodeids", 999), setAll("nodes_falseleafs", 0)))},
+		// node 0 goes to leaf 0 and node 1, which goes to leaf 0 too
+		{"leaf twice", "reaches leaf 0 twice", write(nil, both(setAll("nodes_truenodeids", 0), setAll("nodes_trueleafs", 1),
+			setAll("nodes_falsenodeids", 1), setAll("nodes_falseleafs", 1),
+			func(_ map[string]buf, a []attr) []attr {
+				for i := range a {
+					if a[i].name == "nodes_falseleafs" {
+						a[i].ints[0] = 0
+					}
+				}
+				return a
+			}, setInts("tree_roots", []int64{0})))},
+		{"mode tensor", "nodes_modes", write(nil, strings8)},
 		{"max", "aggregates with MAX", write([]attr{ai("aggregate_function", 3)}, nil)},
 		{"probit", "post_transform 4", write([]attr{ai("post_transform", 4)}, nil)},
 		{"softmax one score", "post_transform 1 for 1 scores", write([]attr{ai("post_transform", 1)}, nil)},
