@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("{\"tAsk\":\"regression\",\"inputs\":2,\"outputs\":1,\"trees\":[{\"CAtegories\":[[]]}],\"gAin\":[0,0]}")
+float64(12)
+float64(0.5)

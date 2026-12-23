@@ -370,9 +370,6 @@ func (m *Model) Validate() error {
 	if err := m.validateMonotone(); err != nil {
 		return err
 	}
-	if err := m.validateCategorical(); err != nil {
-		return err
-	}
 	switch {
 	case m.Loss == SquaredError && m.Alpha != 0, m.Loss == Quantile && (m.Task != nn.Regression || !(m.Alpha > 0 && m.Alpha < 1)), m.Loss != SquaredError && m.Loss != Quantile:
 		return fmt.Errorf("gbdt: invalid loss %v with alpha %v", m.Loss, m.Alpha)
@@ -390,13 +387,15 @@ func (m *Model) Validate() error {
 			return fmt.Errorf("gbdt: tree %d: %w", i, err)
 		}
 	}
+	// after the trees: it reads their nodes
+	if err := m.validateCategorical(); err != nil {
+		return err
+	}
 	m.compile()
 	return nil
 }
 
-// validate checks that the tree is a proper binary tree: every node except
-// the root has exactly one parent, children come after their parent (so
-// there are no cycles), and all values are finite.
+// validateMonotone checks the monotone constraints.
 func (m *Model) validateMonotone() error {
 	if m.Monotone == nil {
 		return nil
@@ -426,7 +425,17 @@ func (m *Model) validateCategorical() error {
 	return nil
 }
 
+// validate checks that the tree is a proper binary tree: every node except
+// the root has exactly one parent, children come after their parent (so
+// there are no cycles), and all values are finite.
 func (t *Tree) validate(inputs int) error {
+	// an empty list read from a file means none: nil, as the code expects
+	if len(t.MissingLeft) == 0 {
+		t.MissingLeft = nil
+	}
+	if len(t.Categories) == 0 {
+		t.Categories = nil
+	}
 	n := len(t.Feature)
 	if n == 0 || len(t.Threshold) != n || len(t.Left) != n || len(t.Right) != n || len(t.Value) != n || len(t.Gain) != 0 && len(t.Gain) != n || len(t.Cover) != 0 && len(t.Cover) != n || len(t.MissingLeft) != 0 && len(t.MissingLeft) != n || len(t.Categories) != 0 && len(t.Categories) != n {
 		return errors.New("arrays of different length")
