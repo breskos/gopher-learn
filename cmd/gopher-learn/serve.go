@@ -2,12 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/breskos/gopher-learn/anomaly"
@@ -22,6 +28,7 @@ func serve(args []string, stdout, stderr io.Writer) error {
 	addr := fs.String("addr", ":8080", "address to listen on")
 	learn := fs.Bool("learn", false, "keep learning from feedback (POST /feedback); needs a network model")
 	save := fs.String("save", "", "with -learn: file to write every new version of the model to")
+	state := fs.String("state", "", "with -learn: file that keeps the predictions waiting for feedback, the replay buffer and the holdout set across restarts; read at the start if it exists, written every 30 s, after every new version and when the server stops")
 	holdout := fs.Int("holdout", 500, "with -learn: size of the rolling holdout set that guards each new version")
 	anomalies := fs.Float64("anomaly", 0, "score every record for anomalies and flag the most unusual share of them, e.g. 0.01; the answer gets \"anomaly\" (0 to 1) and \"anomalous\" once 256 records have been seen; 0 means off")
 	pos, err := parse(fs, args, 1)
@@ -32,13 +39,38 @@ func serve(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	h, err := newServer(m, options{learn: *learn, save: *save, holdout: *holdout, anomaly: *anomalies}, slog.New(slog.NewTextHandler(stderr, nil)))
+	logger := slog.New(slog.NewTextHandler(stderr, nil))
+	h, err := newServer(m, options{learn: *learn, save: *save, state: *state, holdout: *holdout, anomaly: *anomalies}, logger)
 	if err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(stdout, "serving %s (%v, target %q) on %s\n", pos[0], m.Task, m.Target, *addr)
+	if h.restored != "" {
+		_, _ = fmt.Fprintln(stdout, h.restored)
+	}
 	srv := &http.Server{Addr: *addr, Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second}
-	return srv.ListenAndServe()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- srv.ListenAndServe() }()
+	tick := time.NewTicker(30 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-done:
+			return err
+		case <-tick.C:
+			h.saveState()
+		case <-ctx.Done():
+			// stop taking requests, let the running ones finish, keep the state
+			shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err := srv.Shutdown(shut)
+			cancel()
+			h.saveState()
+			_, _ = fmt.Fprintln(stdout, "stopped")
+			return err
+		}
+	}
 }
 
 // server answers predictions for raw records and, with a service, learns
@@ -47,18 +79,63 @@ type server struct {
 	m   *model.Model
 	svc *service.Service
 	det *anomaly.Detector // with -learn the service scores with it
+	mux *http.ServeMux
+
+	state    string     // -state: the file of the service state
+	smu      sync.Mutex // one write of the state at a time
+	logger   *slog.Logger
+	restored string // what was read from the state file at the start
+}
+
+func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
+
+// saveState writes the service state to the -state file, through a
+// temporary file so that a crash never leaves half a file.
+func (s *server) saveState() {
+	if s.svc == nil || s.state == "" {
+		return
+	}
+	s.smu.Lock()
+	defer s.smu.Unlock()
+	if err := writeAtomic(s.state, s.svc.WriteState); err != nil {
+		s.logger.Error("saving the state failed", "error", err)
+	}
+}
+
+// writeAtomic writes a file with write, through a temporary file in the
+// same folder that is renamed when it is complete.
+func writeAtomic(path string, write func(io.Writer) error) error {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if err := write(f); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // options are the flags of serve.
 type options struct {
 	learn   bool
 	save    string
+	state   string
 	holdout int
 	anomaly float64 // the share of anomalies, 0 for none
 }
 
-func newServer(m *model.Model, o options, logger *slog.Logger) (http.Handler, error) {
-	s := &server{m: m}
+func newServer(m *model.Model, o options, logger *slog.Logger) (*server, error) {
+	s := &server{m: m, state: o.state, logger: logger}
+	if o.state != "" && !o.learn {
+		return nil, errors.New("-state needs -learn: only a learning server has a state")
+	}
 	var det *anomaly.Detector
 	if o.anomaly != 0 {
 		if m.Ensemble != nil {
@@ -90,13 +167,32 @@ func newServer(m *model.Model, o options, logger *slog.Logger) (http.Handler, er
 		cfg.Anomaly = det
 		cfg.Holdout = holdout
 		cfg.Logger = logger
-		if save != "" {
+		if save != "" || o.state != "" {
 			cfg.OnPublish = func(v service.Version) {
-				c := *m
-				c.Network = v.Network
-				if err := persist.SaveModel(save, &c); err != nil {
-					logger.Error("saving the model failed", "error", err)
+				if save != "" {
+					c := *m
+					c.Network = v.Network
+					if err := writeAtomic(save, func(w io.Writer) error { return persist.WriteModel(w, &c) }); err != nil {
+						logger.Error("saving the model failed", "error", err)
+					}
 				}
+				// OnPublish runs inside an update, which State waits for
+				go s.saveState()
+			}
+		}
+		if o.state != "" {
+			f, err := os.Open(o.state)
+			switch {
+			case err == nil:
+				st, rerr := service.ReadState(f)
+				_ = f.Close()
+				if rerr != nil {
+					return nil, fmt.Errorf("%s: %w", o.state, rerr)
+				}
+				cfg.State = st
+				s.restored = fmt.Sprintf("state of %s: %d predictions waiting for feedback, %d samples to replay, %d in the holdout set", o.state, len(st.Pending), len(st.Replay), len(st.Holdout))
+			case !errors.Is(err, os.ErrNotExist):
+				return nil, err
 			}
 		}
 		var err error
@@ -105,6 +201,7 @@ func newServer(m *model.Model, o options, logger *slog.Logger) (http.Handler, er
 		}
 	}
 	mux := http.NewServeMux()
+	s.mux = mux
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		reply(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
@@ -115,7 +212,7 @@ func newServer(m *model.Model, o options, logger *slog.Logger) (http.Handler, er
 		mux.HandleFunc("POST /feedback", s.feedback)
 		mux.HandleFunc("GET /stats", func(w http.ResponseWriter, _ *http.Request) { reply(w, http.StatusOK, s.svc.Stats()) })
 	}
-	return mux, nil
+	return s, nil
 }
 
 func (s *server) info(w http.ResponseWriter, _ *http.Request) {

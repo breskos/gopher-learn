@@ -381,6 +381,12 @@ Flags:
     guards every new version.
   - -save live.json: with -learn, write every new version to this file, so
     a restarted server continues with what it learned.
+  - -state state.json: with -learn, keep the predictions that wait for
+    feedback, the replay buffer and the holdout set in this file: read at
+    the start if it exists, written every 30 seconds, after every new
+    version and when the server stops (Ctrl-C or SIGTERM). With -save,
+    "serve live.json -learn -save live.json -state state.json" takes
+    feedback for predictions it made before a restart.
   - -anomaly 0.01: score every record for anomalies and flag about this
     share of them as anomalous; 0 (the default) means off.
 

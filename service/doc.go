@@ -54,7 +54,10 @@ last [Config.History] versions; [Service.Rollback] returns to the previous one
 by hand. With [Config.SnapshotDir], every published version is saved as a
 file; [Config.SnapshotOptimizer] (off by default) saves the state of a
 built-in optimizer such as Adam with it, and after a restart [Config.Resume]
-lets the shadow network go on with it. [Config.OnPublish],
+lets the shadow network go on with it. [Service.WriteState] saves the
+predictions that wait for feedback, the replay buffer and the holdout set,
+and [Config.State] restores them, so feedback for events of before a
+restart is not lost. [Config.OnPublish],
 [Config.OnRollback] and [Config.OnDrift] report what happened, and
 [Service.Stats] counts it.
 

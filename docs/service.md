@@ -143,6 +143,19 @@ s, err := service.New(net, nn.Classification, cfg)
 
 Optimizers of your own have no saved state; their snapshots hold the network only.
 
+`WriteState` saves what the service holds besides its networks: the predictions that wait for feedback, the samples of the replay buffer and of the holdout set, the counter of the event IDs and the value range of the outlier filter, as JSON. `Config.State` restores it, with the live network of that time, so feedback for events of before a restart is accepted, corrections still reach the replayed samples, the guardrail keeps its holdout set and the outlier filter needs no new warm-up:
+
+```go
+f, _ := os.Create("state.json")
+_ = s.WriteState(f) // when the process stops, and every few seconds
+// after the restart
+st, _ := service.ReadState(file)
+cfg.State = st
+s, err := service.New(net, nn.Classification, cfg) // the live network of that time
+```
+
+Expired events are dropped, buffers smaller than the state keep its newest entries. The versions, the drift detectors, the prequential evaluation and `Stats` start anew. `gopher-learn serve -learn -state state.json` writes the state every 30 seconds, after every new version and when it stops.
+
 How much it helps depends on the optimizer. With SGD, the default, there is nothing to resume. With Adam, the shadow network does not jump after a restart, but the guardrail keeps such a jump from going live anyway: on a regression stream restarted after 1,500 feedbacks, the live network was equally good after 4,000 more with and without `Resume` at a learning rate of 0.003, and 3 to 6 % better with it at 0.01 (RMSE 0.062–0.065 against 0.066–0.067). SGD at 0.05 learned faster than both (0.057–0.060) with far fewer rollbacks, which is why it is the default.
 
 On the event logs of gopher-learn-data (`service/deliveries.csv` and `service/offers.csv`, replayed as in the [example](../examples/online-service), restarted from the last snapshot at event 24,000, where the drift begins, or 28,000), Adam with `Resume` and with a new optimizer ended within 0.3 % of each other: an MAE of 2.65 against 2.65 minutes and 2.73 against 2.72 for deliveries, an accuracy of 94.5 % against 94.2 % and 94.4 % against 94.3 % for offers, at learning rates of 0.003 and 0.01. `Resume` saved a few rollbacks (26 against 31 and 50 against 58 for deliveries, 0 against 1 and 1 against 2 for offers). SGD at 0.05 was as good (2.63 minutes, 94.5 %). Use `Resume` when you train the service with Adam or Momentum; the saved state is the more important part when you train networks yourself (see [saving the optimizer](gradients.md#saving-the-optimizer)).
@@ -187,6 +200,7 @@ With such a small network, the lock that parks the input dominates, so parallel 
 | `PendingTTL`, `PendingSize` | 24 h, 100,000 | ID store |
 | `ReplaySize`, `ReplayBatch` | 5000, 15 | replay buffer, samples per update (−1: off) |
 | `LearningRate`, `Steps`, `Optimizer`, `Resume` | 0.05, 1, SGD, – | online update, optimizer after a restart |
+| `State` | – | pending events, replay buffer and holdout set after a restart (`WriteState`, `ReadState`) |
 | `ClipNorm` | 1 | gradient clipping (−1: off) |
 | `Drift`, `DriftDelta`, `DriftCooldown` | ADWIN, 0.002, 200 | drift detection |
 | `DriftBoost`, `DriftBoostUpdates` | 3, 200 | learning rate after a drift |
@@ -206,6 +220,6 @@ Zero values select the defaults, so `service.Config{}` works.
 
 ## Limits
 
-- The state of the service (pending predictions, replay buffer, statistics) lives in memory. Snapshots save the published networks (and with `SnapshotOptimizer` the state of their optimizer), not the pending events or the replay buffer; after a restart, feedback for old IDs returns `ErrUnknownEvent`.
+- The state of the service lives in memory. Snapshots save the published networks (and with `SnapshotOptimizer` the state of their optimizer); `WriteState` saves the pending events, the replay buffer and the holdout set, which `Config.State` restores. Without it, feedback for IDs of before a restart returns `ErrUnknownEvent`. Feedback between the last `WriteState` and a crash is lost.
 - Feedback is supervised: it must be the true label or value. For bandit problems where only a reward for the chosen action is known, map the reward to a label yourself (e.g. "the shown action was right / wrong") and use `Epsilon` to keep exploring.
 - One service trains on one goroutine at a time. Feedback is serialized; at about 6 µs per update for small networks, that is well above 100,000 feedbacks per second.

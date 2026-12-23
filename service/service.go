@@ -74,6 +74,11 @@ type Config struct {
 	// so training goes on where it stopped. After a rollback the shadow
 	// network starts with a new optimizer again.
 	Resume nn.Optimizer
+	// State, if set, is the state a service saved with WriteState before a
+	// restart: the predictions that wait for feedback, the replay buffer,
+	// the holdout set and the event counter (see State). Start the service
+	// with the live network of that time.
+	State *State
 	// ClipNorm bounds the L2 norm of the mean gradient of each step, so the
 	// weights change by at most LearningRate·ClipNorm per SGD step.
 	// Default 1; negative turns clipping off.
@@ -494,6 +499,11 @@ func New(net *nn.Network, task nn.Task, cfg Config) (*Service, error) {
 	}
 	if s.prequent, err = evaluation.NewPrequential(task, s.labels, 500); err != nil {
 		return nil, err
+	}
+	if cfg.State != nil {
+		if err := s.restore(cfg.State); err != nil {
+			return nil, err
+		}
 	}
 	v := &Version{Number: 1, Network: net.Clone(), Score: math.NaN(), Published: s.now()}
 	if ref := s.reference(); ref != nil {

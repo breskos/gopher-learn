@@ -352,7 +352,7 @@ Make it easy and fun to explore what gopher-learn can do. This comes after the t
 - **Browser playground:** gopher-learn compiled to WebAssembly; pick a data set, set layers and learning rate and watch the decision boundary form live (builds on v0.19)
 - **Go notebooks:** interactive Jupyter notebooks in Go (GoNB), one per data set folder
 - **Tour of gopher-learn:** a guided step-by-step introduction like the Go tour: load, scale, train, evaluate, learn online, persist
-- **Service example:** a small HTTP service with `/predict` and `/learn` that keeps learning and survives restarts (largely covered since v0.12 by `gopher-learn serve -learn -save`; pending events and the replay buffer are not saved yet)
+- **Service example:** a small HTTP service with `/predict` and `/learn` that keeps learning and survives restarts (covered by `gopher-learn serve -learn -save live.json -state state.json`, which also keeps the pending events and the replay buffer across restarts)
 - **Reference results:** the expected quality per synthetic data set in the data catalog, so users know whether their setup does well
 
 ## v1.0.0 — Stable API

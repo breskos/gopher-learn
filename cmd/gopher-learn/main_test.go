@@ -693,3 +693,63 @@ func samePredictions(t *testing.T, a, b string) {
 		}
 	}
 }
+
+// TestServeState restarts a learning server with -state: feedback for a
+// prediction of before the restart is accepted.
+func TestServeState(t *testing.T) {
+	dir := t.TempDir()
+	data := writeCSV(t, dir, 600, true)
+	cls := filepath.Join(dir, "c.json")
+	if out, err := cli(t, "train", data, "-target", "class", "-ignore", "id,y", "-comma", ";", "-out", cls); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	m, err := persist.LoadModel(cls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(dir, "state.json")
+	start := func() (*server, *httptest.Server) {
+		h, err := newServer(m, options{learn: true, state: state, holdout: 50}, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(h)
+		t.Cleanup(srv.Close)
+		return h, srv
+	}
+	h, srv := start()
+	if h.restored != "" {
+		t.Fatalf("restored %q from a file that does not exist", h.restored)
+	}
+	for i := range 40 {
+		code, body := request(t, srv, "POST", "/predict", fmt.Sprintf(`{"id": "r%d", "a": 1, "b": 2, "city": "rome"}`, i))
+		if code != 200 {
+			t.Fatalf("%d %s", code, body)
+		}
+		if i < 30 {
+			if code, body = request(t, srv, "POST", "/feedback", fmt.Sprintf(`{"id": "r%d", "label": "high"}`, i)); code != 200 {
+				t.Fatalf("feedback: %d %s", code, body)
+			}
+		}
+	}
+	h.saveState()
+	srv.Close()
+
+	h, srv = start()
+	if !strings.Contains(h.restored, "10 predictions waiting for feedback") {
+		t.Fatalf("restored %q", h.restored)
+	}
+	if code, body := request(t, srv, "POST", "/feedback", `{"id": "r35", "label": "high"}`); code != 200 {
+		t.Fatalf("feedback after the restart: %d %s", code, body)
+	}
+	if code, body := request(t, srv, "POST", "/feedback", `{"id": "r5", "label": "low"}`); code != 200 {
+		t.Fatalf("correction after the restart: %d %s", code, body)
+	}
+	if _, err := newServer(m, options{state: state}, slog.New(slog.DiscardHandler)); err == nil {
+		t.Error("-state without -learn: accepted")
+	}
+	_ = os.WriteFile(state, []byte("{"), 0o644)
+	if _, err := newServer(m, options{learn: true, state: state}, slog.New(slog.DiscardHandler)); err == nil {
+		t.Error("a broken state file: accepted")
+	}
+}

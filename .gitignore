@@ -24,3 +24,6 @@ coverage.out
 
 # macOS
 .DS_Store
+
+# the command line, built in the root folder
+/gopher-learn
