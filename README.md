@@ -326,6 +326,7 @@ label, err := net.Classify([]float64{0, 1})
 - [Gradient-boosted trees](docs/gbdt.md)
 - [Classic models](docs/classic.md)
 - [Model selection](docs/selection.md)
+- [Tour of gopher-learn](docs/tour.md): ten steps from data to production, one command each
 - [Automatic model choice](docs/auto.md)
 - [Time series](docs/time-series.md)
 - [Explainability](docs/explain.md)
