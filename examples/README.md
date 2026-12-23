@@ -53,6 +53,10 @@ Checks the promises of the search on records it never saw: daily sales with fold
 
 Trains networks with losses other than squared error: Huber and absolute error on data with outliers, one network for the bounds of an 80 % interval, a softmax policy that learns from clicks with a policy gradient, and gradients with respect to the inputs that show which input a network relies on. Needs no data files. See [custom-loss](custom-loss) and [docs/gradients.md](../docs/gradients.md).
 
+## Trust
+
+How sure is a prediction, why does it say that, and does the record fit at all: an 80 % interval of trees on noise that grows sixteen-fold, the contribution of every column to two predictions, and an anomaly detector on a pump stream whose normal changes halfway. Needs no data files. See [trust](trust), [docs/explain.md](../docs/explain.md) and [docs/anomaly.md](../docs/anomaly.md).
+
 ## Online service (production online learning)
 
 Trains a model on the history of an event log, then runs it as a live service with delayed, wrong and corrupt feedback, corrections and a concept drift, and compares it with the frozen model. Also serves the model over HTTP. Needs no data files. See [online-service](online-service) and [docs/service.md](../docs/service.md).

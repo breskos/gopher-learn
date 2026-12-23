@@ -50,6 +50,36 @@ type Config struct {
 	Workers int
 	// Seed drives Subsample and ColSample.
 	Seed uint64
+	// Loss is the loss of regression: SquaredError (the default) learns
+	// the mean of the target, Quantile the quantile Alpha, for example the
+	// bounds of a prediction interval. Classification always uses the log
+	// loss.
+	Loss Loss
+	// Alpha is the level of Loss Quantile, in (0, 1). Default 0.5, the
+	// median.
+	Alpha float64
+}
+
+// Loss is the loss a regression model learns.
+type Loss int
+
+const (
+	// SquaredError learns the mean of the target.
+	SquaredError Loss = iota
+	// Quantile learns the quantile Config.Alpha with the pinball loss: the
+	// leaves get the quantile of the residuals they hold.
+	Quantile
+)
+
+// String returns the name of the loss.
+func (l Loss) String() string {
+	switch l {
+	case SquaredError:
+		return "squared-error"
+	case Quantile:
+		return "quantile"
+	}
+	return fmt.Sprintf("Loss(%d)", int(l))
 }
 
 func (c Config) withDefaults() Config {
@@ -83,6 +113,9 @@ func (c Config) withDefaults() Config {
 	if c.EarlyStopping == 0 && c.Validation != nil {
 		c.EarlyStopping = 20
 	}
+	if c.Loss == Quantile && c.Alpha == 0 {
+		c.Alpha = 0.5
+	}
 	return c
 }
 
@@ -100,6 +133,12 @@ func (c Config) validate() error {
 		return errors.New("gbdt: Bins must be in [2, 256]")
 	case c.EarlyStopping < 0 || c.Workers < 0:
 		return errors.New("gbdt: EarlyStopping and Workers must not be negative")
+	case c.Loss != SquaredError && c.Loss != Quantile:
+		return fmt.Errorf("gbdt: invalid loss %v", c.Loss)
+	case c.Loss == Quantile && !(c.Alpha > 0 && c.Alpha < 1):
+		return fmt.Errorf("gbdt: Alpha %v must be in (0, 1)", c.Alpha)
+	case c.Loss == SquaredError && c.Alpha != 0:
+		return errors.New("gbdt: Alpha needs Loss Quantile")
 	}
 	return nil
 }
@@ -119,6 +158,10 @@ type Tree struct {
 	Value []float64 `json:"value"`
 	// Gain is the loss reduction of every split (0 for leaves).
 	Gain []float64 `json:"gain,omitempty"`
+	// Cover is the weight of the training samples that reached every node
+	// (their number without weights). Explanations (Contributions) need it;
+	// models saved before v0.15 have none.
+	Cover []float64 `json:"cover,omitempty"`
 }
 
 // leaf returns the value of the leaf x falls into.
@@ -174,6 +217,10 @@ type Model struct {
 	// validation loss there (0 without a validation set).
 	Rounds   int     `json:"rounds"`
 	BestLoss float64 `json:"best_loss"`
+	// Loss and Alpha are the loss of a regression model and its quantile
+	// level (see Config.Loss); empty for squared error.
+	Loss  Loss    `json:"loss,omitempty"`
+	Alpha float64 `json:"alpha,omitempty"`
 
 	// flat holds all trees in a compact form for prediction, built by Fit
 	// and Validate: nodes in preorder, so a left child follows its parent.
@@ -237,6 +284,10 @@ func (m *Model) Validate() error {
 	if m.Inputs < 1 || len(m.Features) > 0 && len(m.Features) != m.Inputs || len(m.Gain) != m.Inputs {
 		return errors.New("gbdt: invalid inputs, feature names or gain")
 	}
+	switch {
+	case m.Loss == SquaredError && m.Alpha != 0, m.Loss == Quantile && (m.Task != nn.Regression || !(m.Alpha > 0 && m.Alpha < 1)), m.Loss != SquaredError && m.Loss != Quantile:
+		return fmt.Errorf("gbdt: invalid loss %v with alpha %v", m.Loss, m.Alpha)
+	}
 	if len(m.Base) != m.Outputs || len(m.Trees)%m.Outputs != 0 {
 		return errors.New("gbdt: base scores or tree count do not match the outputs")
 	}
@@ -259,8 +310,13 @@ func (m *Model) Validate() error {
 // there are no cycles), and all values are finite.
 func (t *Tree) validate(inputs int) error {
 	n := len(t.Feature)
-	if n == 0 || len(t.Threshold) != n || len(t.Left) != n || len(t.Right) != n || len(t.Value) != n || len(t.Gain) != 0 && len(t.Gain) != n {
+	if n == 0 || len(t.Threshold) != n || len(t.Left) != n || len(t.Right) != n || len(t.Value) != n || len(t.Gain) != 0 && len(t.Gain) != n || len(t.Cover) != 0 && len(t.Cover) != n {
 		return errors.New("arrays of different length")
+	}
+	for _, c := range t.Cover {
+		if !(c >= 0) || math.IsInf(c, 0) {
+			return errors.New("invalid cover")
+		}
 	}
 	parents := make([]int, n)
 	for i := range n {

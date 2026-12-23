@@ -90,7 +90,7 @@ func train(args []string, stdout, stderr io.Writer) error {
 	depth := fs.Int("depth", 6, "trees: maximum depth")
 	rate := fs.Float64("rate", 0, "learning rate; 0 uses 0.01 for networks and 0.05 for trees")
 	lossName := fs.String("loss", "squared", "network regression: squared (the mean), absolute (the median) or huber=<delta> (squared up to delta standard deviations of the target, then linear; against outliers)")
-	interval := fs.Float64("interval", 0, "network regression: probability of a prediction interval, e.g. 0.8 for the 10 % and 90 % quantiles; predict then writes the columns low and high; 0 means none")
+	interval := fs.Float64("interval", 0, "regression with a network or trees: probability of a prediction interval, e.g. 0.8 for the 10 % and 90 % quantiles; predict then writes the columns low and high; 0 means none")
 	sep := fs.String("comma", ",", "field delimiter of the CSV file")
 	lv := levelsFlag(fs)
 	pos, err := parse(fs, args, 1)

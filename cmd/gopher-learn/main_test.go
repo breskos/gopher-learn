@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/breskos/gopher-learn/model"
 	"github.com/breskos/gopher-learn/persist"
 )
 
@@ -152,7 +154,7 @@ func TestErrors(t *testing.T) {
 		"bad huber":        {"train", data, "-target", "y", "-comma", ";", "-loss", "huber=-1"},
 		"loss with args":   {"train", data, "-target", "y", "-comma", ";", "-loss", "absolute=2"},
 		"bad interval":     {"train", data, "-target", "y", "-comma", ";", "-interval", "1.5"},
-		"interval trees":   {"train", data, "-target", "y", "-comma", ";", "-ignore", "id,class", "-learner", "trees", "-interval", "0.8"},
+		"interval linear":  {"train", data, "-target", "y", "-comma", ";", "-ignore", "id,class", "-learner", "linear", "-interval", "0.8"},
 		"loss class":       {"train", data, "-target", "class", "-comma", ";", "-ignore", "id,y", "-loss", "absolute"},
 	} {
 		if _, err := cli(t, args...); err == nil {
@@ -209,7 +211,7 @@ func TestServe(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		h, err := newServer(m, learn, save, 50, slog.New(slog.DiscardHandler))
+		h, err := newServer(m, options{learn: learn, save: save, holdout: 50}, slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -235,6 +237,14 @@ func TestServe(t *testing.T) {
 		{"POST", "/predict", `{"a": 1, "city": "rome"}`, 400, "missing"},
 		{"POST", "/predict", `nope`, 400, "error"},
 		{"POST", "/feedback", `{}`, 404, ""},
+		{"POST", "/explain", `{"a": 2.5, "b": "3", "city": "rome"}`, 200, `"scale":"log-odds"`},
+		{"POST", "/explain", `{"a": 2.5, "b": "3", "city": "rome"}`, 200, `{"column":"city","value":`},
+		{"POST", "/explain", `{"records": [{"a": -2, "b": 0, "city": "berlin"}, {"a": 1}]}`, 200, `"error"`},
+		{"POST", "/explain", `{"records": [{"a": -2, "b": 0, "city": "berlin"}]}`, 200, `"explanations":[{"label":"low"`},
+		{"POST", "/explain", `{"records": 5}`, 400, "array"},
+		{"POST", "/explain", `{"a": [1]}`, 400, "string, number or boolean"},
+		{"POST", "/explain", `{"a": 1}`, 400, "missing"},
+		{"POST", "/explain", `nope`, 400, "error"},
 	} {
 		code, body := request(t, srv, c.method, c.path, c.body)
 		if code != c.code || !strings.Contains(body, c.contains) {
@@ -265,6 +275,9 @@ func TestServe(t *testing.T) {
 	code, body := request(t, srv, "GET", "/stats", "")
 	if code != 200 || !strings.Contains(body, `"Feedback":300`) {
 		t.Fatalf("stats: %d %s", code, body)
+	}
+	if code, body := request(t, srv, "POST", "/explain", `{"id": "x", "a": 1, "b": 1, "city": "rome"}`); code != 200 || !strings.Contains(body, `"scale":"probability"`) {
+		t.Errorf("explain with -learn: %d %s", code, body)
 	}
 	if _, err := persist.LoadModel(saved); err != nil {
 		t.Fatalf("saved model: %v", err)
@@ -309,7 +322,7 @@ func TestServe(t *testing.T) {
 
 	// trees cannot learn online
 	m, _ := persist.LoadModel(trees)
-	if _, err := newServer(m, true, "", 0, slog.New(slog.DiscardHandler)); err == nil {
+	if _, err := newServer(m, options{learn: true}, slog.New(slog.DiscardHandler)); err == nil {
 		t.Fatal("learning trees")
 	}
 }
@@ -439,7 +452,7 @@ func TestDocumentation(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := string(src)
-	for _, cmd := range []string{"train", "auto", "evaluate", "predict", "export", "serve"} {
+	for _, cmd := range []string{"train", "auto", "evaluate", "predict", "explain", "export", "serve"} {
 		if !strings.Contains(doc, "# "+strings.ToUpper(cmd[:1])+cmd[1:]+"\n") {
 			t.Errorf("no section for %s", cmd)
 		}
@@ -486,5 +499,128 @@ func TestLossAndInterval(t *testing.T) {
 	}
 	if _, err := cli(t, "serve", m, "-learn"); err == nil {
 		t.Error("served a model with intervals with -learn")
+	}
+	if out, err := cli(t, "train", data, "-target", "y", "-comma", ";", "-ignore", "id,class", "-out", m, "-learner", "trees", "-interval", "0.8"); err != nil {
+		t.Fatalf("trees: %v\n%s", err, out)
+	}
+	if out, err := cli(t, "predict", m, data, "-comma", ";", "-keep=false", "-out", p); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if got, err = os.ReadFile(p); err != nil || !strings.HasPrefix(string(got), "prediction,low,high\n") {
+		t.Errorf("trees: %v %q", err, string(got[:min(len(got), 40)]))
+	}
+}
+
+func TestExplainCommand(t *testing.T) {
+	dir := t.TempDir()
+	data := writeCSV(t, dir, 600, true)
+	m := filepath.Join(dir, "m.json")
+	if out, err := cli(t, "train", data, "-target", "y", "-ignore", "id,class", "-comma", ";", "-out", m, "-learner", "trees", "-interval", "0.8"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	one, many := filepath.Join(dir, "one.json"), filepath.Join(dir, "many.json")
+	_ = os.WriteFile(one, []byte(`{"a": 2, "b": 1, "city": "rome"}`), 0o644)
+	_ = os.WriteFile(many, []byte(`{"records": [{"a": 2, "b": 1, "city": "rome"}, {"a": -1, "b": 9, "city": "paris"}]}`), 0o644)
+	out, err := cli(t, "explain", m, one)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	t.Logf("\n%s", out)
+	// y = 3a - 2b + 5: a and b matter, city not
+	lines := strings.Split(out, "\n")
+	if !strings.HasPrefix(out, "prediction: value ") || !strings.Contains(out, "(exact)") || len(lines) < 5 ||
+		!strings.HasPrefix(strings.TrimSpace(lines[3]), "a ") && !strings.HasPrefix(strings.TrimSpace(lines[3]), "b ") {
+		t.Errorf("table:\n%s", out)
+	}
+	if out, err = cli(t, "explain", m, many, "-top", "1"); err != nil || strings.Count(out, "(2 more)") != 2 {
+		t.Errorf("-top 1: %v\n%s", err, out)
+	}
+	out, err = cli(t, "explain", m, many, "-json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var es []model.Explanation
+	if err := json.Unmarshal([]byte(out), &es); err != nil || len(es) != 2 || len(es[0].Contributions) != 3 {
+		t.Fatalf("JSON %v:\n%s", err, out)
+	}
+	if out, err = cli(t, "explain", m, one, "-json"); err != nil || !strings.HasPrefix(out, "{") {
+		t.Errorf("one as JSON: %v\n%s", err, out)
+	}
+	arr := filepath.Join(dir, "arr.json")
+	_ = os.WriteFile(arr, []byte(`[{"a": 2, "b": 1, "city": "rome"}]`), 0o644)
+	if _, err := cli(t, "explain", m, arr); err != nil {
+		t.Errorf("array: %v", err)
+	}
+	for name, content := range map[string]string{
+		"bad.json": "nope", "empty.json": "[]", "invalid.json": `{"a": "x", "b": 1, "city": "rome"}`,
+		"nested.json": `{"a": [1]}`, "records.json": `{"records": 1}`, "broken-array.json": "[1",
+	} {
+		path := filepath.Join(dir, name)
+		_ = os.WriteFile(path, []byte(content), 0o644)
+		if _, err := cli(t, "explain", m, path); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	if _, err := cli(t, "explain", m, filepath.Join(dir, "missing.json")); err == nil {
+		t.Error("missing file")
+	}
+	if _, err := cli(t, "explain", m, one, "-top", "-1"); err == nil {
+		t.Error("-top -1")
+	}
+	if _, err := cli(t, "explain", filepath.Join(dir, "missing.json"), one); err == nil {
+		t.Error("missing model")
+	}
+}
+
+func TestServeAnomaly(t *testing.T) {
+	dir := t.TempDir()
+	data := writeCSV(t, dir, 800, true)
+	cls, trees := filepath.Join(dir, "c.json"), filepath.Join(dir, "t.json")
+	for _, args := range [][]string{
+		{"train", data, "-target", "class", "-ignore", "id,y", "-comma", ";", "-out", cls, "-epochs", "5"},
+		{"train", data, "-target", "class", "-ignore", "id,y", "-comma", ";", "-out", trees, "-learner", "trees"},
+	} {
+		if out, err := cli(t, args...); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+	}
+	for _, c := range []struct {
+		path  string
+		learn bool
+	}{{trees, false}, {cls, true}} {
+		m, err := persist.LoadModel(c.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := newServer(m, options{learn: c.learn, holdout: 50, anomaly: 0.01}, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(h)
+		rng := rand.New(rand.NewPCG(3, 3))
+		for i := range 300 {
+			body := fmt.Sprintf(`{"a": %g, "b": %g, "city": %q}`, rng.NormFloat64(), rng.Float64()*10, []string{"berlin", "paris", "rome"}[rng.IntN(3)])
+			code, out := request(t, srv, "POST", "/predict", body)
+			if code != 200 || strings.Contains(out, "anomaly") != (i >= 256) {
+				t.Fatalf("learn %v, record %d: %d %s", c.learn, i, code, out)
+			}
+		}
+		code, out := request(t, srv, "POST", "/predict", `{"a": 40, "b": -30, "city": "rome"}`)
+		if code != 200 || !strings.Contains(out, `"anomaly":1,"anomalous":true`) {
+			t.Errorf("learn %v, far record: %d %s", c.learn, code, out)
+		}
+		if _, out := request(t, srv, "GET", "/model", ""); !strings.Contains(out, `"anomaly":true`) {
+			t.Errorf("/model: %s", out)
+		}
+		srv.Close()
+	}
+	m, _ := persist.LoadModel(trees)
+	if _, err := newServer(m, options{anomaly: 0.7}, slog.New(slog.DiscardHandler)); err == nil {
+		t.Error("-anomaly 0.7")
+	}
+	old := *m
+	old.Means = nil
+	if _, err := newServer(&old, options{anomaly: 0.01}, slog.New(slog.DiscardHandler)); err != nil {
+		t.Errorf("model without means: %v", err)
 	}
 }

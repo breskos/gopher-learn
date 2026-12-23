@@ -34,7 +34,11 @@ func Fit(set *learn.Set, cfg Config) (*Model, error) {
 	}
 	switch set.Task {
 	case nn.Regression:
+		m.Loss, m.Alpha = cfg.Loss, cfg.Alpha
 	case nn.Classification:
+		if cfg.Loss != SquaredError {
+			return nil, errors.New("gbdt: Loss Quantile needs a regression set")
+		}
 		if len(set.Labels) < 2 {
 			return nil, errors.New("gbdt: classification needs at least two classes")
 		}
@@ -185,6 +189,7 @@ type trainer struct {
 	cfg     Config
 	m       *Model
 	set     *learn.Set
+	weights []float64 // the sample weights, nil if all are 1
 	data    *binned
 	workers int
 	rng     *rand.Rand
@@ -213,6 +218,17 @@ type trainer struct {
 
 func newTrainer(set *learn.Set, cfg Config, m *Model, workers int) *trainer {
 	t := &trainer{cfg: cfg, m: m, set: set, workers: workers, k: m.Outputs}
+	for i, s := range set.Samples {
+		if s.W() != 1 && t.weights == nil {
+			t.weights = make([]float64, set.Len())
+			for j := range i {
+				t.weights[j] = 1
+			}
+		}
+		if t.weights != nil {
+			t.weights[i] = s.W()
+		}
+	}
 	t.rng = rand.New(rand.NewPCG(cfg.Seed, cfg.Seed^0x9bd7))
 	t.data = binData(set.Samples, cfg.Bins, workers)
 	// histograms hold only the bins a feature has
@@ -252,6 +268,13 @@ func (t *trainer) base() []float64 {
 		n += s.W()
 	}
 	if t.set.Task == nn.Regression {
+		if t.cfg.Loss == Quantile {
+			idx := make([]int32, t.set.Len())
+			for i := range idx {
+				idx[i] = int32(i)
+			}
+			return []float64{t.quantile(idx, nil)}
+		}
 		var sum float64
 		for _, s := range t.set.Samples {
 			sum += s.W() * s.Value
@@ -274,10 +297,58 @@ func (t *trainer) base() []float64 {
 	return base
 }
 
+// quantile returns the weighted quantile Alpha of the residuals of the
+// samples idx: target minus score, or the target itself if scores is nil.
+func (t *trainer) quantile(idx []int32, scores []float64) float64 {
+	type rw struct{ r, w float64 }
+	rs := make([]rw, len(idx))
+	var total float64
+	for k, i := range idx {
+		s := t.set.Samples[i]
+		r := s.Value
+		if scores != nil {
+			r -= scores[i]
+		}
+		rs[k] = rw{r, s.W()}
+		total += rs[k].w
+	}
+	slices.SortFunc(rs, func(a, b rw) int {
+		switch {
+		case a.r < b.r:
+			return -1
+		case a.r > b.r:
+			return 1
+		}
+		return 0
+	})
+	// the smallest residual with at least Alpha of the weight at or below it
+	target, cum := t.cfg.Alpha*total, 0.0
+	for _, x := range rs {
+		cum += x.w
+		if cum >= target {
+			return x.r
+		}
+	}
+	return rs[len(rs)-1].r
+}
+
+// cover returns the weight of the samples idx.
+func (t *trainer) cover(idx []int32) float64 {
+	if t.weights == nil {
+		return float64(len(idx))
+	}
+	var c float64
+	for _, i := range idx {
+		c += t.weights[i]
+	}
+	return c
+}
+
 // gradients computes the first and second derivatives of the loss with
-// respect to the scores: squared error for regression, cross-entropy with
-// the logistic or softmax link for classification, both multiplied by the
-// weight of the sample.
+// respect to the scores: squared error or the pinball loss for regression
+// (whose second derivative is taken as 1, the leaves get the quantile of
+// their residuals), cross-entropy with the logistic or softmax link for
+// classification, all multiplied by the weight of the sample.
 func (t *trainer) gradients() {
 	samples := t.set.Samples
 	parallel(len(samples), t.workers, len(samples)*t.k*8, func(lo, hi int) {
@@ -286,6 +357,12 @@ func (t *trainer) gradients() {
 			s := samples[i]
 			w := s.W()
 			switch {
+			case t.set.Task == nn.Regression && t.cfg.Loss == Quantile:
+				g := 1 - t.cfg.Alpha
+				if s.Value > t.scores[0][i] {
+					g = -t.cfg.Alpha
+				}
+				t.gh[0][2*i], t.gh[0][2*i+1] = float32(w*g), float32(w)
 			case t.set.Task == nn.Regression:
 				t.gh[0][2*i], t.gh[0][2*i+1] = float32(w*(t.scores[0][i]-s.Value)), float32(w)
 			case t.k == 1:
@@ -314,12 +391,18 @@ func (t *trainer) gradients() {
 
 // loss returns the mean loss of scores for a set, weighted by the weights
 // of the samples.
-func loss(task nn.Task, k int, set *learn.Set, scores [][]float64) float64 {
+func loss(task nn.Task, k int, cfg Config, set *learn.Set, scores [][]float64) float64 {
 	var sum, total float64
 	p := make([]float64, k)
 	for i, s := range set.Samples {
 		var l float64
 		switch {
+		case task == nn.Regression && cfg.Loss == Quantile:
+			if d := s.Value - scores[0][i]; d > 0 {
+				l = cfg.Alpha * d
+			} else {
+				l = (cfg.Alpha - 1) * d
+			}
 		case task == nn.Regression:
 			d := scores[0][i] - s.Value
 			l = d * d
@@ -376,7 +459,7 @@ func (t *trainer) run() {
 		if t.vscores == nil {
 			continue
 		}
-		l := loss(t.set.Task, t.k, t.cfg.Validation, t.vscores)
+		l := loss(t.set.Task, t.k, t.cfg, t.cfg.Validation, t.vscores)
 		if l < best {
 			best, bestRound = l, round
 		} else if round-bestRound >= t.cfg.EarlyStopping {
@@ -559,6 +642,7 @@ func (t *trainer) node(idx []int32, h []bucket, G, H float64, depth int) int32 {
 	tr.Left = append(tr.Left, 0)
 	tr.Right = append(tr.Right, 0)
 	tr.Gain = append(tr.Gain, 0)
+	tr.Cover = append(tr.Cover, t.cover(idx))
 	t.splitBin = append(t.splitBin, 0)
 	value := -G / (H + t.cfg.L2) * t.cfg.LearningRate
 	tr.Value = append(tr.Value, value)
@@ -567,6 +651,10 @@ func (t *trainer) node(idx []int32, h []bucket, G, H float64, depth int) int32 {
 		s = t.best(h, G, H, len(idx))
 	}
 	if s.gain <= 0 {
+		if t.cfg.Loss == Quantile {
+			value = t.quantile(idx, t.cur) * t.cfg.LearningRate
+			tr.Value[id] = value
+		}
 		t.release(h)
 		if t.direct {
 			for _, i := range idx {

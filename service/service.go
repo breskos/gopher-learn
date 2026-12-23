@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/breskos/gopher-learn/anomaly"
 	"github.com/breskos/gopher-learn/drift"
 	"github.com/breskos/gopher-learn/evaluation"
 	"github.com/breskos/gopher-learn/internal/train"
@@ -168,6 +169,15 @@ type Config struct {
 	OnPublish  func(Version)
 	OnRollback func(Rollback)
 
+	// Anomaly, if set, scores every input of Predict with this detector
+	// (Prediction.Anomaly, Prediction.Anomalous) and learns it afterwards,
+	// so the detector follows the inputs the service sees. It scores the
+	// raw inputs, before Scaler; its dimensions must match the network.
+	// Start it on history with anomaly.Fit, or it scores only once it has
+	// seen its first window of inputs. Save it yourself with
+	// persist.SaveAnomaly; snapshots do not include it.
+	Anomaly *anomaly.Detector
+
 	// Epsilon is the exploration rate for classification: with this
 	// probability a prediction returns a random other class instead of the
 	// best one (ε-greedy). Default 0.
@@ -261,6 +271,8 @@ func (c Config) validate(task nn.Task, net *nn.Network) error {
 		return errors.New("service: DriftDelta, DriftCooldown and DriftBoostUpdates must not be negative")
 	case !(c.DriftBoost >= 1):
 		return errors.New("service: DriftBoost must be at least 1")
+	case c.Anomaly != nil && c.Anomaly.Dims() != net.InputSize():
+		return fmt.Errorf("service: the anomaly detector takes %d inputs, the network %d", c.Anomaly.Dims(), net.InputSize())
 	case c.Inputs != nil && len(c.Inputs) != net.InputSize():
 		return fmt.Errorf("service: %d input ranges for %d inputs", len(c.Inputs), net.InputSize())
 	case c.Values != nil && (task != nn.Regression || !(c.Values.Min <= c.Values.Max)):
@@ -362,6 +374,12 @@ type Prediction struct {
 	Value float64
 	// Version is the number of the live version that answered.
 	Version int
+	// Anomaly is the score of the input from Config.Anomaly, between 0 and
+	// 1 (see anomaly.Detector.Score), and Anomalous reports whether it is
+	// above the detector's threshold. Both are zero without a detector and
+	// until it has learned its first window.
+	Anomaly   float64
+	Anomalous bool
 }
 
 // pending is a prediction waiting for its feedback.
@@ -385,6 +403,8 @@ type Service struct {
 	ref    *learn.Set // Config.Reference, scaled
 
 	live atomic.Pointer[Version]
+
+	anomalies atomic.Int64 // inputs above the threshold of Config.Anomaly
 
 	// pmu guards the pending store, the ID counter and the exploration
 	// random source. Predict holds it only briefly and never waits for
@@ -546,6 +566,17 @@ func (s *Service) predict(id string, x []float64) (Prediction, error) {
 		return Prediction{}, fmt.Errorf("service: %w", err)
 	}
 	p := Prediction{Output: out, Version: v.Number}
+	if d := s.cfg.Anomaly; d != nil {
+		if a, err := d.Score(x); err == nil {
+			p.Anomaly, p.Anomalous = a, a > d.Threshold()
+			if p.Anomalous {
+				s.anomalies.Add(1)
+			}
+		}
+		if err := d.Learn(x); err != nil {
+			return Prediction{}, fmt.Errorf("service: %w", err)
+		}
+	}
 	best := 0
 	if s.task == nn.Classification {
 		best = nn.ArgMax(out)

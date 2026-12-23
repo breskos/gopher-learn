@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/breskos/gopher-learn/anomaly"
 	"github.com/breskos/gopher-learn/cluster"
 	"github.com/breskos/gopher-learn/encoders"
 	"github.com/breskos/gopher-learn/gbdt"
@@ -36,6 +37,7 @@ const (
 	kindPCA        = "pca"
 	kindGBDT       = "gbdt"
 	kindOptimizer  = "optimizer"
+	kindAnomaly    = "anomaly"
 )
 
 // minVersion is the oldest format version that can be read per kind.
@@ -53,6 +55,7 @@ var minVersion = map[string]int{
 	kindPCA:        2,
 	kindGBDT:       2,
 	kindOptimizer:  2,
+	kindAnomaly:    2,
 }
 
 // ErrFormat is returned for documents of the wrong kind or an unsupported version.
@@ -417,3 +420,23 @@ func SaveGBDT(path string, m *gbdt.Model) error {
 
 // LoadGBDT reads gradient-boosted trees from a file.
 func LoadGBDT(path string) (*gbdt.Model, error) { return load(path, ReadGBDT) }
+
+// WriteAnomaly writes an anomaly detector to w.
+func WriteAnomaly(w io.Writer, d *anomaly.Detector) error { return write(w, kindAnomaly, d) }
+
+// ReadAnomaly reads and checks an anomaly detector from r.
+func ReadAnomaly(r io.Reader) (*anomaly.Detector, error) {
+	d := &anomaly.Detector{}
+	if err := read(r, kindAnomaly, d); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// SaveAnomaly writes an anomaly detector to a file.
+func SaveAnomaly(path string, d *anomaly.Detector) error {
+	return save(path, func(w io.Writer) error { return WriteAnomaly(w, d) })
+}
+
+// LoadAnomaly reads an anomaly detector from a file.
+func LoadAnomaly(path string) (*anomaly.Detector, error) { return load(path, ReadAnomaly) }

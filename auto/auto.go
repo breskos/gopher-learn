@@ -291,6 +291,7 @@ func Fit(ctx context.Context, records []model.Record, cfg Config) (*model.Model,
 	s.measure()
 	s.choose(rep)
 	s.tune(searchCtx, rep)
+	s.intervals(searchCtx, rep)
 	cal, calibrated := s.calibrate(rep)
 	th := s.threshold(rep, calibrated)
 	rep.Results = s.results
@@ -303,7 +304,11 @@ func Fit(ctx context.Context, records []model.Record, cfg Config) (*model.Model,
 	if w.learner == model.Combined {
 		m, err = s.trainEnsemble(ctx, w)
 	} else {
-		m, _, err = model.Train(ctx, records, s.config(w, s.seed(-1, rep.Winner, 0), 0))
+		mc := s.config(w, s.seed(-1, rep.Winner, 0), 0)
+		if rep.Interval != nil && rep.Interval.Adopted {
+			mc.Intervals = intervalLevels
+		}
+		m, _, err = model.Train(ctx, records, mc)
 	}
 	rep.Duration = time.Since(start)
 	if err != nil {

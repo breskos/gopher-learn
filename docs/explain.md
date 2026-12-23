@@ -1,6 +1,9 @@
 # Explainability
 
-A model that predicts well is not automatically a model you can trust. The `explain` package answers the first question every user, auditor or colleague asks: **which inputs does the model rely on?** It does so with *permutation feature importance*, which works for every model gopher-learn trains, needs no retraining and gives results in the units of a metric you already know.
+A model that predicts well is not automatically a model you can trust. gopher-learn answers the two questions every user, auditor or colleague asks:
+
+- **Which inputs does the model rely on?** The `explain` package measures it with *permutation feature importance*, which works for every model gopher-learn trains, needs no retraining and gives results in the units of a metric you already know.
+- **Why did it predict this for this record?** `model.Model.Explain` splits one prediction into the contribution of every column, which add up to the prediction: exact for trees (TreeSHAP), linear models and networks and ensembles of up to ten columns, estimated for more. See [One prediction](#one-prediction-modelexplain).
 
 ## In short
 
@@ -18,6 +21,13 @@ For a model trained on raw records (see [Models](model.md)):
 
 ```go
 imp, err := m.Importance(testRecords, explain.Config{})
+```
+
+And for one prediction of such a model:
+
+```go
+e, err := m.Explain(record)
+// e.Value = e.Base + the Value of every e.Contributions entry
 ```
 
 ## How it works
@@ -130,7 +140,7 @@ Features are evaluated in parallel on all cores; `Config.Workers` limits that, a
 ## Limits
 
 - **It explains the model, not the world.** A high importance means the model relies on the feature, not that the feature causes the outcome. A model may use a proxy, e.g. the postal code instead of the income.
-- **It explains the model as a whole, not a single prediction.** It does not tell why one customer got a particular answer.
+- **It explains the model as a whole, not a single prediction.** It does not tell why one customer got a particular answer; [Model.Explain](#one-prediction-modelexplain) does.
 - **Correlated features share their importance.** If two features carry the same information, the model can fall back on one when the other is shuffled, so both look less important than they are. Look at such features together, or drop one and retrain to see the real effect.
 - **Shuffling can create unrealistic samples**, e.g. a 30 m² flat with 9 rooms, when features depend on each other. The model is then judged partly on inputs it never sees in practice. With strongly dependent features, interpret the values with care.
 - **Use test data.** On training data the importance also rewards what the model merely memorized, so overfitted features look more important than they are.
@@ -144,3 +154,80 @@ imp, err := explain.Permute(names, rows, func(feature int, order []int) (float64
 	return myScore(feature, order)
 }, evaluation.Accuracy, explain.Config{})
 ```
+
+## One prediction: Model.Explain
+
+`Model.Explain` says how much every column of a record moved its prediction:
+
+```go
+e, err := m.Explain(model.Record{"ordered": "14.03.2026 23:10", "packing": "35 min", "price": "€ 12,50",
+	"discount": "5 %", "express": "nein", "weight": "16,2 kg"})
+fmt.Printf("%s: %s %.3f = base %.3f", e.Label, e.Scale, e.Value, e.Base)
+for _, c := range e.Contributions {
+	fmt.Printf(" %+.3f (%s)", c.Value, c.Column)
+}
+// late: log-odds 3.613 = base 0.388 +0.021 (discount) +0.697 (express) +1.861 (ordered) +0.049 (packing) +0.006 (price) +0.593 (weight)
+```
+
+The contributions are **Shapley values**: the share of the difference between the prediction and a base that every column is responsible for, fairly split over all orders in which the columns could be revealed. They add up: `Base` plus all contributions is `Value`, up to rounding. A column is explained as one, whatever it encodes to: the one-hot features of a category, the parts of an e-mail address, the missing-value indicator of a number.
+
+| Field | Meaning |
+| --- | --- |
+| `Label` | the class whose score is explained, the one `Predict` returns (empty for regression) |
+| `Scale` | what `Base` and `Value` are: `value` (regression), `log-odds` of the class (trees and logistic regression with two classes), `score` (their class score before the softmax with more classes), `probability` (networks and ensembles) |
+| `Base` | the output without knowing the record (see below) |
+| `Value` | the output explained |
+| `Contributions` | one per column, in the order of the columns; positive values raise the output |
+| `Exact` | true unless the contributions were estimated from sampled orders |
+
+### How it is computed
+
+| Learner | Method | Base | Exact |
+| --- | --- | --- | --- |
+| Trees | TreeSHAP (Lundberg et al. 2020): the expected output when only some columns are known, over the training records as the trees split them | the mean output over the training records | yes |
+| Linear and logistic regression | the coefficients times the distance of the features to their mean | the output for the mean features | yes |
+| Networks, ensembles | the output when the unknown columns take the mean of their training features, over all orders of the columns | the output for the mean features | up to 10 columns; with more, 64 sampled orders (half of them reversed), fixed seed |
+
+For trees, every node keeps the weight of the training records that reached it (`gbdt.Tree.Cover`); the test compares TreeSHAP with the Shapley values computed over every subset of the features, on regression, weighted, subsampled, quantile and two- and three-class models, to 1e-9. For models of more than ten columns the sampled contributions still add up exactly (each order adds up), and on a network of twelve columns they are within 5 % of the largest exact contribution. The same record always gets the same explanation.
+
+### Example: a proxy feature
+
+In `explain/proxy-feature.csv` of [gopher-learn-data](https://github.com/breskos/gopher-learn-data/tree/main/synthetic), y = 0.6 x1 + 0.3 x3 + noise, with x1, x3 uniform in [0, 1]; x2 is a near copy of x1 (correlation 0.98) without an effect of its own, x4 to x6 are noise. The mean absolute contribution of a column on 1,000 new records should then be 0.6 · E|x1 − 0.5| = 0.15 for x1 and 0.075 for x3:
+
+| Column | trees | linear | network | permutation importance (trees) |
+| --- | ---: | ---: | ---: | ---: |
+| x1 | 0.142 | 0.147 | 0.144 | 0.215 |
+| x2 | 0.005 | 0.000 | 0.004 | 0.001 |
+| x3 | 0.075 | 0.076 | 0.074 | 0.103 |
+| x4–x6 | ≤ 0.001 | ≤ 0.001 | ≤ 0.001 | 0.000 |
+
+All three models put the weight where the data was made from and do not blame the proxy. A model that used x2 in place of x1 would show it here, too: the explanation describes the model, not the world.
+
+### On the command line and over HTTP
+
+```
+gopher-learn explain orders.json order.json          # a table, the largest contributions first
+gopher-learn explain orders.json order.json -json    # the Explanation as JSON
+curl -X POST localhost:8080/explain -d @order.json    # gopher-learn serve, the same as JSON
+```
+
+See [cmd/gopher-learn](../cmd/gopher-learn) and [Interop](interop.md).
+
+### Cost
+
+| Model | Time per record |
+| --- | ---: |
+| 200 trees of depth 5 (TreeSHAP) | 0.22 ms |
+| linear regression, 6 columns | 1.2 µs |
+| network of 32 neurons, 3 columns (8 subsets) | 5 µs |
+| network, 6 columns (64 subsets) | 22 µs |
+| network or ensemble, more than 10 columns | about 64 × columns predictions |
+
+Measured on an Apple M-series machine, one core. TreeSHAP grows with the number of trees times the number of leaves times the depth squared; networks with 2 to the number of columns, up to ten.
+
+### Limits
+
+- **The mean is a simplification.** Networks and ensembles are explained against the mean of the training features. When columns depend on each other, a record with some columns at their mean may be one that never occurs; the contributions are exact for that reference, not for the distribution of the data. Trees use the distribution the trees saw instead.
+- **Calibration and thresholds are not part of it.** The explained value is the score before them; the label is the one `Predict` returns.
+- **Intervals are not explained**, only the point prediction.
+- **Models saved before v0.15 have no cover and no feature means:** `Explain` returns `gbdt.ErrNoCover` or `model.ErrNoMeans`; train them again. Trees without cover fall back to the means where they have them.

@@ -145,7 +145,7 @@ m, _, err := model.Train(ctx, records, cfg)
 p, _ := m.Predict(record) // p.Value 412000, p.Interval.Low 371000, p.Interval.High 455000
 ```
 
-The network gets two more outputs, trained with the pinball loss next to the value; an 80 % interval covers 80.8 % of new records in the tests and widens where the noise is larger. The levels are saved with the model (`Model.Intervals`). Classification, trees and linear models reject both fields, and a model with intervals cannot be an ensemble member, exported to ONNX or learn online yet; the details and measurements are in [custom losses](gradients.md#in-model-auto-and-the-command-line).
+A network gets two more outputs, trained with the pinball loss next to the value; trees (`Learner: model.Trees`) get two more tree models trained with the quantile loss of [gbdt](gbdt.md#quantiles) (`Model.Bounds`), with the settings of `Config.Trees`, so the point prediction stays the same as without intervals. An 80 % interval covers 80.8 % (network) and 79.2 % (trees) of new records in the tests and widens where the noise is larger; on `regression/uneven-noise.csv` of gopher-learn-data, whose noise grows sixteen-fold and is known for every row, trees cover 78.1 % and a network 83.1 %, with mean widths within 16 % of the true ones in both halves of the data. The levels are saved with the model (`Model.Intervals`). `Config.Fit.Loss` is for networks only (trees take `Config.Trees.Loss`, but leave it at squared error with intervals); classification and linear models reject both fields, and a model with intervals cannot be an ensemble member, exported to ONNX or learn online yet. `auto.Fit` gives the winner of a regression an 80 % interval and reports its coverage on the folds ([auto](auto.md#prediction-intervals)). The details and measurements for networks are in [custom losses](gradients.md#in-model-auto-and-the-command-line).
 
 ### Calibration
 
@@ -212,6 +212,8 @@ A `model.Record` maps column names to raw values, exactly as they appear in the 
 
 `m.Encode(record)` returns the feature vector the network sees, which helps when debugging.
 
+`m.Explain(record)` says how much every column contributed to the prediction: Shapley values that add up to it, exact for trees (TreeSHAP) and linear models, against the mean of the training features for networks and ensembles. See [Explainability](explain.md#one-prediction-modelexplain).
+
 ## Evaluate
 
 ```go
@@ -226,4 +228,4 @@ fmt.Printf("macro AUC %.3f\n", eval.MacroAUC())
 
 ## File format
 
-Models are stored with `persist.SaveModel` / `persist.WriteModel` as a JSON document of kind `model` in format version 2. Version 1 files (networks, data sets, online learners and encoders written by gopher-learn 0.4) stay readable. `persist.LoadModel` validates that encoders, scaler and the learner (network, trees, linear or logistic regression) fit together and rejects inconsistent files.
+Models are stored with `persist.SaveModel` / `persist.WriteModel` as a JSON document of kind `model` in format version 2. Version 1 files (networks, data sets, online learners and encoders written by gopher-learn 0.4) stay readable. `persist.LoadModel` validates that encoders, scaler and the learner (network, trees, linear or logistic regression) fit together and rejects inconsistent files. Since v0.15 a model also stores the mean of every encoded feature over its training records (`Model.Means`, for `Explain`) and, with intervals on trees, the quantile trees (`Model.Bounds`); models saved before load and predict as before.

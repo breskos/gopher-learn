@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/breskos/gopher-learn/anomaly"
 	"github.com/breskos/gopher-learn/encoders"
 	"github.com/breskos/gopher-learn/learn"
 	"github.com/breskos/gopher-learn/linear"
@@ -92,6 +93,13 @@ func FuzzRead(f *testing.F) {
 			_, err := b.WriteString(`{"kind":"linear-regression","version":2,"data":{"weights":[1,2],"bias":3}}`)
 			return err
 		},
+		func(b *bytes.Buffer) error {
+			d, _ := anomaly.New(2, anomaly.Config{Trees: 3, Depth: 3, Window: 10})
+			for i := range 25 {
+				_ = d.Learn([]float64{float64(i % 4), float64(i % 3)})
+			}
+			return WriteAnomaly(b, d)
+		},
 	} {
 		var b bytes.Buffer
 		if err := write(&b); err != nil {
@@ -134,6 +142,11 @@ func FuzzRead(f *testing.F) {
 		}
 		if s, err := ReadScaler(r()); err == nil {
 			_, _ = s.Transform(make([]float64, s.Size()))
+		}
+		if d, err := ReadAnomaly(r()); err == nil {
+			x := make([]float64, d.Dims())
+			_, _ = d.Score(x)
+			_ = d.Learn(x)
 		}
 		if m, err := ReadRegression(r()); err == nil {
 			_, _ = m.Predict(make([]float64, len(m.Weights)))

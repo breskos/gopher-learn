@@ -225,6 +225,9 @@ type Stats struct {
 	Updates, Skipped int
 	// Drifts counts reported drifts.
 	Drifts int
+	// Anomalies counts the inputs of Predict above the threshold of
+	// Config.Anomaly.
+	Anomalies int
 	// Published and Rollbacks count guardrail outcomes (Rollbacks includes
 	// calls of Rollback); SnapshotErrors failed snapshot writes.
 	Published, Rollbacks, SnapshotErrors int
@@ -241,6 +244,7 @@ func (s *Service) Stats() Stats {
 	defer s.tmu.Unlock()
 	st := s.stats
 	st.Version = s.live.Load().Number
+	st.Anomalies = int(s.anomalies.Load())
 	st.Replay, st.Holdout = s.replay.len(), s.holdout.len()
 	st.LearningRate = s.learningRate()
 	if s.task == nn.Classification {

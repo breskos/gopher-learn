@@ -84,6 +84,8 @@ for _, latency := range latencies { // values in [0, 1] give the best guarantees
 }
 ```
 
+A drift detector watches the error of the model and needs labels. To find single records that do not fit, before any label arrives, use an anomaly detector on the inputs: [anomaly detection](anomaly.md) learns the stream the same way, one record at a time with bounded memory, and follows a drift by forgetting the old normal.
+
 ## Inject
 
 `Inject` remembers a sample and trains on it without evaluating it first, e.g. to load known data. It rejects samples whose feature vector already exists unless `force` is set. If the set already contains data, `Init` trains until `Config.TargetScore` is reached.

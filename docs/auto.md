@@ -246,6 +246,27 @@ For a regression target, the profile counts the values more than 4.5 robust stan
 
 On a curve with 5 % of the targets 20 to 30 too high, the MAE of the networks falls from 2.18 to 1.42 with Huber, and `auto` chooses `network-s+huber`. On `regression/air-quality-calibration.csv` the profile finds 2.2 % outliers, but they are real pollution peaks: the plain networks are better (0.0132 against 0.0136) and keep winning. The other regression files of gopher-learn-data have no outliers by this rule, so their results do not change.
 
+## Prediction intervals
+
+A regression answer is more useful with its uncertainty. After the search and the tuning, `auto.Fit` trains the winner, if it is a network or trees, once more on every fold with an 80 % interval (`model.Config.Intervals` {0.1, 0.9}, see [model](model.md#losses-and-intervals)) and counts how often the interval held the target of the fold's records. `Report.Interval` has the coverage, per fold too, the mean width and the point metric with the interval; the report shows them:
+
+```
+interval: the 80 % interval held the target on 80 % of the fold records (per fold 80 % 80 % 76 % 81 % 82 %), mean width 2.317, rmse 0.9846: adopted.
+```
+
+The final model gets the interval (`Report.Interval.Adopted`, and `Predict` fills `Prediction.Interval`) only if it kept its promise: the coverage on the folds is within 10 points of 80 %, the model with the interval keeps `MaxSize` and `MaxLatency`, and a network, whose bounds share the hidden layers with the value, predicts not worse than one standard deviation of the folds. Trees train the bounds as two extra models, so their point predictions stay the same. Linear models and ensembles get no interval; the report says so. `Config` has no field for it: the interval costs about two more trainings of the winner per fold.
+
+| File of gopher-learn-data | Winner | Coverage on the folds | Adopted |
+| --- | --- | ---: | --- |
+| `regression/uneven-noise.csv` | trees | 80 % | yes |
+| `regression/unscaled.csv` | network-l | 80 % | yes |
+| `regression/air-quality-calibration.csv` | network | 80 % | yes |
+| `regression/smart-meter.csv` | trees | 82 % | yes |
+| `auto/demand.csv`, folds in time order | trees-s | 23 % | no: the level grows, and trees cannot follow it into later days |
+| `regression/friedman1.csv`, `auto/linear.csv` | an ensemble, linear | – | no interval |
+
+The demand data shows why the coverage is checked on the folds and not taken for granted: an interval learned on the past says nothing about a future that leaves the range of the training data.
+
 ## Calibration and threshold
 
 Classifiers that won on balanced accuracy, and deep trees, give scores that are not probabilities. After the choice, `auto.Fit` compares the log loss of the winner's out-of-fold predictions as they are, with Platt scaling and with isotonic regression, each fitted for a fold on the other folds (in time order on the earlier ones). If the better calibration lowers it by more than 1 %, the final model gets it, fitted on all out-of-fold predictions. Only the scores change: the model predicts the labels the search scored (`Calibration.KeepLabels`). `Config.Calibration` decides what is tried: `CalibrateBest` (the default) both, `CalibratePlatt` or `CalibrateIsotonic` only that one (Platt is more robust on a few hundred records), `CalibrateNone` nothing. On the four classification files of v0.13 the winner is calibrated, each time with isotonic regression (log loss of loans 0.166 → 0.158, orders 0.157 → 0.150, reviews 0.295 → 0.255, tickets 0.263 → 0.208); on `auto/payments.csv`, whose winner was trained with class weights, Platt scaling lowers it from 0.53 to 0.117. The labels and scores of the search stay the same. Both calibrations are part of an ONNX export.

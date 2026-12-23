@@ -117,21 +117,31 @@ threshold when it predicts and saves them.
 
 Config.Fit.Loss trains a regression network with another loss than squared
 error, such as nn.Huber against outliers, in standard deviations of the
-target. [Config.Intervals] gives it two more outputs for two quantiles, and
+target. [Config.Intervals] gives a network two more outputs for two
+quantiles and trees two more quantile models ([Model.Bounds]), and
 [Prediction.Interval] holds the range in which the target lies with the
 probability between them.
 
 # Predictions
 
 [Model.Predict] returns a [Prediction]: the label and the score of every
-class, or the value in the units of the target (and its interval). A value that does not fit
-its column (another date layout or unit, an unknown level, a list of another
+class, or the value in the units of the target (and its interval). A value
+that does not fit its column (another date layout or unit, an unknown level, a list of another
 length) is an error that wraps [ErrInvalid] and names the column and the
 expected format; an unknown category or tag encodes to zeros. Predict is
 safe for concurrent use. [Model.Evaluate] scores labeled records,
 [Model.Importance] measures which columns the model relies on (see
 [github.com/breskos/gopher-learn/explain]) and [Model.Encode] shows the
 feature vector the learner sees.
+
+# Explaining a prediction
+
+[Model.Explain] splits one prediction into the contribution of every column
+([Explanation]): Shapley values that add up to the explained value, exactly
+with TreeSHAP for trees and from the coefficients for linear models, and
+against the mean of the training features ([Model.Means]) for networks and
+ensembles, exact up to ten columns and from sampled orders above. Models
+saved before v0.15 have no means and return [ErrNoMeans].
 
 See the [guide] for every option and the file format.
 

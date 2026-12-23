@@ -58,6 +58,13 @@ lets the shadow network go on with it. [Config.OnPublish],
 [Config.OnRollback] and [Config.OnDrift] report what happened, and
 [Service.Stats] counts it.
 
+# Anomalies
+
+With [Config.Anomaly], a detector of [github.com/breskos/gopher-learn/anomaly]
+scores every input of Predict before it learns it: [Prediction.Anomaly] and
+[Prediction.Anomalous] say whether a request looks like the recent ones,
+before any feedback exists, and [Stats.Anomalies] counts the flagged ones.
+
 # Concurrency
 
 Predictions never wait for training. The live model is an immutable copy
