@@ -49,6 +49,40 @@ func treeGraph(op string, extra ...attr) []byte {
 	return g.bytes()
 }
 
+// scaled writes input → op(input, constant) → Gemm for three features.
+func scaled(op string, dims []int64, v []float64) []byte {
+	g := newFGraph()
+	g.input("input", typeFloat, 3)
+	x := g.op(op, []string{"input", g.init("c", dims, v)})
+	g.nodes = append(g.nodes, node{op: "Gemm", inputs: []string{x, g.init("w", []int64{1, 3}, []float64{1, 2, 3})}, outputs: []string{"value"}, attrs: []attr{ai("transB", 1)}})
+	g.output("value", typeFloat, 1)
+	return g.bytes()
+}
+
+// withTail writes input → Gemm → op(result, constant).
+func withTail(op string, v []float64) []byte {
+	rng := rand.New(rand.NewPCG(1, 2))
+	g := newFGraph()
+	g.input("input", typeFloat, 3)
+	h := g.op("Gemm", []string{"input", g.init("w", []int64{1, 3}, randoms(rng, 3, 1))}, ai("transB", 1))
+	g.nodes = append(g.nodes, node{op: op, inputs: []string{h, g.init("k", []int64{int64(len(v))}, v)}, outputs: []string{"value"}})
+	g.output("value", typeFloat, 1)
+	return g.bytes()
+}
+
+// withNode is a LinearClassifier followed by an ai.onnx.ml node.
+func withNode(op string, attrs ...attr) []byte {
+	rng := rand.New(rand.NewPCG(3, 3))
+	g := newFGraph()
+	g.input("x", typeFloat, 2)
+	g.mlop("LinearClassifier", []string{"x"}, []string{"label", "p"}, afs("coefficients", randoms(rng, 6, 1)), afs("intercepts", randoms(rng, 3, 1)),
+		ass("classlabels_strings", []string{"a", "b", "c"}), as("post_transform", "SOFTMAX"))
+	g.mlop(op, []string{"p"}, []string{"probabilities"}, attrs...)
+	g.output("label", typeString, 0)
+	g.output("probabilities", typeFloat, 3)
+	return g.bytes()
+}
+
 func TestReadUnsupported(t *testing.T) {
 	rng := rand.New(rand.NewPCG(5, 6))
 	two := newFGraph()
@@ -220,6 +254,32 @@ func TestReadUnsupported(t *testing.T) {
 			g.output("value", typeFloat, 1)
 			return g.bytes()
 		}(), "expects 2 features, the input has 5"},
+		{"scaling as a matrix", "model", scaled("Sub", []int64{2, 3}, randoms(rng, 6, 1)), "does not apply per feature"},
+		{"scaling of the wrong width", "model", scaled("Mul", []int64{2}, []float64{1, 2}), "expects 2 features, the input has 3"},
+		{"batch norm without statistics", "model", denseGraph("", 1, func(g *fgraph, h string) string {
+			return g.op("BatchNormalization", []string{h, g.init("s", []int64{4}, []float64{1, 1, 1, 1})})
+		}), "needs scale, bias, mean and variance"},
+		{"batch norm lengths", "model", denseGraph("", 1, func(g *fgraph, h string) string {
+			four := []float64{1, 1, 1, 1}
+			return g.op("BatchNormalization", []string{h, g.init("s", []int64{4}, four), g.init("b", []int64{4}, four), g.init("m", []int64{3}, four[:3]), g.init("v", []int64{4}, four)})
+		}), "differ in length"},
+		{"batch norm in training", "model", denseGraph("", 1, func(g *fgraph, h string) string {
+			four := []float64{1, 1, 1, 1}
+			return g.op("BatchNormalization", []string{h, g.init("s", []int64{4}, four), g.init("b", []int64{4}, four), g.init("m", []int64{4}, four), g.init("v", []int64{4}, four)}, ai("training_mode", 1))
+		}), "training mode"},
+		{"normalizer L2", "logistic", withNode("Normalizer", as("norm", "L2")), "only an L1 Normalizer"},
+		{"divide the result by zero", "model", withTail("Div", []float64{0}), "divides by the result or by zero"},
+		{"result scaling of the wrong shape", "model", withTail("Add", []float64{1, 2, 3}), "for 1 values"},
+		{"scaling after a sigmoid of trees", "gbdt", func() []byte {
+			e := randomTrees(rand.New(rand.NewPCG(1, 1)), 2, 2, 2, 1, []string{"BRANCH_LEQ"}, func(int) []int64 { return []int64{0} })
+			g := newFGraph()
+			g.input("input", typeFloat, 2)
+			g.mlop("TreeEnsembleRegressor", []string{"input"}, []string{"raw"}, e.attrs("target_")...)
+			p := g.op("Sigmoid", []string{"raw"})
+			g.nodes = append(g.nodes, node{op: "Mul", inputs: []string{p, g.init("k", nil, []float64{2})}, outputs: []string{"value"}})
+			g.output("value", typeFloat, 1)
+			return g.bytes()
+		}(), "affine map of a regression result"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, _, err := readAs(c.reader, c.file)
@@ -313,4 +373,32 @@ func FuzzReadONNX(f *testing.F) {
 			}
 		}
 	})
+}
+
+// TestReadTruncated cuts every graph of other tools at every byte: no cut
+// file panics, and none reads as a model that does not validate.
+func TestReadTruncated(t *testing.T) {
+	files := [][]byte{ensemble5File(t, randomTrees(rand.New(rand.NewPCG(2, 2)), 2, 2, 2, 1, []string{"BRANCH_LT"}, func(int) []int64 { return []int64{0} }), 2, typeDouble, nil, 1, nil)}
+	for _, c := range foreignCases(t) {
+		files = append(files, c.file)
+	}
+	refused := 0
+	for _, f := range files {
+		for cut := range len(f) {
+			m, err := ReadModel(bytes.NewReader(f[:cut]))
+			if err == nil {
+				if err := m.Validate(); err != nil {
+					t.Fatalf("cut at %d: invalid model: %v", cut, err)
+				}
+				continue
+			}
+			if !errors.Is(err, ErrFormat) && !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("cut at %d: %v is neither ErrFormat nor ErrUnsupported", cut, err)
+			}
+			refused++
+		}
+	}
+	if refused == 0 {
+		t.Fatal("no cut file was refused")
+	}
 }
