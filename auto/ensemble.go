@@ -35,7 +35,7 @@ func (s *search) ensembles() {
 	best := map[model.Learner]int{}
 	for i, c := range s.cands {
 		r := s.results[i]
-		if s.models[i] == nil || r.Status != "" || r.Rows != rows || math.IsNaN(r.Mean) || s.oof[i] == nil {
+		if s.models[i] == nil || r.Status != "" || r.Rows != rows || math.IsNaN(r.Mean) || s.oof[i] == nil || c.series {
 			continue
 		}
 		if j, ok := best[c.learner]; !ok || s.better(r.Mean, s.results[j].Mean) {

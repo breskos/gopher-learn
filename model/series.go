@@ -591,3 +591,8 @@ func (s *Series) Order(records []Record) ([]int, error) {
 	slices.SortStableFunc(idx, func(a, b int) int { return cmp.Compare(times[a], times[b]) })
 	return idx, nil
 }
+
+// Fit returns a copy of the series that reads its time and source columns
+// as in the records, as Train does; Features, Order and a model's History
+// then read every record the same way.
+func (s *Series) Fit(records []Record) (*Series, error) { return s.fit(records, Config{}) }

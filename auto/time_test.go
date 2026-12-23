@@ -51,10 +51,36 @@ func TestTimeOrder(t *testing.T) {
 	if random.Profile.Time != "" {
 		t.Fatalf("time order not turned off: %q", random.Profile.Time)
 	}
-	ordered, shuffled := rep.Results[rep.Best].Mean, random.Results[random.Best].Mean
-	t.Logf("best RMSE on random folds %.3f (%s), in time order %.3f (%s)", shuffled, random.Results[random.Best].Name, ordered, rep.Results[rep.Best].Name)
-	if ordered < 2*shuffled {
-		t.Errorf("random folds %.3f are not clearly too optimistic against %.3f", shuffled, ordered)
+	// without lags no model can know where the walk goes: random folds,
+	// which see the neighbors in time, are far too optimistic
+	best := func(r *Report, lags bool) Result {
+		var out Result
+		out.Mean = math.Inf(1)
+		for _, x := range r.Results {
+			if (x.Status == "" || x.Status == "chosen") && strings.HasSuffix(x.Name, "-lags") == lags && x.Mean < out.Mean {
+				out = x
+			}
+		}
+		return out
+	}
+	ordered, shuffled := best(rep, false), random.Results[random.Best]
+	t.Logf("best RMSE on random folds %.3f (%s), in time order without lags %.3f (%s)", shuffled.Mean, shuffled.Name, ordered.Mean, ordered.Name)
+	if ordered.Mean < 2*shuffled.Mean {
+		t.Errorf("random folds %.3f are not clearly too optimistic against %.3f", shuffled.Mean, ordered.Mean)
+	}
+	// the lag of an hour knows where the walk is: the error of one step, 1
+	lags := best(rep, true)
+	t.Logf("in time order with lags %.3f (%s), winner %s", lags.Mean, lags.Name, rep.Results[rep.Best].Name)
+	if lags.Mean > 1.6 || !strings.HasSuffix(rep.Results[rep.Best].Name, "-lags") {
+		t.Errorf("with lags %.3f (%s), winner %s", lags.Mean, lags.Name, rep.Results[rep.Best].Name)
+	}
+	if !strings.Contains(lags.Description, "lags 1, 24, 168") {
+		t.Errorf("hourly data: %q", lags.Description)
+	}
+	for _, r := range random.Results {
+		if strings.HasSuffix(r.Name, "-lags") {
+			t.Errorf("candidate %s without time order", r.Name)
+		}
 	}
 	for _, r := range rep.Results {
 		if r.Name == "stacking" && r.Status != "not with folds in time order" {

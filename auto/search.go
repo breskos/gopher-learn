@@ -31,6 +31,14 @@ const (
 
 // search cross-validates the candidates with successive halving.
 type search struct {
+	// series, featured: the series of the candidates with lags (all share
+	// one) and the records with its features, computed once by
+	// seriesTrain
+	seriesOnce sync.Once
+	series     *model.Series
+	featured   []model.Record
+	seriesErr  error
+
 	records []model.Record
 	groups  [][]int
 	cfg     Config
@@ -148,16 +156,31 @@ func newSearch(records []model.Record, groups [][]int, cfg Config, p Profile, me
 	s.oof = make([][][]model.Prediction, len(s.cands))
 	s.oofFolds = make([][][]int, len(s.cands))
 	for i, c := range s.cands {
-		r := Result{Name: c.name, Description: c.desc, Learner: c.learner.String(), Rank: c.rank}
-		switch {
-		case s.cfg.Learners != nil && !slices.Contains(s.cfg.Learners, c.learner):
-			r.Status = "not among the learners"
-		case p.Rows < c.minRows:
-			r.Status = fmt.Sprintf("dropped: needs at least %d rows", c.minRows)
-		}
-		s.results[i] = r
+		s.results[i] = s.result(c)
 	}
 	return s
+}
+
+// result returns the empty result of a candidate, with the reason it does
+// not compete if there is one.
+func (s *search) result(c candidate) Result {
+	r := Result{Name: c.name, Description: c.desc, Learner: c.learner.String(), Rank: c.rank}
+	switch {
+	case s.cfg.Learners != nil && !slices.Contains(s.cfg.Learners, c.learner):
+		r.Status = "not among the learners"
+	case s.profile.Rows < c.minRows:
+		r.Status = fmt.Sprintf("dropped: needs at least %d rows", c.minRows)
+	}
+	return r
+}
+
+// add adds a candidate after the others.
+func (s *search) add(c candidate) {
+	s.cands = append(s.cands, c)
+	s.results = append(s.results, s.result(c))
+	s.models = append(s.models, nil)
+	s.oof = append(s.oof, nil)
+	s.oofFolds = append(s.oofFolds, nil)
 }
 
 // config returns the model configuration of a candidate.
@@ -380,7 +403,13 @@ func (s *search) trainConfig(ctx context.Context, mc model.Config, sp split, kee
 		test[j] = s.records[i]
 	}
 	start := time.Now()
-	m, _, err := model.Train(ctx, train, mc)
+	var m *model.Model
+	var err error
+	if mc.Series != nil {
+		m, test, err = s.seriesTrain(ctx, mc, sp)
+	} else {
+		m, _, err = model.Train(ctx, train, mc)
+	}
 	took := time.Since(start)
 	if ctx.Err() != nil {
 		return outcome{} // stopped, not failed
@@ -516,7 +545,11 @@ func (s *search) measure() {
 		if err := writeModel(&c, m); err == nil {
 			s.results[i].Size = int(c)
 		}
-		s.results[i].Latency = latency(m, sample)
+		if m.Series != nil {
+			s.results[i].Latency = historyLatency(m, sample)
+		} else {
+			s.results[i].Latency = latency(m, sample)
+		}
 	}
 }
 

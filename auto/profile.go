@@ -425,6 +425,9 @@ type candidate struct {
 	// from scoreEnsemble to the search.
 	oof      [][]model.Prediction
 	oofFolds [][]int
+	// series marks a candidate with features from the past of a record
+	// (model.Config.Series); it is no member of an ensemble.
+	series bool
 }
 
 // candidates returns the models that compete, from simple to complex.

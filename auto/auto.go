@@ -131,6 +131,11 @@ type Config struct {
 	// The column may be in Ignore: it then orders the records without
 	// being an input. Report.Profile.Time names the column used.
 	TimeColumn string
+	// Entity names the column that tells the series apart when the records
+	// in time order hold several, such as stores or sensors: the lags of
+	// the candidates linear-lags and trees-lags then come from the records
+	// of the same entity. Empty means one series.
+	Entity string
 	// Gap leaves out the records of this period before every test part of
 	// the folds in time order, for targets that are known only some time
 	// after the inputs (a payment default after 90 days).
@@ -197,6 +202,8 @@ func (c Config) withDefaults() (Config, error) {
 		return c, fmt.Errorf("auto: invalid calibration %v", c.Calibration)
 	case c.TimeColumn != "" && c.TimeColumn == c.Target:
 		return c, errors.New("auto: the time column is the target")
+	case c.Entity != "" && (c.Entity == c.Target || c.Entity == c.TimeColumn):
+		return c, errors.New("auto: the entity column is the target or the time column")
 	}
 	for n, t := range c.Encodings {
 		if _, err := encoders.NewModel(t); err != nil && t != encoders.Automatic {
@@ -276,6 +283,9 @@ func Fit(ctx context.Context, records []model.Record, cfg Config) (*model.Model,
 		s.robust(p.huber)
 	}
 	s.setTimes(times)
+	if w := s.addSeries(records, times); w != "" {
+		p.Warnings = append(p.Warnings, w)
+	}
 	rep := &Report{Profile: p, Metric: metric.Name, Higher: metric.Higher, Goal: cfg.Goal, Folds: cfg.Folds, Winner: -1, Best: -1}
 	searchCtx := ctx
 	if cfg.Budget > 0 {

@@ -23,10 +23,11 @@ import (
 type History struct {
 	m      *Model
 	mu     sync.Mutex
-	recent map[string][]Record // per entity, in time order
-	times  map[string][]float64
-	keep   int     // records to keep per entity
-	span   float64 // and the records of this period before the latest
+	times  map[string][]float64            // per entity, in order
+	values map[string]map[string][]float64 // per entity and source column, parsed
+	keep   int                             // records to keep per entity
+	span   float64                         // and the records of this period before the latest
+	idx    []int                           // 0, 1, 2, …: the positions of the past for Series.value
 }
 
 // NewHistory returns an empty history for a series model.
@@ -34,7 +35,7 @@ func (m *Model) NewHistory() (*History, error) {
 	if m.Series == nil {
 		return nil, errors.New("model: a History needs a series model (Config.Series)")
 	}
-	h := &History{m: m, recent: map[string][]Record{}, times: map[string][]float64{}}
+	h := &History{m: m, times: map[string][]float64{}, values: map[string]map[string][]float64{}}
 	for _, f := range m.Series.features() {
 		switch {
 		case f.diff:
@@ -81,23 +82,36 @@ func (h *History) add(records ...Record) error {
 		if err != nil {
 			return err
 		}
-		ts, rs := h.times[key], h.recent[key]
+		parsed, err := h.m.Series.sourceValues(r)
+		if err != nil {
+			return err
+		}
+		ts, vs := h.times[key], h.values[key]
+		if vs == nil {
+			vs = map[string][]float64{}
+		}
 		at, _ := slices.BinarySearchFunc(ts, t, func(a, b float64) int {
 			if a <= b {
 				return -1 // after records of the same time
 			}
 			return 1
 		})
-		ts, rs = slices.Insert(ts, at, t), slices.Insert(rs, at, maps.Clone(r))
+		ts = slices.Insert(ts, at, t)
+		for src, v := range parsed {
+			vs[src] = slices.Insert(vs[src], at, v)
+		}
 		// keep the last h.keep records and those within the span
 		drop := len(ts) - h.keep
 		for drop > 0 && ts[drop-1] >= ts[len(ts)-1]-h.span {
 			drop--
 		}
 		if drop > 0 {
-			ts, rs = slices.Delete(ts, 0, drop), slices.Delete(rs, 0, drop)
+			ts = slices.Delete(ts, 0, drop)
+			for src := range vs {
+				vs[src] = slices.Delete(vs[src], 0, drop)
+			}
 		}
-		h.times[key], h.recent[key] = ts, rs
+		h.times[key], h.values[key] = ts, vs
 	}
 	return nil
 }
@@ -107,8 +121,8 @@ func (h *History) Len() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	n := 0
-	for _, rs := range h.recent {
-		n += len(rs)
+	for _, ts := range h.times {
+		n += len(ts)
 	}
 	return n
 }
@@ -127,40 +141,39 @@ func (h *History) features(r Record) (Record, error) {
 	if err != nil {
 		return nil, err
 	}
-	ts, rs := h.times[key], h.recent[key]
+	ts := h.times[key]
 	n, _ := slices.BinarySearch(ts, t) // the records before t
-	return s.featuresOf(rs[:n], ts[:n], r, t)
-}
-
-// featuresOf returns a copy of r at time t with the features of the past
-// records rs at the times ts, in time order.
-func (s *Series) featuresOf(rs []Record, ts []float64, r Record, t float64) (Record, error) {
-	idx := make([]int, len(rs))
-	for i := range idx {
-		idx[i] = i
-	}
-	values := map[string][]float64{}
-	for src, c := range s.Sources {
-		v := make([]float64, len(rs))
-		for i, p := range rs {
-			v[i] = math.NaN()
-			if raw := strings.TrimSpace(p[src]); raw != "" && !IsMissing(raw) {
-				x, err := c.Parse(raw)
-				if err != nil {
-					return nil, fmt.Errorf("model: history: %w", err)
-				}
-				v[i] = x
-			}
+	if cap(h.idx) < n {
+		h.idx = make([]int, n)
+		for i := range h.idx {
+			h.idx[i] = i
 		}
-		values[src] = v
 	}
+	vs := h.values[key]
 	feats := s.features()
 	out := make(Record, len(r)+len(feats))
 	maps.Copy(out, r)
 	for _, f := range feats {
 		out[f.name] = ""
-		if v := s.value(f, idx, ts, values[f.source], t); !math.IsNaN(v) {
+		if v := s.value(f, h.idx[:n], ts, vs[f.source], t); !math.IsNaN(v) {
 			out[f.name] = strconv.FormatFloat(v, 'g', -1, 64)
+		}
+	}
+	return out, nil
+}
+
+// sourceValues parses the values of the source columns of a record; a
+// missing value is NaN.
+func (s *Series) sourceValues(r Record) (map[string]float64, error) {
+	out := make(map[string]float64, len(s.Sources))
+	for src, c := range s.Sources {
+		out[src] = math.NaN()
+		if raw := strings.TrimSpace(r[src]); raw != "" && !IsMissing(raw) {
+			x, err := c.Parse(raw)
+			if err != nil {
+				return nil, fmt.Errorf("model: history: %w", err)
+			}
+			out[src] = x
 		}
 	}
 	return out, nil
@@ -183,9 +196,13 @@ func (h *History) Predict(r Record) (Prediction, error) {
 // inputs and the time; the history itself does not change.
 func (h *History) Forecast(future []Record) ([]Prediction, error) {
 	h.mu.Lock()
-	tmp := &History{m: h.m, recent: map[string][]Record{}, times: map[string][]float64{}, keep: h.keep, span: h.span}
-	for k := range h.recent {
-		tmp.recent[k], tmp.times[k] = slices.Clone(h.recent[k]), slices.Clone(h.times[k])
+	tmp := &History{m: h.m, times: map[string][]float64{}, values: map[string]map[string][]float64{}, keep: h.keep, span: h.span}
+	for k := range h.times {
+		tmp.times[k] = slices.Clone(h.times[k])
+		tmp.values[k] = map[string][]float64{}
+		for src, v := range h.values[k] {
+			tmp.values[k][src] = slices.Clone(v)
+		}
 	}
 	h.mu.Unlock()
 	s := h.m.Series
