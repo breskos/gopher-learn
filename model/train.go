@@ -145,6 +145,14 @@ type Config struct {
 	// Column.Codes and gbdt.Config.Categorical). A column named in
 	// Encodings keeps its encoder.
 	Categories Categories
+	// Series adds features from the past of every record: lags, windows
+	// and differences of chosen columns, the target among them, computed
+	// per entity in time order (see Series). The validation records are
+	// then the latest ones. Without Impute or TreeGaps the records whose
+	// past is too short for a feature are left out of training. A series
+	// model predicts with a History or Model.PredictSeries, which compute
+	// the features of a record from the records before it.
+	Series *Series
 	// Scale is the method used to scale numeric columns. Default Standardize.
 	Scale learn.ScaleMethod
 	// NoScaling feeds numeric columns to the network unscaled.
@@ -246,6 +254,12 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 
 	m := &Model{Task: cfg.Task, Target: cfg.Target}
 	var err error
+	var times []float64 // the time of every record of a series
+	if cfg.Series != nil {
+		if records, times, cfg, err = m.seriesRecords(records, cfg); err != nil {
+			return nil, nil, err
+		}
+	}
 	if m.Columns, err = columns(records, cfg); err != nil {
 		return nil, nil, err
 	}
@@ -292,6 +306,8 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 		for i := range trainIdx {
 			trainIdx[i] = i
 		}
+	} else if times != nil {
+		trainIdx, valIdx = timeSplit(times, ratio)
 	} else {
 		trainIdx, valIdx = split(classes, ratio, rng)
 	}

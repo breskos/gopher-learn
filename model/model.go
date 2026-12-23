@@ -272,6 +272,9 @@ type Model struct {
 	// column with to see what it contributes. Models saved before v0.15
 	// have none.
 	Means []float64 `json:"means,omitempty"`
+	// Series computes features from the past of a record (Config.Series);
+	// nil without.
+	Series *Series `json:"series,omitempty"`
 }
 
 // Learner returns the kind of learner that makes the predictions.
@@ -389,6 +392,16 @@ func (m *Model) width() (int, error) {
 func (m *Model) Validate() error {
 	if err := m.validate(); err != nil {
 		return err
+	}
+	if m.Series != nil {
+		if err := m.Series.validate(); err != nil {
+			return err
+		}
+		for _, n := range m.Series.Names() {
+			if !slices.ContainsFunc(m.Columns, func(c Column) bool { return c.Name == n }) {
+				return fmt.Errorf("model: Series feature %q is not a column", n)
+			}
+		}
 	}
 	if (m.Calibration != nil || m.Threshold != nil) && m.Task != nn.Classification {
 		return errors.New("model: calibration and threshold need classification")
@@ -615,6 +628,13 @@ func (m *Model) numeric(r Record) ([]float64, error) {
 func (m *Model) Encode(r Record) ([]float64, error) {
 	if m.Ensemble != nil {
 		return nil, errors.New("model: an ensemble has no single encoding; its members encode the records")
+	}
+	if m.Series != nil {
+		for _, n := range m.Series.names {
+			if _, ok := r[n]; !ok {
+				return nil, fmt.Errorf("%w: column %q comes from the past of the record: predict with a History or PredictSeries", ErrHistory, n)
+			}
+		}
 	}
 	v, err := m.numeric(r)
 	if err != nil {
