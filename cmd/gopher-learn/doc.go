@@ -481,7 +481,8 @@ For example, on a stream whose concept changes in the middle:
 
 A column named concept (or the one -concept names) tells which concept
 generated a row, as in the streams of gopher-learn-data: its changes are
-marked as the true drifts, and it is no input. The metric is accuracy for
+marked as the true drifts, and it is no input. Changes less than a window
+apart, as in a gradual drift, count as one transition. The metric is accuracy for
 a classification and the mean absolute error for a regression. Flags:
 
   - -target label: the column to predict (required).

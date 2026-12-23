@@ -178,7 +178,13 @@ func checkClasses(n *Network, ys [][]float64) []Finding {
 		if len(y) == len(counts) {
 			counts[ArgMax(y)]++
 		} else if len(y) == 1 && len(counts) == 2 {
-			counts[min(int(math.Round(y[0])), 1)]++
+			// one output for two classes: above 0.5 is the second; a
+			// target of -1 or 0 the first
+			if y[0] > 0.5 {
+				counts[1]++
+			} else {
+				counts[0]++
+			}
 		}
 	}
 	rare := slices.Index(counts, slices.Min(counts))

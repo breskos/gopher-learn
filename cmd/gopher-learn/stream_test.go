@@ -49,3 +49,37 @@ func TestStreamRegression(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }
+
+func TestDelays(t *testing.T) {
+	got := delays([]int{50, 3000, 6000}, []int{10, 6200, 6300}, 100, 9000)
+	want := []string{
+		"the change at row 3001: no tree replaced before the next change",
+		"the change at row 6001: first replaced at row 6201, 200 rows later",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if got := delays([]int{500}, nil, 100, 900); len(got) != 1 || !strings.HasSuffix(got[0], "before the end of the stream") {
+		t.Errorf("no replacement: %v", got)
+	}
+}
+
+func TestTransitions(t *testing.T) {
+	got := transitions([]int{100, 3000, 3001, 3090, 3150, 6000}, 100)
+	want := [][2]int{{100, 100}, {3000, 3150}, {6000, 6000}}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+	if s := describeShifts(got); s != "101, 3001 to 3151, 6001" {
+		t.Errorf("described as %q", s)
+	}
+	many := make([][2]int, 10)
+	if s := describeShifts(many); !strings.HasSuffix(s, "and 2 more") {
+		t.Errorf("ten transitions: %q", s)
+	}
+}

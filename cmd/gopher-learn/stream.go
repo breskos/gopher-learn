@@ -145,8 +145,11 @@ func streamCmd(args []string, stdout, stderr io.Writer) error {
 	_, _ = fmt.Fprintf(stdout, "%s: %d rows, %v of %s; every model trains on the first %d rows, then predicts every row before it learns it\n",
 		filepath.Base(pos[0]), len(records), cfg.Task, *target, *warmup)
 	_, _ = fmt.Fprintf(stdout, "  static   never learns again\n  retrain  trains trees anew every %d rows on the last %d\n  forest   an adaptive random forest that learns every row and replaces trees on drift\n", *retrain, *retrain)
-	if len(drifts) > 0 {
-		_, _ = fmt.Fprintf(stdout, "the concept changes at rows %s\n", rows(drifts))
+	// a gradual drift switches back and forth between the concepts: changes
+	// closer than a window are one transition, marked at its start
+	shifts := transitions(drifts, *window)
+	if len(shifts) > 0 {
+		_, _ = fmt.Fprintf(stdout, "the concept changes at rows %s\n", describeShifts(shifts))
 	}
 	// the curve: one point per window of rows
 	var xs []float64
@@ -170,7 +173,7 @@ func streamCmd(args []string, stdout, stderr io.Writer) error {
 		for k := range strategies {
 			_, _ = fmt.Fprintf(tw, "%.4g\t", curves[k][j])
 		}
-		if d := between(drifts, int(xs[j])-*window*step, int(xs[j])); d >= 0 {
+		if d := between(starts(shifts), int(xs[j])-*window*step, int(xs[j])); d >= 0 {
 			_, _ = fmt.Fprintf(tw, "  ← the concept changes at row %d", d+1)
 		}
 		_, _ = fmt.Fprintln(tw)
@@ -184,17 +187,15 @@ func streamCmd(args []string, stdout, stderr io.Writer) error {
 	}
 	_, _ = fmt.Fprintf(stdout, " (%v)\n", took)
 	_, _ = fmt.Fprintf(stdout, "forest: trees replaced at %d rows\n", len(replaced))
-	for _, d := range drifts {
-		if k, _ := slices.BinarySearch(replaced, d); k < len(replaced) && d >= *warmup {
-			_, _ = fmt.Fprintf(stdout, "  the change at row %d: first replaced at row %d, %d rows later\n", d+1, replaced[k]+1, replaced[k]-d)
-		}
+	for _, line := range delays(starts(shifts), replaced, *warmup, len(records)) {
+		_, _ = fmt.Fprintln(stdout, "  "+line)
 	}
 	if *reportPath == "" {
 		return nil
 	}
 	chart := htmlreport.Chart{Title: capital(metric) + " over the stream", XLabel: "row", X: xs, MarkLabel: "concept changes",
 		Text: fmt.Sprintf("Every point is the %s of the %d rows before it, each predicted before the model learned it.", metric, *window)}
-	for _, d := range drifts {
+	for _, d := range starts(shifts) {
 		chart.Marks = append(chart.Marks, float64(d))
 	}
 	for k, s := range strategies {
@@ -211,6 +212,68 @@ func streamCmd(args []string, stdout, stderr io.Writer) error {
 	}
 	_, err = fmt.Fprintf(stdout, "wrote the report %s\n", *reportPath)
 	return err
+}
+
+// transitions groups the rows where the concept changes: changes less
+// than gap rows apart are one transition from its first to its last row.
+func transitions(drifts []int, gap int) [][2]int {
+	var out [][2]int
+	for _, d := range drifts {
+		if k := len(out) - 1; k >= 0 && d-out[k][1] < gap {
+			out[k][1] = d
+			continue
+		}
+		out = append(out, [2]int{d, d})
+	}
+	return out
+}
+
+// starts returns the first rows of transitions.
+func starts(shifts [][2]int) []int {
+	out := make([]int, len(shifts))
+	for i, s := range shifts {
+		out[i] = s[0]
+	}
+	return out
+}
+
+// describeShifts lists transitions by row number (counted from 1), a
+// gradual one as a range, at most 8.
+func describeShifts(shifts [][2]int) string {
+	var s []string
+	for _, sh := range shifts[:min(len(shifts), 8)] {
+		if sh[1] > sh[0] {
+			s = append(s, fmt.Sprintf("%d to %d", sh[0]+1, sh[1]+1))
+		} else {
+			s = append(s, strconv.Itoa(sh[0]+1))
+		}
+	}
+	if len(shifts) > 8 {
+		s = append(s, fmt.Sprintf("and %d more", len(shifts)-8))
+	}
+	return strings.Join(s, ", ")
+}
+
+// delays describes for every change after the warm-up when the forest
+// first replaced a tree: a replacement after the next change belongs to
+// that one. drifts and replaced are sorted row indices of n rows.
+func delays(drifts, replaced []int, warmup, n int) []string {
+	var out []string
+	for j, d := range drifts {
+		if d < warmup {
+			continue
+		}
+		next, until := n, "the end of the stream"
+		if j+1 < len(drifts) {
+			next, until = drifts[j+1], "the next change"
+		}
+		if k, _ := slices.BinarySearch(replaced, d); k < len(replaced) && replaced[k] < next {
+			out = append(out, fmt.Sprintf("the change at row %d: first replaced at row %d, %d rows later", d+1, replaced[k]+1, replaced[k]-d))
+		} else {
+			out = append(out, fmt.Sprintf("the change at row %d: no tree replaced before %s", d+1, until))
+		}
+	}
+	return out
 }
 
 func capital(s string) string { return strings.ToUpper(s[:1]) + s[1:] }
@@ -259,16 +322,4 @@ func between(drifts []int, lo, hi int) int {
 		}
 	}
 	return -1
-}
-
-// rows lists row numbers (counted from 1), at most 8.
-func rows(idx []int) string {
-	var s []string
-	for _, i := range idx[:min(len(idx), 8)] {
-		s = append(s, strconv.Itoa(i+1))
-	}
-	if len(idx) > 8 {
-		s = append(s, fmt.Sprintf("and %d more", len(idx)-8))
-	}
-	return strings.Join(s, ", ")
 }
