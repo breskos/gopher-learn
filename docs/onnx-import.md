@@ -120,7 +120,7 @@ The network is a classifier when its output layer has a softmax (one output per 
 
 ### Tree ensembles
 
-`TreeEnsembleRegressor` or `TreeEnsembleClassifier` of `ai.onnx.ml`, as scikit-learn (`GradientBoosting*`, `HistGradientBoosting*`, `RandomForestRegressor`), LightGBM and XGBoost (through onnxmltools) write them:
+`TreeEnsembleRegressor`, `TreeEnsembleClassifier` or `TreeEnsemble` of `ai.onnx.ml`, as scikit-learn (`GradientBoosting*`, `HistGradientBoosting*`, `RandomForestRegressor`), LightGBM and XGBoost (through onnxmltools) write them:
 
 | Attribute | Condition |
 | --- | --- |
@@ -133,6 +133,18 @@ The network is a classifier when its output layer has a softmax (one output per 
 | `aggregate_function` (regressor) | `SUM` (boosting) or `AVERAGE` (random forest) |
 | `post_transform` | regressor: `NONE`, optionally followed by a `Sigmoid` node (one score) or a `Softmax` node (one score per class). Classifier: `LOGISTIC` with weights for class 0 only and two classes (binary boosting), or `SOFTMAX` (multi-class boosting, and two classes with weights for both) |
 | `n_targets` | 1 for a regression; one per class before a `Softmax` |
+
+**`TreeEnsemble`** of `ai.onnx.ml` opset 5, the operator that replaces both from ONNX 1.16 on, is read the same way: nodes and leaves in separate lists (`nodes_*`, `leaf_targetids`, `leaf_weights`), one root per tree (`tree_roots`), the modes, thresholds and weights as tensors.
+
+| Attribute | Condition |
+| --- | --- |
+| `nodes_modes` | 0 to 3 (`BRANCH_LEQ`, `BRANCH_LT`, `BRANCH_GTE`, `BRANCH_GT`); `BRANCH_EQ`, `BRANCH_NEQ` and `BRANCH_MEMBER` are refused |
+| `nodes_splits` | float or double tensor of finite thresholds |
+| `nodes_trueleafs`, `nodes_falseleafs` | whether a branch ends in a leaf; a node whose two branches end in the same leaf is that leaf (how a tree of one leaf is written) |
+| `tree_roots` | one node per tree; no node may belong to two trees |
+| `aggregate_function` | 1 `SUM` (default) or 0 `AVERAGE` |
+| `post_transform` | 0 `NONE`, 2 `LOGISTIC` for one score (a binary classifier) or 1 `SOFTMAX` for several (one per class); name the classes with the metadata entry `labels` |
+| `membership_values`, `nodes_hitrates`, `nodes_missing_value_tracks_true` | ignored |
 
 The trees become a `gbdt.Model`: a binary classifier has one score whose sigmoid is the probability of the second class; with several classes, tree *i* adds to class *i* mod *k*. The reader copies a tree with weights for several classes once per class and pads with single leaves of 0. A two-class softmax becomes one score, the difference of the two classes. Thresholds are converted to the `x ≤ t` of gopher-learn without loss (see [precision](#precision)). The tree models have no node covers, so `Explain` reports `gbdt.ErrNoCover` (see [what you get](#what-you-get)).
 
@@ -226,7 +238,7 @@ Trees need care at the thresholds. A runtime rounds a float input to float32 bef
 | one-vs-rest classifiers (`LOGISTIC` for more than two classes) | independent sigmoids normalized afterwards cannot be expressed as a softmax |
 | `LinearClassifier` with `post_transform` `NONE` (SVMs, `RidgeClassifier`) | raw scores, no probabilities |
 | text encoders (`OneHotEncoder`, `LabelEncoder`, `TfIdfVectorizer`, `StringNormalizer`), `Imputer` | gopher-learn reads raw text with its own encoders; encode or fill such columns before the model, or train the model in gopher-learn |
-| calibrators (`CalibratedClassifierCV`), `TreeEnsemble` of `ai.onnx.ml` opset 5 | not read yet |
+| calibrators (`CalibratedClassifierCV`) | not read yet |
 
 ## How the reader is tested
 

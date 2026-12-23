@@ -381,3 +381,167 @@ func roundsDownTo(v float32) float64 {
 	}
 	return math.Nextafter(mid, math.Inf(-1))
 }
+
+// readTreeEnsemble reads TreeEnsemble of ai.onnx.ml opset 5, which replaces
+// TreeEnsembleRegressor and TreeEnsembleClassifier: nodes and leaves are in
+// separate lists, every tree has a root index, and the modes, thresholds
+// and leaf weights are tensors. It becomes the same draft as a regressor;
+// post_transform LOGISTIC (one score) and SOFTMAX (several) give the link.
+func readTreeEnsemble(s step) (*treeDraft, error) {
+	n := s.n
+	t := &treeDraft{}
+	tensor := func(name string) ([]float64, int64, error) {
+		a := n.attrs[name]
+		if a == nil || a.t == nil {
+			return nil, 0, nil
+		}
+		v, err := a.t.values()
+		if err != nil {
+			return nil, 0, unsupported("%s: %s: %v", s, name, err)
+		}
+		return v, a.t.dataType, nil
+	}
+	modes, _, err := tensor("nodes_modes")
+	if err != nil {
+		return nil, err
+	}
+	splits, splitType, err := tensor("nodes_splits")
+	if err != nil {
+		return nil, err
+	}
+	t.double = splitType == typeDouble
+	weights, _, err := tensor("leaf_weights")
+	if err != nil {
+		return nil, err
+	}
+	features, yes, no := intsAttr(s, "nodes_featureids"), intsAttr(s, "nodes_truenodeids"), intsAttr(s, "nodes_falsenodeids")
+	yesLeaf, noLeaf := intsAttr(s, "nodes_trueleafs"), intsAttr(s, "nodes_falseleafs")
+	targets, roots := intsAttr(s, "leaf_targetids"), intsAttr(s, "tree_roots")
+	k, leaves := len(features), len(weights)
+	if k == 0 || len(roots) == 0 {
+		return nil, unsupported("%s has no nodes", s)
+	}
+	if len(modes) != k || len(splits) != k || len(yes) != k || len(no) != k || len(yesLeaf) != k || len(noLeaf) != k {
+		return nil, unsupported("%s: the nodes_ attributes differ in length", s)
+	}
+	if len(targets) != leaves {
+		return nil, unsupported("%s: leaf_targetids and leaf_weights differ in length", s)
+	}
+	t.targets = int(getInt(n, "n_targets", 1))
+	if t.targets < 1 || t.targets > 1<<16 {
+		return nil, unsupported("%s has %d targets", s, t.targets)
+	}
+	switch agg := getInt(n, "aggregate_function", 1); agg {
+	case 1:
+	case 0:
+		t.average = true
+	default:
+		return nil, unsupported("%s aggregates with %s; gopher-learn adds up trees (SUM or AVERAGE)", s, [...]string{"AVERAGE", "SUM", "MIN", "MAX"}[min(max(agg, 0), 3)])
+	}
+	switch post := getInt(n, "post_transform", 0); {
+	case post == 0:
+	case post == 2 && t.targets == 1:
+		t.link = linkSigmoid
+	case post == 1 && t.targets >= 2:
+		t.link = linkSoftmax
+	default:
+		return nil, unsupported("%s has post_transform %d for %d scores; gopher-learn reads NONE, LOGISTIC for one score and SOFTMAX for several", s, post, t.targets)
+	}
+	names := [...]string{"BRANCH_LEQ", "BRANCH_LT", "BRANCH_GTE", "BRANCH_GT", "BRANCH_EQ", "BRANCH_NEQ", "BRANCH_MEMBER"}
+	for i := range k {
+		m := int(modes[i])
+		if float64(m) != modes[i] || m < 0 || m > 3 {
+			name := "mode " + strconv.FormatFloat(modes[i], 'g', -1, 64)
+			if m >= 0 && m < len(names) && float64(m) == modes[i] {
+				name = names[m]
+			}
+			return nil, unsupported("%s: node %d has %s; gopher-learn trees split with BRANCH_LEQ, BRANCH_LT, BRANCH_GTE or BRANCH_GT", s, i, name)
+		}
+		if features[i] < 0 || features[i] >= math.MaxInt32 {
+			return nil, unsupported("%s: node %d splits on feature %d", s, i, features[i])
+		}
+		if math.IsNaN(splits[i]) || math.IsInf(splits[i], 0) {
+			return nil, unsupported("%s: node %d has threshold %v", s, i, splits[i])
+		}
+		t.width = max(t.width, int(features[i])+1)
+	}
+	for j := range leaves {
+		if targets[j] < 0 || targets[j] >= int64(t.targets) {
+			return nil, unsupported("%s: leaf %d is for target %d of %d", s, j, targets[j], t.targets)
+		}
+		if !(math.Abs(weights[j]) < math.Inf(1)) {
+			return nil, unsupported("%s: leaf weight %v", s, weights[j])
+		}
+		if !slices.Contains(t.ids, targets[j]) {
+			t.ids = append(t.ids, targets[j])
+		}
+	}
+	slices.Sort(t.ids)
+	// Node i keeps the id i, leaf j becomes the node k+j. Every tree gets
+	// the nodes it reaches from its root; a node reached twice is an error.
+	owner := make([]int, k)
+	for i := range owner {
+		owner[i] = -1
+	}
+	for r, root := range roots {
+		if root < 0 || root >= int64(k) {
+			return nil, unsupported("%s: tree %d has the root %d of %d nodes", s, r, root, k)
+		}
+		tr := &onnxTree{id: int64(r), nodes: map[int64]*treeNode{}}
+		t.trees = append(t.trees, tr)
+		leaf := func(j int64) (int64, error) {
+			if j < 0 || j >= int64(leaves) {
+				return 0, unsupported("%s: tree %d points to the missing leaf %d", s, r, j)
+			}
+			id := int64(k) + j
+			if tr.nodes[id] != nil {
+				return 0, unsupported("%s: tree %d reaches leaf %d twice", s, r, j)
+			}
+			tr.nodes[id] = &treeNode{mode: "LEAF", known: true, weights: map[int64]float64{targets[j]: weights[j]}}
+			return id, nil
+		}
+		stack := []int64{root}
+		for len(stack) > 0 {
+			i := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if owner[i] != -1 {
+				return nil, unsupported("%s: node %d is reached twice", s, i)
+			}
+			owner[i] = r
+			if yesLeaf[i] != 0 && noLeaf[i] != 0 && yes[i] == no[i] {
+				// both branches end in the same leaf: the node is that leaf
+				if _, err := leaf(yes[i]); err != nil {
+					return nil, err
+				}
+				tr.nodes[i] = tr.nodes[int64(k)+yes[i]]
+				delete(tr.nodes, int64(k)+yes[i])
+				continue
+			}
+			nd := &treeNode{feature: features[i], mode: names[int(modes[i])], value: splits[i], known: true}
+			for side, c := range [2]struct {
+				id     int64
+				isLeaf bool
+			}{{yes[i], yesLeaf[i] != 0}, {no[i], noLeaf[i] != 0}} {
+				id := c.id
+				if c.isLeaf {
+					if id, err = leaf(c.id); err != nil {
+						return nil, err
+					}
+				} else {
+					if id < 0 || id >= int64(k) {
+						return nil, unsupported("%s: node %d points to the missing node %d", s, i, id)
+					}
+					stack = append(stack, id)
+				}
+				if side == 0 {
+					nd.yes = id
+				} else {
+					nd.no = id
+				}
+			}
+			tr.nodes[i] = nd
+		}
+	}
+	t.base = make([]float64, t.targets)
+	return t, nil
+}

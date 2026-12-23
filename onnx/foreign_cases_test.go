@@ -506,6 +506,16 @@ func doubleScores(e *onnxTrees, x []float64) []float64 {
 // domain ai.onnx.ml.
 func withTensorAttrs(t testing.TB, file []byte, attrs map[string][]float64) []byte {
 	t.Helper()
+	tensors := map[string]buf{}
+	for k, v := range attrs {
+		tensors[k] = doubleTensor("", []int64{int64(len(v))}, v)
+	}
+	return withTensors(t, file, tensors)
+}
+
+// withTensors adds tensor attributes to the first ai.onnx.ml node.
+func withTensors(t testing.TB, file []byte, attrs map[string]buf) []byte {
+	t.Helper()
 	// The graph (field 7) and its first ai.onnx.ml node (field 1) are
 	// encoded again with the attributes added.
 	var out buf
@@ -545,7 +555,7 @@ func withTensorAttrs(t testing.TB, file []byte, attrs map[string][]float64) []by
 				for _, k := range names {
 					var a buf
 					a.string(1, k)
-					a.message(5, doubleTensor("", []int64{int64(len(attrs[k]))}, attrs[k]))
+					a.message(5, attrs[k])
 					a.int(20, 4)
 					nb.message(5, a)
 				}

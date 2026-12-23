@@ -300,6 +300,9 @@ func FuzzReadONNX(f *testing.F) {
 	for _, c := range foreignCases(f) {
 		f.Add(c.file)
 	}
+	rng := rand.New(rand.NewPCG(7, 7))
+	e := randomTrees(rng, 3, 2, 2, 3, []string{"BRANCH_LEQ", "BRANCH_GT"}, func(t int) []int64 { return []int64{int64(t % 3)} })
+	f.Add(ensemble5File(f, e, 2, typeFloat, []attr{ai("post_transform", 1)}, 3, nil))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		for _, kind := range allReaders {
 			_, m, err := readAs(kind, b)

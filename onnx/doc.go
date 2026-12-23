@@ -99,7 +99,8 @@ XGBoost, is in docs/onnx-import.md of the repository. In short:
     AVERAGE, then optional Sigmoid or Softmax) and TreeEnsembleClassifier
     (LOGISTIC for two classes, SOFTMAX) with the comparisons BRANCH_LEQ,
     BRANCH_LT, BRANCH_GTE and BRANCH_GT; LinearRegressor and
-    LinearClassifier (SOFTMAX, or LOGISTIC for two classes).
+    LinearClassifier (SOFTMAX, or LOGISTIC for two classes); TreeEnsemble of
+    ai.onnx.ml opset 5 with the same comparisons.
   - Metadata names what the graph cannot: "features" and "labels" (JSON
     arrays), "target", and "learner" (network, trees or linear).
 

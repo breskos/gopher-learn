@@ -99,7 +99,7 @@ func (g *graphReader) readPipeline() (*pipeline, error) {
 		}
 	}
 	if p.kind == kindNone {
-		return nil, unsupported("the path %s has no learner: gopher-learn reads Gemm or MatMul layers, TreeEnsembleRegressor, TreeEnsembleClassifier, LinearRegressor and LinearClassifier", g.describeOps())
+		return nil, unsupported("the path %s has no learner: gopher-learn reads Gemm or MatMul layers, TreeEnsembleRegressor, TreeEnsembleClassifier, TreeEnsemble, LinearRegressor and LinearClassifier", g.describeOps())
 	}
 	if p.width == 0 {
 		return nil, unsupported("the number of input features is unknown; give the input the shape [N, features]")
@@ -213,21 +213,20 @@ func (p *pipeline) before(s step) error {
 		if err != nil {
 			return err
 		}
-		p.kind, p.trees = kindTrees, t
-		// With float inputs a runtime compares float32 values; the
-		// thresholds then reproduce that for float64 inputs (see build).
-		t.float32 = g.elem == typeFloat && !t.double
-		p.outputs = t.targets
-		if t.classifier {
-			p.probs, p.labels = true, t.labels
-			p.link = t.link
+		return p.setTrees(t)
+	case "TreeEnsemble":
+		if s.n.domain != mlDomain {
+			break
 		}
-		if t.width > 0 {
-			if p.width == 0 {
-				p.width = t.width
-			}
+		t, err := readTreeEnsemble(s)
+		if err != nil {
+			return err
 		}
-		return p.expandScalar()
+		if t.link != linkNone {
+			p.link, p.probs = t.link, true
+		}
+		return p.setTrees(t)
+
 	case "LinearRegressor", "LinearClassifier":
 		if s.n.domain != mlDomain {
 			break
@@ -658,6 +657,26 @@ func (p *pipeline) after(s step) error {
 		}
 	}
 	return nil
+}
+
+// setTrees makes a tree ensemble the learner.
+func (p *pipeline) setTrees(t *treeDraft) error {
+	g := p.g
+	p.kind, p.trees = kindTrees, t
+	// With float inputs a runtime compares float32 values; the
+	// thresholds then reproduce that for float64 inputs (see build).
+	t.float32 = g.elem == typeFloat && !t.double
+	p.outputs = t.targets
+	if t.classifier {
+		p.probs, p.labels = true, t.labels
+		p.link = t.link
+	}
+	if t.width > 0 {
+		if p.width == 0 {
+			p.width = t.width
+		}
+	}
+	return p.expandScalar()
 }
 
 // afterLearner reads a node after a tree ensemble or linear operator.

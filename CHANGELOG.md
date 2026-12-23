@@ -1,6 +1,11 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **ONNX import of `TreeEnsemble`** (`ai.onnx.ml` opset 5), the tree operator of ONNX 1.16 and later that replaces `TreeEnsembleRegressor` and `TreeEnsembleClassifier`: regressors (`SUM`, `AVERAGE`), binary classifiers (`LOGISTIC`) and multi-class classifiers (`SOFTMAX`), with float or double thresholds and the same float32 semantics at the thresholds.
+
 ## [0.15.1] 2026-12-23
 
 Models from Python come into Go: the `onnx` package reads ONNX models of PyTorch, scikit-learn, LightGBM and XGBoost into gopher-learn models. See [docs/onnx-import.md](docs/onnx-import.md), which defines the graphs the reader understands.
