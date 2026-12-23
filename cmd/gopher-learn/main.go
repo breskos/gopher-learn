@@ -17,6 +17,7 @@ Usage:
   gopher-learn auto <data.csv> -target <column> [flags]    choose the best model for a goal and save it
   gopher-learn evaluate <model.json> <data.csv>           measure a model on labeled data
   gopher-learn predict <model.json> <data.csv>            write predictions as CSV
+  gopher-learn explain <model.json> <record.json>         show what every column contributed to a prediction
   gopher-learn export <model.json> -out <model.onnx>      export a model to ONNX
   gopher-learn serve <model.json> [-addr :8080] [-learn]  serve a model over HTTP
   gopher-learn version                                    print the version
@@ -51,6 +52,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return predict(rest, stdout, stderr)
 	case "export":
 		return export(rest, stdout, stderr)
+	case "explain":
+		return explainCmd(rest, stdout, stderr)
 	case "serve":
 		return serve(rest, stdout, stderr)
 	case "version":

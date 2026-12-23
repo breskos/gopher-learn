@@ -47,6 +47,7 @@ Then predict new rows, or serve the model:
 	gopher-learn auto <data.csv> -target <column> [flags]    choose the best model for a goal and save it
 	gopher-learn evaluate <model.json> <data.csv> [flags]    measure a model on labeled data
 	gopher-learn predict <model.json> <data.csv> [flags]     write predictions as CSV
+	gopher-learn explain <model.json> <record.json> [flags]  show what every column contributed to a prediction
 	gopher-learn export <model.json> [flags]                 export a model to ONNX
 	gopher-learn serve <model.json> [flags]                  serve a model over HTTP
 	gopher-learn version                                     print the version
@@ -106,10 +107,11 @@ Flags:
     (the mean, the default), absolute error (the median) or Huber, squared
     up to delta standard deviations of the target and linear beyond, which
     keeps a few wrong targets from pulling the network towards them.
-  - -interval 0.8: networks for regression: also learn the range that holds
-    the target with this probability (here the 10 % and the 90 % quantile);
-    predict then writes the columns low and high. 0 (the default) means
-    none.
+  - -interval 0.8: regression with a network or trees: also learn the
+    range that holds the target with this probability (here the 10 % and
+    the 90 % quantile; a network gets two more outputs, trees two more tree
+    models); predict then writes the columns low and high. 0 (the default)
+    means none.
   - -comma ",": the field delimiter, for example -comma ';'.
 
 # Auto
@@ -232,6 +234,44 @@ line and the column.
 
 Flags: -out file (default standard output), -keep true|false, -comma.
 
+# Explain
+
+explain shows how much every column moved the prediction of a record. The
+record is a JSON object, as for serve; the file may also hold an array of
+them or {"records": [...]}, and "-" reads standard input:
+
+	echo '{"ordered": "14.03.2026 23:10", "packing": "35 min", "price": "€ 12,50",
+	    "discount": "5 %", "express": "nein", "weight": "16,2 kg"}' > order.json
+	gopher-learn explain orders.json order.json
+
+	late: log-odds 3.61334 = base 0.387965 + contributions (exact)
+
+	  column    contribution
+	  ordered   +1.861        ++++++++++++
+	  express   +0.6966       ++++
+	  weight    +0.5926       ++++
+	  packing   +0.04899
+	  discount  +0.02062
+	  price     +0.006006
+
+The order at 23:10 makes it late more than anything else. The contributions
+are Shapley values and add up to the prediction: for trees exactly
+(TreeSHAP), on the log-odds of the class for two classes and the class
+score for more; for linear models exactly, from the coefficients; for
+networks and ensembles against the mean of the training features, exactly
+for up to ten columns and estimated from 64 orders of the columns for more.
+Calibration is not part of it. Models saved before v0.15 cannot be explained
+(the trees lack the share of the training data in every node, the other
+models the means of their features): train them again. See
+[github.com/breskos/gopher-learn/model.Model.Explain].
+
+Flags:
+
+  - -top 5: show the five columns with the largest contributions and sum
+    the others in one line; 0 (the default) shows all.
+  - -json: print the explanations as JSON (the fields of
+    [github.com/breskos/gopher-learn/model.Explanation]).
+
 # Export
 
 export writes the model as ONNX (IR 8, opset 17), to run it in ONNX Runtime
@@ -257,6 +297,9 @@ serve answers predictions over HTTP:
 
 	POST /predict   one record                       {"label": "late", "scores": {"late": 0.958, "on time": 0.042}}
 	                or {"records": [{...}, {...}]}   {"predictions": [{...}, {"error": "..."}]}
+	POST /explain   one record                       {"label": "late", "scale": "log-odds", "base": 0.388, "value": 3.61,
+	                                                  "contributions": [{"column": "ordered", "value": 1.86}, ...], "exact": true}
+	                or {"records": [{...}, {...}]}   {"explanations": [{...}, {"error": "..."}]}
 	GET  /model                                      task, target, learner, labels and every column with its format
 	GET  /health                                     {"status": "ok"}
 
@@ -267,7 +310,9 @@ For example:
 
 Values may be JSON strings, numbers or booleans. A single record that does not
 fit the model answers 400 with the reason; in a batch, such a record gets an
-error entry and the others are predicted. Regression answers {"value": ...}.
+error entry and the others are predicted. Regression answers {"value": ...},
+with "low" and "high" for a model trained with -interval. /explain gives the
+contributions of every column, in the order of the columns, as explain does.
 
 With -learn, a network model keeps learning from feedback through the
 [gopher-learn/service] package: /predict also returns an event "id" (or uses
@@ -277,6 +322,21 @@ the state. Feedback passes an outlier filter and trains a shadow copy; a new
 version goes live only after it holds up on a rolling holdout set. Trees and
 linear models cannot learn online.
 
+With -anomaly 0.01, serve also checks whether a record looks like the ones
+before it, with an anomaly detector of [gopher-learn/anomaly] that learns
+from every record of /predict. Once it has seen 256 records, the answer
+holds "anomaly", a score between 0 (as normal as it gets) and 1 (no more normal
+than any of the last 256 records), and "anomalous", true for about the
+given share of the records, the most unusual ones:
+
+	{"label": "late", "scores": {...}, "anomaly": 1, "anomalous": true}
+
+A record far outside the data the model was trained on is flagged this way
+instead of getting a confident prediction without comment. The detector
+forgets what it saw more than two windows (512 records) ago, so it follows
+a stream that changes; it starts fresh when serve starts. It works with and
+without -learn, for every model but ensembles.
+
 Flags:
 
   - -addr :8080: the address to listen on.
@@ -285,6 +345,8 @@ Flags:
     guards every new version.
   - -save live.json: with -learn, write every new version to this file, so
     a restarted server continues with what it learned.
+  - -anomaly 0.01: score every record for anomalies and flag about this
+    share of them as anomalous; 0 (the default) means off.
 
 # Input data
 
@@ -330,6 +392,7 @@ flags; the error goes to standard error.
 
 [gopher-learn]: https://github.com/breskos/gopher-learn
 [gopher-learn-data]: https://github.com/breskos/gopher-learn-data
+[gopher-learn/anomaly]: https://pkg.go.dev/github.com/breskos/gopher-learn/anomaly
 [gopher-learn/auto]: https://pkg.go.dev/github.com/breskos/gopher-learn/auto
 [gopher-learn/onnx]: https://pkg.go.dev/github.com/breskos/gopher-learn/onnx
 [gopher-learn/service]: https://pkg.go.dev/github.com/breskos/gopher-learn/service

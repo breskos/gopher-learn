@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/breskos/gopher-learn/anomaly"
 	"github.com/breskos/gopher-learn/model"
 	"github.com/breskos/gopher-learn/nn"
 	"github.com/breskos/gopher-learn/persist"
@@ -22,6 +23,7 @@ func serve(args []string, stdout, stderr io.Writer) error {
 	learn := fs.Bool("learn", false, "keep learning from feedback (POST /feedback); needs a network model")
 	save := fs.String("save", "", "with -learn: file to write every new version of the model to")
 	holdout := fs.Int("holdout", 500, "with -learn: size of the rolling holdout set that guards each new version")
+	anomalies := fs.Float64("anomaly", 0, "score every record for anomalies and flag the most unusual share of them, e.g. 0.01; the answer gets \"anomaly\" (0 to 1) and \"anomalous\" once 256 records have been seen; 0 means off")
 	pos, err := parse(fs, args, 1)
 	if err != nil {
 		return err
@@ -30,7 +32,7 @@ func serve(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	h, err := newServer(m, *learn, *save, *holdout, slog.New(slog.NewTextHandler(stderr, nil)))
+	h, err := newServer(m, options{learn: *learn, save: *save, holdout: *holdout, anomaly: *anomalies}, slog.New(slog.NewTextHandler(stderr, nil)))
 	if err != nil {
 		return err
 	}
@@ -44,10 +46,38 @@ func serve(args []string, stdout, stderr io.Writer) error {
 type server struct {
 	m   *model.Model
 	svc *service.Service
+	det *anomaly.Detector // with -learn the service scores with it
 }
 
-func newServer(m *model.Model, learn bool, save string, holdout int, logger *slog.Logger) (http.Handler, error) {
+// options are the flags of serve.
+type options struct {
+	learn   bool
+	save    string
+	holdout int
+	anomaly float64 // the share of anomalies, 0 for none
+}
+
+func newServer(m *model.Model, o options, logger *slog.Logger) (http.Handler, error) {
 	s := &server{m: m}
+	var det *anomaly.Detector
+	if o.anomaly != 0 {
+		if m.Ensemble != nil {
+			return nil, errors.New("-anomaly needs a model with one encoding; ensembles have one per member")
+		}
+		if !(o.anomaly > 0 && o.anomaly < 0.5) {
+			return nil, errors.New("-anomaly must be in (0, 0.5)")
+		}
+		w := 0
+		for _, c := range m.Columns {
+			w += m.Features(c.Name)
+		}
+		var err error
+		if det, err = anomaly.New(w, anomaly.Config{Share: o.anomaly}); err != nil {
+			return nil, err
+		}
+	}
+	s.det = det
+	learn, save, holdout := o.learn, o.save, o.holdout
 	if learn {
 		if m.Network == nil {
 			return nil, fmt.Errorf("-learn needs a network model; %v models cannot learn online", m.Learner())
@@ -57,6 +87,7 @@ func newServer(m *model.Model, learn bool, save string, holdout int, logger *slo
 		}
 		cfg := service.DefaultConfig()
 		cfg.TargetScaler = m.TargetScaler
+		cfg.Anomaly = det
 		cfg.Holdout = holdout
 		cfg.Logger = logger
 		if save != "" {
@@ -79,6 +110,7 @@ func newServer(m *model.Model, learn bool, save string, holdout int, logger *slo
 	})
 	mux.HandleFunc("GET /model", s.info)
 	mux.HandleFunc("POST /predict", s.predict)
+	mux.HandleFunc("POST /explain", s.explain)
 	if s.svc != nil {
 		mux.HandleFunc("POST /feedback", s.feedback)
 		mux.HandleFunc("GET /stats", func(w http.ResponseWriter, _ *http.Request) { reply(w, http.StatusOK, s.svc.Stats()) })
@@ -89,7 +121,7 @@ func newServer(m *model.Model, learn bool, save string, holdout int, logger *slo
 func (s *server) info(w http.ResponseWriter, _ *http.Request) {
 	reply(w, http.StatusOK, map[string]any{
 		"task": s.m.Task.String(), "target": s.m.Target, "columns": s.m.Columns,
-		"labels": s.m.Labels(), "learner": s.m.Learner().String(), "learning": s.svc != nil,
+		"labels": s.m.Labels(), "learner": s.m.Learner().String(), "learning": s.svc != nil, "anomaly": s.det != nil,
 	})
 }
 
@@ -99,8 +131,14 @@ type prediction struct {
 	Label   string             `json:"label,omitempty"`
 	Scores  map[string]float64 `json:"scores,omitempty"`
 	Value   *float64           `json:"value,omitempty"`
+	Low     *float64           `json:"low,omitempty"`
+	High    *float64           `json:"high,omitempty"`
 	Version int                `json:"version,omitempty"`
-	Error   string             `json:"error,omitempty"`
+	// Anomaly and Anomalous are there with -anomaly once the detector has
+	// learned its first window.
+	Anomaly   *float64 `json:"anomaly,omitempty"`
+	Anomalous *bool    `json:"anomalous,omitempty"`
+	Error     string   `json:"error,omitempty"`
 }
 
 // record turns JSON values (strings, numbers, booleans) into a record.
@@ -149,6 +187,11 @@ func (s *server) one(r model.Record, id string) (prediction, int) {
 			return prediction{Error: err.Error()}, code
 		}
 		out := prediction{ID: p.ID, Version: p.Version}
+		// the service scored the record before it learned it: it had a full
+		// window if it has seen more than one now
+		if d := s.det; d != nil && d.Seen() > int64(d.Config().Window) {
+			out.Anomaly, out.Anomalous = &p.Anomaly, &p.Anomalous
+		}
 		if s.m.Task == nn.Regression {
 			out.Value = &p.Value
 		} else {
@@ -164,10 +207,88 @@ func (s *server) one(r model.Record, id string) (prediction, int) {
 	if err != nil {
 		return prediction{Error: err.Error()}, http.StatusBadRequest
 	}
+	var out prediction
 	if s.m.Task == nn.Regression {
-		return prediction{Value: &p.Value}, http.StatusOK
+		out.Value = &p.Value
+		if p.Interval != nil {
+			out.Low, out.High = &p.Interval.Low, &p.Interval.High
+		}
+	} else {
+		out.Label, out.Scores = p.Label, p.Scores
 	}
-	return prediction{Label: p.Label, Scores: p.Scores}, http.StatusOK
+	if s.det != nil {
+		x, err := s.m.Encode(r)
+		if err != nil {
+			return prediction{Error: err.Error()}, http.StatusBadRequest
+		}
+		if a, err := s.det.Score(x); err == nil {
+			anomalous := a > s.det.Threshold()
+			out.Anomaly, out.Anomalous = &a, &anomalous
+		}
+		if err := s.det.Learn(x); err != nil {
+			return prediction{Error: err.Error()}, http.StatusBadRequest
+		}
+	}
+	return out, http.StatusOK
+}
+
+// current returns the model as it answers now: with -learn, with the live
+// network.
+func (s *server) current() *model.Model {
+	if s.svc == nil {
+		return s.m
+	}
+	c := *s.m
+	c.Network = s.svc.Live().Network
+	return &c
+}
+
+// explanation is the answer of /explain for one record.
+type explanation struct {
+	*model.Explanation
+	Error string `json:"error,omitempty"`
+}
+
+// explain answers {"column": value, ...} or {"records": [...]} with the
+// contribution of every column to the prediction (model.Model.Explain).
+func (s *server) explain(w http.ResponseWriter, req *http.Request) {
+	var body map[string]json.RawMessage
+	if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, 8<<20)).Decode(&body); err != nil {
+		reply(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	m := s.current()
+	one := func(raw map[string]json.RawMessage) (explanation, error) {
+		r, err := record(raw)
+		if err != nil {
+			return explanation{Error: err.Error()}, err
+		}
+		e, err := m.Explain(r)
+		if err != nil {
+			return explanation{Error: err.Error()}, err
+		}
+		return explanation{Explanation: e}, nil
+	}
+	if batch, ok := body["records"]; ok && len(body) == 1 {
+		var raws []map[string]json.RawMessage
+		if err := json.Unmarshal(batch, &raws); err != nil {
+			reply(w, http.StatusBadRequest, map[string]string{"error": "records must be an array of objects"})
+			return
+		}
+		out := make([]explanation, len(raws))
+		for i, raw := range raws {
+			out[i], _ = one(raw)
+		}
+		reply(w, http.StatusOK, map[string]any{"explanations": out})
+		return
+	}
+	delete(body, "id")
+	e, err := one(body)
+	if err != nil {
+		reply(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	reply(w, http.StatusOK, e)
 }
 
 // predict answers {"column": value, ...} or {"records": [...]}. With

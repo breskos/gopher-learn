@@ -13,9 +13,10 @@ go install github.com/breskos/gopher-learn/cmd/gopher-learn@latest
 | `gopher-learn auto data.csv -target late` | reads dates, prices, units, flags, levels, tags and embeddings in text, chooses the encoding of every column and the best model for a goal (`-goal balanced\|accuracy\|speed\|size`), explains the choice |
 | `gopher-learn train data.csv -target price -learner trees` | trains one model (`network`, `trees` or `linear`) and reports its quality on held-out rows |
 | `gopher-learn evaluate model.json test.csv` | accuracy, F1, AUC, log loss and the confusion matrix, or R², RMSE and MAE |
-| `gopher-learn predict model.json new.csv` | predictions and class probabilities as CSV |
+| `gopher-learn predict model.json new.csv` | predictions and class probabilities as CSV, with `low` and `high` for a model with an interval |
+| `gopher-learn explain model.json record.json` | how much every column moved the prediction of a record (Shapley values, exact for trees and linear models) |
 | `gopher-learn export model.json -out model.onnx` | ONNX for ONNX Runtime in Python, C#, Java, JavaScript or C++ |
-| `gopher-learn serve model.json -addr :8080` | `POST /predict` for single records and batches; with `-learn` it keeps learning from feedback |
+| `gopher-learn serve model.json -addr :8080` | `POST /predict` and `POST /explain` for single records and batches; with `-learn` it keeps learning from feedback, with `-anomaly 0.01` it flags records that do not fit |
 
 ## Try it
 
@@ -41,6 +42,23 @@ curl -X POST localhost:8080/predict -d '{"ordered": "14.03.2026 23:10", "packing
     "price": "€ 12,50", "discount": "5 %", "express": "nein", "weight": "16,2 kg"}'
 {"label":"late","scores":{"late":0.9582044589708001,"on time":0.041795541029199954}}
 ```
+
+Why late? `explain` splits the prediction into the part of every column:
+
+```
+gopher-learn explain orders.json order.json
+late: log-odds 3.61334 = base 0.387965 + contributions (exact)
+
+  column    contribution
+  ordered   +1.861        ++++++++++++
+  express   +0.6966       ++++
+  weight    +0.5926       ++++
+  packing   +0.04899
+  discount  +0.02062
+  price     +0.006006
+```
+
+The order at 23:10 matters most. The same answer as JSON comes from `explain -json` and from `POST /explain` of the server.
 
 ## Reference
 
