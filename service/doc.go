@@ -1,5 +1,6 @@
 /*
-Package service runs a network as a production online learning service: it
+Package service runs a network ([New]) or an adaptive random forest of
+Hoeffding trees ([NewForest]) as a production online learning service: it
 serves live predictions, receives the true labels or values later, and keeps
 learning from them without risking the live model.
 

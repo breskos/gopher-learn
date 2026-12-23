@@ -70,7 +70,7 @@ On gopher-learn-data, accuracy (MAE for regression) over the rows after the firs
 | `online/incremental-drift.csv` (MAE) | 0.2133 | 0.0301 | 0.0223 | |
 | `online/air-quality-aging.csv` (MAE) | 0.0277 | 0.0088 | 0.0167 | |
 
-After the abrupt change the static model is at chance (0.50), the retrained trees are back at the next retraining, and the forest replaces trees after a few hundred rows. During a gradual drift both concepts alternate for a while; changes less than a window (`-window`) apart count as one transition, marked at its start. A slowly aging sensor favors retraining on the latest rows. A run over 100,000 rows takes about 1.3 seconds. `Prediction.Replaced` tells a program on which records `Model.Learn` replaced trees.
+After the abrupt change the static model is at chance (0.50), the retrained trees are back at the next retraining, and the forest replaces trees after a few hundred rows. During a gradual drift both concepts alternate for a while; changes less than a window (`-window`) apart count as one transition, marked at its start. A slowly aging sensor favors retraining on the latest rows. A run over 100,000 rows takes 2.3 seconds of CPU time on an Apple M6. `Prediction.Replaced` tells a program on which records `Model.Learn` replaced trees.
 
 ## Memory
 

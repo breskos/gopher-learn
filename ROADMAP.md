@@ -385,15 +385,15 @@ Make it easy and fun to explore what gopher-learn can do. This comes after the t
 ## v1.0.0 — Stable API
 
 - API freeze with semantic-versioning guarantees
-- Test coverage above 85 % in every package (holds since v0.15.2 for every library package; the lowest is `onnx` with 87.5 %)
+- Test coverage above 85 % in every package (holds: since the work on v0.20 every library package, the command line and the internal packages are at 95 % or more; the lowest is `onnx` with 95.0 %; the example programs are not counted)
 - Complete documentation and guides
 
 What the API review of v0.15.2 found to decide before the freeze (nothing renamed yet, since every rename breaks callers):
 
 - `model.Train` returns the training history of the network, `TrainCalibrated` and `TrainEnsemble` return none; one shape for all three (for example a result struct) would be easier to extend.
-- `persist` has four functions per type (`Load`, `Save`, `Read`, `Write` for 13 types, 52 in all) and `onnx` five per learner; a generic `persist.Load[T]` could replace them, or they stay as the clearest form.
+- `persist` has four functions per type (`Load`, `Save`, `Read`, `Write` for 14 types, 56 in all) and `onnx` four per learner (20 in all); a generic `persist.Load[T]` could replace them, or they stay as the clearest form.
 - `ChooseThreshold` and `FitCalibration` take the same five arguments; a shared options struct would keep them in step.
-- `online`, `service` and the coming online trees should share one learner interface (v0.16), so that `service` stops depending on `nn.Network` directly.
+- `online`, `service` and the online trees of `hoeffding` (v0.16) share no learner interface: `service` takes a network (`service.New`) or a forest (`service.NewForest`). One interface would let it serve any learner that learns record by record.
 
 ## Not planned
 

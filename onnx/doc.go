@@ -113,7 +113,9 @@ holds in gopher-learn exactly when it holds for the float32 input of an
 ONNX runtime. Every model that [Model] writes reads back as it was, its
 calibration and threshold included. Imported models have no feature means
 or tree covers, so Model.Explain fails with model.ErrNoMeans or
-gbdt.ErrNoCover; Model.Importance works.
+gbdt.ErrNoCover until Model.SetBackground computes them from records like
+the training data (gopher-learn import -background); Model.Importance
+works.
 
 [Reading ONNX models]: https://github.com/breskos/gopher-learn/blob/master/docs/onnx-import.md
 */

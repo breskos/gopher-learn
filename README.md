@@ -18,6 +18,7 @@ Machine learning for tabular data and streams in pure Go, with no dependencies o
 - Custom losses for networks: absolute error, Huber against outliers, quantiles and the Gaussian likelihood for prediction intervals (also in `model`, `auto` and the command line), or any loss given as its gradient at the outputs (policy gradients for reinforcement learning), gradients with respect to the inputs, soft updates of target networks and optimizer state that survives a restart
 - A training engine that decays the learning rate and keeps the best network according to a criterion of your choice
 - Online learning for streams: test-then-train evaluation, bounded memory and concept drift detection (ADWIN, Page-Hinkley)
+- Online trees: Hoeffding trees and adaptive random forests that learn one record at a time with bounded memory and replace a tree after a drift, also on raw records (`model.Forest`) and in the service
 - A production online learning service: delayed feedback and corrections by event ID, experience replay, outlier filter, gradient clipping, guardrail with automatic rollback and lock-free live predictions
 - Fast: batched training on all CPU cores with bit-identical results, allocation-free inference, and float32 models with a compact binary format for small devices
 - Rich evaluation: confusion matrix, precision, recall, F1, balanced accuracy, ROC-AUC, log loss, Brier score, reliability, RMSE, R² and more
@@ -27,7 +28,7 @@ Machine learning for tabular data and streams in pure Go, with no dependencies o
 - Time series features: lags, windows and differences per series from the past only, a `History` for services, forecasts of several steps, and lag candidates in `auto`
 - Anomaly detection in a stream: Half-Space Trees that learn one record at a time with bounded memory and follow a drift, also in the service and the HTTP server
 - Encoders that turn strings and float vectors into feature vectors, including the hashing trick and TF-IDF for text streams
-- Versioned JSON persistence for models, networks, data sets, online learners, encoders and scalers
+- Versioned JSON persistence for models, networks, trees, forests, data sets, online learners, encoders and scalers
 - ONNX export for networks, trees and linear models with their calibration and threshold, ONNX import of networks, trees and linear models from PyTorch, scikit-learn, LightGBM and XGBoost, and a `gopher-learn` command to train, evaluate, export, import and serve models from CSV files
 
 ## Performance
@@ -211,7 +212,8 @@ Requires Go 1.24 or newer.
 | [`encoders`](encoders) | Feature encoding for strings and float vectors |
 | [`persist`](persist) | Save and load everything as JSON |
 | [`onnx`](onnx) | Export models to ONNX and read ONNX models of PyTorch, scikit-learn, LightGBM and XGBoost |
-| [`cmd/gopher-learn`](cmd/gopher-learn) | Command line: train, auto, evaluate, predict, explain, export, import, serve |
+| [`report`](report) | An HTML page of a training run: quality, loss curves, the training doctor and the network |
+| [`cmd/gopher-learn`](cmd/gopher-learn) | Command line: train, auto, evaluate, predict, explain, export, import, serve, stream, datasets, try |
 
 ## Quickstart
 

@@ -40,6 +40,11 @@ need [Config.MinLeaf] samples (20); [Config.L2], [Config.MinGain] and
 [Config.EarlyStopping] rounds (20) and keeps the trees up to the best round.
 [Config.Loss] [Quantile] with [Config.Alpha] learns a quantile of a
 regression target instead of its mean, for the bounds of an interval.
+[Config.Monotone] forces the score to never fall (+1) or never rise (-1)
+as a feature grows. On a set with learn.Set.Missing, NaN marks a missing
+value and every split learns on which side it goes ([Tree.MissingLeft]).
+[Config.Categorical] names features that hold category codes; they split
+as sets of categories, ordered by their gradient statistics.
 
 # Determinism and speed
 

@@ -86,6 +86,17 @@ describes its format in words ("DD.MM.YYYY hh:mm", "decimal comma, unit €",
   - [Combined]: an [Ensemble] of models trained on the same records,
     voting or stacking ([TrainEnsemble], [Vote], [Stack]); the meta model
     of stacking learns from out-of-fold predictions.
+  - [Forest]: an adaptive random forest of Hoeffding trees (see
+    [github.com/breskos/gopher-learn/hoeffding]) that keeps learning record
+    by record with [Model.Learn], which returns the prediction made before
+    learning and how many trees a drift replaced.
+
+For trees, [Config.Monotone] keeps the prediction from falling (+1) or
+rising (-1) as a column grows, and [Config.Categories] set to
+[TreeCategories] gives every categorical column one code feature that the
+trees split as sets of categories instead of the encoders. For networks,
+[Model.Diagnose] runs the training doctor ([nn.Diagnose]) on the training
+records and the history.
 
 Numeric features are standardized for networks ([Config.Scale],
 [Config.NoScaling]); regression targets too. Trees and linear models need no
@@ -98,8 +109,10 @@ column that is not text is an error by default ([ErrMissing]). With
 [Config.Impute], it is filled with the median of the training data, and every
 column with gaps gets an indicator feature, so the model can learn from the
 gap itself. The model stores the fill values and applies them when it
-predicts. Without Impute, a column whose values have gaps stays text, so data
-that trained before still trains. Missing text is always allowed.
+predicts. With [Config.Gaps] set to [TreeGaps], trees get the gaps
+themselves and learn per split on which side they go. Without Impute, a
+column whose values have gaps stays text, so data that trained before still
+trains. Missing text is always allowed.
 
 # Time series
 
@@ -151,7 +164,9 @@ feature vector the learner sees.
 with TreeSHAP for trees and from the coefficients for linear models, and
 against the mean of the training features ([Model.Means]) for networks and
 ensembles, exact up to ten columns and from sampled orders above. Models
-saved before v0.15 have no means and return [ErrNoMeans].
+saved before v0.15 and models read from ONNX have no means and return
+[ErrNoMeans]; [Model.SetBackground] computes them from records like the
+training data.
 
 See the [guide] for every option and the file format.
 

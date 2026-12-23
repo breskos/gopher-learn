@@ -1,9 +1,10 @@
 // Package report writes the result of a training run as one HTML file:
 // the quality on test data (metrics, a confusion matrix and the metrics of
 // every class, or a plot of predicted against actual values), the loss
-// curves, the layers of the network and the findings of the training
-// doctor. The file has no scripts and no external resources: the plots are
-// inline SVG, so it opens anywhere and can be attached to a ticket.
+// curves, the layers of the network, the findings of the training doctor
+// and line charts of your own ([Chart]), such as the accuracy over a
+// stream. The file has no scripts and no external resources: the plots
+// are inline SVG, so it opens anywhere and can be attached to a ticket.
 //
 //	r := report.Report{Title: "orders", Evaluation: e, History: h, Network: m.Network}
 //	err := r.WriteHTML(f)

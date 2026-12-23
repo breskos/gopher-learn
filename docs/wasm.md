@@ -19,7 +19,7 @@ GOOS=wasip1 GOARCH=wasm go build -o gopher-learn.wasm ./cmd/gopher-learn
 wasmtime --dir . gopher-learn.wasm predict model.json orders.csv
 ```
 
-`train`, `auto`, `evaluate`, `predict`, `explain`, `export` and `import` work as natively and give the same results: a model trained under WASI, its ONNX file and the model read back from it are byte for byte the files of the native command. `serve` needs network sockets, which WASI preview 1 does not have. Your own programs build the same way.
+`train`, `auto`, `evaluate`, `predict`, `explain`, `export`, `import`, `stream`, `datasets` and `try` work as natively and give the same results: a model trained under WASI, its ONNX file and the model read back from it are byte for byte the files of the native command. `serve` needs network sockets, which WASI preview 1 does not have. Your own programs build the same way.
 
 For example, the predictions of the next two days of `regression/smart-meter.csv` from a series model with lags (see [Time series](time-series.md)) are byte for byte the same under the WASI of Node.js as natively:
 

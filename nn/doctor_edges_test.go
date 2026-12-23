@@ -18,16 +18,16 @@ func TestDiagnoseEdges(t *testing.T) {
 		h    *History
 		data Data
 	}{
-		"nothing":         {},
-		"no network":      {h: &History{Epochs: []EpochStats{{TrainLoss: 1}}}, data: Data{X: [][]float64{{1, 2}}, Y: [][]float64{{1, 0}}}},
-		"one epoch":       {n: net, h: &History{Epochs: []EpochStats{{TrainLoss: 1, ValLoss: 2}}}},
-		"nan epochs":      {n: net, h: &History{Epochs: []EpochStats{{TrainLoss: nan, ValLoss: nan}, {TrainLoss: nan}}}},
-		"ragged rows":     {n: net, data: Data{X: [][]float64{{1, 2}, {1}, {1, 2, 3}}, Y: [][]float64{{1, 0}, {0, 1}, {1, 0}}}},
-		"nan inputs":      {n: net, data: Data{X: [][]float64{{nan, 2}, {1, math.Inf(1)}}, Y: [][]float64{{1, 0}, {0, 1}}}},
-		"no targets":      {n: net, data: Data{X: [][]float64{{1, 2}, {3, 4}}}},
-		"short targets":   {n: net, data: Data{X: [][]float64{{1, 2}, {3, 4}}, Y: [][]float64{{1}, {}}}},
-		"wrong width":     {n: net, data: Data{X: [][]float64{{1, 2, 3}}, Y: [][]float64{{1, 0}}}},
-		"empty rows":      {n: net, data: Data{X: [][]float64{{}, {}}, Y: [][]float64{{1, 0}, {0, 1}}}},
+		"nothing":           {},
+		"no network":        {h: &History{Epochs: []EpochStats{{TrainLoss: 1}}}, data: Data{X: [][]float64{{1, 2}}, Y: [][]float64{{1, 0}}}},
+		"one epoch":         {n: net, h: &History{Epochs: []EpochStats{{TrainLoss: 1, ValLoss: 2}}}},
+		"nan epochs":        {n: net, h: &History{Epochs: []EpochStats{{TrainLoss: nan, ValLoss: nan}, {TrainLoss: nan}}}},
+		"ragged rows":       {n: net, data: Data{X: [][]float64{{1, 2}, {1}, {1, 2, 3}}, Y: [][]float64{{1, 0}, {0, 1}, {1, 0}}}},
+		"nan inputs":        {n: net, data: Data{X: [][]float64{{nan, 2}, {1, math.Inf(1)}}, Y: [][]float64{{1, 0}, {0, 1}}}},
+		"no targets":        {n: net, data: Data{X: [][]float64{{1, 2}, {3, 4}}}},
+		"short targets":     {n: net, data: Data{X: [][]float64{{1, 2}, {3, 4}}, Y: [][]float64{{1}, {}}}},
+		"wrong width":       {n: net, data: Data{X: [][]float64{{1, 2, 3}}, Y: [][]float64{{1, 0}}}},
+		"empty rows":        {n: net, data: Data{X: [][]float64{{}, {}}, Y: [][]float64{{1, 0}, {0, 1}}}},
 		"best out of range": {n: net, h: &History{Epochs: []EpochStats{{TrainLoss: 1}, {TrainLoss: 0.5}}, BestEpoch: 7}},
 	} {
 		func() {

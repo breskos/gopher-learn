@@ -144,7 +144,7 @@ search: metric accuracy, goal balanced, 5 folds, rows per round 1000 → 3000, 6
 trees-m (accuracy 0.9737) is 0.21 % better than trees-s (0.9717), within one standard deviation, but more complex and 2.3× larger; chose trees-s, up to 50 trees of depth 3 (goal balanced).
 ```
 
-A candidate is on the **Pareto front** when no other one is better in score, size and latency at once. The report is also data: `report.Results`, `report.Chosen()`, `report.Reason` and `report.Profile`, and it marshals to JSON.
+A candidate is on the **Pareto front** when no other one is better in score, size and latency at once. The report is also data: the fields `Results`, `Reason` and `Profile` and the method `Chosen()` of `auto.Report`, and it marshals to JSON.
 
 ## Which model wins
 

@@ -1,6 +1,6 @@
 # Interop and tooling
 
-gopher-learn models leave Go in two ways: as **ONNX** files, which ONNX Runtime and many other runtimes run in Python, C#, Java, JavaScript, C++ and on mobile devices, and through the **`gopher-learn` command**, which trains, evaluates, exports and serves models from CSV files without writing Go. Models of PyTorch, scikit-learn, LightGBM and XGBoost come the other way: gopher-learn **reads ONNX** files into its own models ([guide](onnx-import.md)).
+gopher-learn models leave Go in two ways: as **ONNX** files, which ONNX Runtime and many other runtimes run in Python, C#, Java, JavaScript, C++ and on mobile devices, and through the **`gopher-learn` command**, which trains, evaluates, explains, exports and serves models from CSV files without writing Go. Models of PyTorch, scikit-learn, LightGBM and XGBoost come the other way: gopher-learn **reads ONNX** files into its own models ([guide](onnx-import.md)).
 
 ## The command line
 
@@ -18,6 +18,8 @@ go install github.com/breskos/gopher-learn/cmd/gopher-learn@latest
 | `gopher-learn export model.json -out model.onnx` | exports a model to ONNX |
 | `gopher-learn import model.onnx -out model.json` | reads an ONNX model of PyTorch, scikit-learn, LightGBM, XGBoost or gopher-learn into a model file ([profile](onnx-import.md)) |
 | `gopher-learn serve model.json -addr :8080` | serves the model as an HTTP API; `-learn` keeps learning from feedback |
+| `gopher-learn stream stream.csv -target label` | replays a stream in order and compares a static model, retrained trees and the online forest under drift ([guide](online.md#simulate-a-stream)) |
+| `gopher-learn datasets` and `gopher-learn try orders` | list the synthetic data sets with their reference results, and let auto choose a model for one ([tour](tour.md)) |
 
 `train` detects numeric and categorical columns, dates, durations, yes/no, formatted numbers such as `€ 1.234,50`, lists of numbers, levels such as low/medium/high and tag lists ([formats](model.md#formats-in-text)), prints the format it read for every input, encodes and scales them and trains a network (`-learner network`, the default) or gradient-boosted trees (`-learner trees`), which both stop early on a validation part, or a linear or logistic regression (`-learner linear`) on all training rows. The task is detected from the target (numbers with more than 20 distinct values mean regression) or set with `-task`. Other flags: `-ignore id,timestamp`, `-impute` (fill missing values of columns that are not text with the median plus an indicator), `-levels tier=bronze,silver,gold` (the order of levels that are not known, repeated for more columns), `-hidden 64,32`, `-epochs`, `-trees`, `-depth`, `-rate`, `-test`, `-seed`, `-comma ';'`. The same seed gives the same model.
 

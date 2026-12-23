@@ -149,7 +149,12 @@ func streamCmd(args []string, stdout, stderr io.Writer) error {
 	// closer than a window are one transition, marked at its start
 	shifts := transitions(drifts, *window)
 	if len(shifts) > 0 {
-		_, _ = fmt.Fprintf(stdout, "the concept changes at rows %s\n", describeShifts(shifts))
+		at := describeShifts(shifts)
+		word := "rows"
+		if len(shifts) == 1 && !strings.Contains(at, " to ") {
+			word = "row"
+		}
+		_, _ = fmt.Fprintf(stdout, "the concept changes at %s %s\n", word, at)
 	}
 	// the curve: one point per window of rows
 	var xs []float64

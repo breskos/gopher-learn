@@ -2,7 +2,8 @@
 Command gopher-learn trains, compares, evaluates, exports, imports and serves
 machine learning models on CSV files, without writing Go. It is one static binary
 with no dependencies; the models are the ones of [gopher-learn]: networks,
-gradient-boosted trees and linear or logistic regression.
+gradient-boosted trees, linear or logistic regression and forests of
+Hoeffding trees that keep learning.
 
 	gopher-learn auto orders.csv -target late       # choose the encoding and the model, save model.json
 	gopher-learn predict model.json new.csv         # predictions with class probabilities as CSV
@@ -469,7 +470,7 @@ For example, on a stream whose concept changes in the middle:
 
 	gopher-learn stream online/abrupt-drift.csv -target label -ignore t -report stream.html
 
-	the concept changes at rows 50001
+	the concept changes at row 50001
 	accuracy per 1000 rows:
 	  up to row  static  retrain  forest
 	      50000   0.921    0.901   0.926

@@ -17,7 +17,7 @@ func TestStream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	for _, want := range []string{"the concept changes at rows 3001", "up to row", "static", "retrain", "forest", "← the concept changes at row 3001", "accuracy over the 5500 rows", "wrote the report"} {
+	for _, want := range []string{"the concept changes at row 3001\n", "up to row", "static", "retrain", "forest", "← the concept changes at row 3001", "accuracy over the 5500 rows", "wrote the report"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in\n%s", want, out)
 		}
