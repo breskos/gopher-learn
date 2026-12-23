@@ -19,7 +19,7 @@ func bound(cfg Config) int {
 	if cfg.Features > 0 {
 		features = cfg.Features
 	}
-	hist := (cfg.Bins-1) + cfg.Bins*stride + stride + 2
+	hist := (cfg.Bins - 1) + cfg.Bins*stride + stride + 2
 	leaf := stride + cfg.Inputs + 6 + features*hist
 	return cfg.MaxLeaves*leaf + cfg.MaxLeaves*2 + cfg.Inputs*3 + 3
 }
