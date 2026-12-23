@@ -25,6 +25,7 @@ Until v1.0.0 minor versions may change the API; every breaking change is listed 
 | v0.14.0 | Honest evaluation: time, weights and thresholds | released |
 | v0.15.0 | Explanations, intervals, anomalies and custom losses | released |
 | v0.15.1 | ONNX import | released |
+| v0.15.2 | Tightening: newer trees, explanations without statistics, service state | done, not released |
 | v0.16.0 | Online trees | planned |
 | v0.17.0 | Trees with constraints, gaps and categories | planned |
 | v0.18.0 | Time series features and performance | planned |
@@ -294,7 +295,21 @@ Goal: models trained in Python come into Go. A network of PyTorch, gradient-boos
 | FR-04 | Command line | `gopher-learn import model.onnx -out model.json` | done |
 | NFR-01 | Exact | weights as the file stores them; tree thresholds such that a float64 input takes the branch an ONNX runtime takes with the float32 input; every model `onnx.Model` writes reads back with the same predictions, calibration and threshold included | done |
 | NFR-02 | Pure Go | the protocol buffers are decoded by hand, no new dependency; no input makes a reader panic (`FuzzReadONNX`) | done |
-| NFR-03 | Checked against the real tools | [testdata/foreign.py](onnx/testdata/foreign.py) exports models of scikit-learn, PyTorch, LightGBM and XGBoost; the CI job `onnx-import` compares the imported models with ONNX Runtime | in CI |
+| NFR-03 | Checked against the real tools | [testdata/foreign.py](onnx/testdata/foreign.py) exports models of scikit-learn, PyTorch, LightGBM and XGBoost; the CI job `onnx-import` compares the imported models with ONNX Runtime | written; the job has not run through yet (CI is blocked by a billing problem of the account) |
+
+## v0.15.2 — Tightening
+
+Goal: close the gaps the scan after v0.15.1 found, before new features start. No API breaks.
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| FR-01 | Newer tree files | `TreeEnsemble` of `ai.onnx.ml` opset 5, which newer converters write instead of `TreeEnsembleRegressor` and `TreeEnsembleClassifier`: modes LEQ, LT, GTE and GT, SUM or AVERAGE, a logistic or softmax result; set membership and MIN/MAX are refused with their name | done |
+| FR-02 | Explaining imported models | an ONNX file holds no feature means and no tree covers; `model.Model.SetBackground(records)` (and `gbdt.Model.SetCover`) computes them from records, `gopher-learn import -background data.csv` does it on import; without it `Explain` says what is missing | done |
+| FR-03 | Example | [examples/onnx-import](examples/onnx-import): export, import, compare 1,000 records, explain before and after `SetBackground` | done |
+| FR-04 | Service state across restarts | `service.Service.WriteState` and `Config.State` keep the predictions that wait for feedback, the replay buffer, the holdout set, the event counter and the range of the outlier filter; `gopher-learn serve -learn -state state.json` writes them every 30 s, after every new version and on Ctrl-C or SIGTERM, and stops cleanly | done |
+| NFR-01 | Coverage | the `onnx` package from 86.8 % to 87.5 % (refusals of scaling, BatchNormalization, Normalizer and result scaling; every file cut at every byte reads or fails cleanly); every library package is above 85 % | done |
+| NFR-02 | Readable code | the column formats of `model` (1,035 lines in one file) split into `parse.go`, `formats.go` and `detect.go`, without changes | done |
+| NFR-03 | Real files | the export of `foreign.py` run against the current converters (needs CI or a local Python setup) | open |
 
 ## v0.16.0 — Online trees
 
@@ -358,8 +373,15 @@ Make it easy and fun to explore what gopher-learn can do. This comes after the t
 ## v1.0.0 — Stable API
 
 - API freeze with semantic-versioning guarantees
-- Test coverage above 85 % in every package
+- Test coverage above 85 % in every package (holds since v0.15.2 for every library package; the lowest is `onnx` with 87.5 %)
 - Complete documentation and guides
+
+What the API review of v0.15.2 found to decide before the freeze (nothing renamed yet, since every rename breaks callers):
+
+- `model.Train` returns the training history of the network, `TrainCalibrated` and `TrainEnsemble` return none; one shape for all three (for example a result struct) would be easier to extend.
+- `persist` has four functions per type (`Load`, `Save`, `Read`, `Write` for 13 types, 52 in all) and `onnx` five per learner; a generic `persist.Load[T]` could replace them, or they stay as the clearest form.
+- `ChooseThreshold` and `FitCalibration` take the same five arguments; a shared options struct would keep them in step.
+- `online`, `service` and the coming online trees should share one learner interface (v0.16), so that `service` stops depending on `nn.Network` directly.
 
 ## Not planned
 
