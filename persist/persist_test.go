@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/breskos/gopher-learn/anomaly"
 	"github.com/breskos/gopher-learn/encoders"
 	"github.com/breskos/gopher-learn/learn"
 	"github.com/breskos/gopher-learn/nn"
@@ -126,5 +127,42 @@ func TestOptimizerFile(t *testing.T) {
 	buf.WriteString(`{"kind":"optimizer","version":2,"data":{"kind":"adam"}}`)
 	if _, err := ReadOptimizer(&buf); err == nil {
 		t.Error("invalid Adam settings read")
+	}
+}
+
+func TestAnomalyFile(t *testing.T) {
+	d, err := anomaly.New(2, anomaly.Config{Window: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 50 {
+		_ = d.Learn([]float64{float64(i % 5), float64(i % 7)})
+	}
+	path := filepath.Join(t.TempDir(), "anomaly.json")
+	if err := SaveAnomaly(path, d); err != nil {
+		t.Fatal(err)
+	}
+	r, err := LoadAnomaly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range [][]float64{{1, 2}, {40, 3}} {
+		a, _ := d.Score(x)
+		b, _ := r.Score(x)
+		if a != b {
+			t.Errorf("score of %v: %v saved, %v loaded", x, a, b)
+		}
+	}
+	var buf bytes.Buffer
+	if err := WriteSet(&buf, learn.NewSet(nn.Regression)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadAnomaly(&buf); !errors.Is(err, ErrFormat) {
+		t.Errorf("set read as anomaly detector: %v", err)
+	}
+	buf.Reset()
+	buf.WriteString(`{"kind":"anomaly","version":2,"data":{"trees":1,"depth":1,"window":10,"share":0.01,"seed":1,"dims":0,"seen":0}}`)
+	if _, err := ReadAnomaly(&buf); err == nil {
+		t.Error("detector without dimensions read")
 	}
 }
