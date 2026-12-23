@@ -1,7 +1,7 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
-## [0.15.0] Unreleased
+## [0.15.0] 2026-12-23
 
 Explanations, intervals, anomalies and custom losses: the answers to *why?*, *how sure?* and *is this record normal?* for a model inside a Go service, and networks that train with a loss of their own. See [docs/explain.md](docs/explain.md), [docs/anomaly.md](docs/anomaly.md), [docs/gradients.md](docs/gradients.md) and the example [trust](examples/trust).
 
