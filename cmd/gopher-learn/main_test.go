@@ -487,7 +487,7 @@ func TestDocumentation(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := string(src)
-	for _, cmd := range []string{"train", "auto", "evaluate", "predict", "explain", "export", "import", "serve"} {
+	for _, cmd := range []string{"train", "auto", "evaluate", "predict", "explain", "export", "import", "serve", "datasets", "try"} {
 		if !strings.Contains(doc, "# "+strings.ToUpper(cmd[:1])+cmd[1:]+"\n") {
 			t.Errorf("no section for %s", cmd)
 		}

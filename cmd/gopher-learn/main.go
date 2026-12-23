@@ -26,6 +26,8 @@ Usage:
   gopher-learn export <model.json> -out <model.onnx>      export a model to ONNX
   gopher-learn import <model.onnx> -out <model.json>      read an ONNX model from PyTorch, scikit-learn, ...
   gopher-learn serve <model.json> [-addr :8080] [-learn]  serve a model over HTTP
+  gopher-learn datasets [folder]                          list the synthetic data sets
+  gopher-learn try <data set> [flags]                     generate a data set and let auto choose a model
   gopher-learn version                                    print the version
 
 Run "gopher-learn <command> -h" for the flags of a command.
@@ -64,6 +66,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return explainCmd(rest, stdout, stderr)
 	case "serve":
 		return serve(rest, stdout, stderr)
+	case "datasets":
+		return datasetsCmd(rest, stdout, stderr)
+	case "try":
+		return tryCmd(rest, stdout, stderr)
 	case "version":
 		_, err := fmt.Fprintln(stdout, "gopher-learn", version())
 		return err
