@@ -21,14 +21,16 @@ var Folders = []struct{ Name, Purpose string }{
 	{"loading", "Edge cases for the loaders: delimiters, ignored columns, missing values and sparse LIBSVM files."},
 	{"benchmark", "Larger files for performance measurements."},
 	{"auto", "Raw records for auto.Fit and gopher-learn auto: each data set is won by a different model, hides dates, prices, levels, tags or lists of numbers in text, needs folds in time order or has a rare class. Load them with model.LoadRecords."},
+	{"anomaly", "Rare events (about 2 % positives): accuracy is misleading, use precision, recall or AUC."},
 }
 
 // All returns every data set, grouped by folder.
 func All() []Dataset {
 	sets := []Dataset{
 		blobs(), imbalanced(), spirals(), highDim(),
-		friedman1(), unscaled(),
-		drift(), gradualDrift(), recurringConcepts(), incrementalDrift(),
+		friedman1(), unscaled(), unevenNoise(),
+		drift(), gradualDrift(), recurringConcepts(), incrementalDrift(), anomalyStream(),
+		transactions(),
 		offers(), deliveries(),
 		intents(),
 		messySemicolon(), messyMissing(), sparseSVM(),
