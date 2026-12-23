@@ -358,3 +358,56 @@ func export(args []string, stdout, stderr io.Writer) error {
 	_, err = fmt.Fprintf(stdout, "wrote %s\ninput: float32 [N, %d] with the columns %s\noutputs: %s\n", *out, len(names), strings.Join(names, ", "), outputs)
 	return err
 }
+
+func importCmd(args []string, stdout, stderr io.Writer) error {
+	fs := flags("import", "<model.onnx>", stderr)
+	out := fs.String("out", "model.json", "model file to write")
+	pos, err := parse(fs, args, 1)
+	if err != nil {
+		return err
+	}
+	m, err := onnx.LoadModel(pos[0])
+	if err != nil {
+		return err
+	}
+	if err := persist.SaveModel(*out, m); err != nil {
+		return err
+	}
+	names := make([]string, len(m.Columns))
+	for i, c := range m.Columns {
+		names[i] = c.Name
+	}
+	kind := "regression of " + m.Target
+	if m.Task == nn.Classification {
+		kind = fmt.Sprintf("classification of %s into %s", m.Target, strings.Join(m.Labels(), ", "))
+	}
+	var extras []string
+	if m.Scaler != nil {
+		extras = append(extras, "input scaling")
+	}
+	if m.TargetScaler != nil {
+		extras = append(extras, "target scaling")
+	}
+	if m.Calibration != nil {
+		extras = append(extras, m.Calibration.Method.String()+" calibration")
+	}
+	if m.Threshold != nil {
+		extras = append(extras, fmt.Sprintf("threshold %.4g for %s", m.Threshold.Value, m.Threshold.Positive))
+	}
+	learner := m.Learner().String()
+	switch {
+	case m.Network != nil:
+		sizes := []string{strconv.Itoa(m.Network.InputSize())}
+		for _, l := range m.Network.Layers {
+			sizes = append(sizes, strconv.Itoa(l.Outputs))
+		}
+		learner += " " + strings.Join(sizes, "-")
+	case m.Trees != nil:
+		learner = fmt.Sprintf("%d trees", len(m.Trees.Trees))
+	}
+	if len(extras) > 0 {
+		learner += " with " + strings.Join(extras, ", ")
+	}
+	_, err = fmt.Fprintf(stdout, "read %s: %s (%s)\ncolumns: %s\nsaved %s\n", pos[0], kind, learner, strings.Join(names, ", "), *out)
+	return err
+}

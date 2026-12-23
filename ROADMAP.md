@@ -24,6 +24,7 @@ Until v1.0.0 minor versions may change the API; every breaking change is listed 
 | v0.13.1 | Formats in parts, ensembles and tuning | released |
 | v0.14.0 | Honest evaluation: time, weights and thresholds | released |
 | v0.15.0 | Explanations, intervals, anomalies and custom losses | released |
+| v0.15.1 | ONNX import | in progress |
 | v0.16.0 | Online trees | planned |
 | v0.17.0 | Trees with constraints, gaps and categories | planned |
 | v0.18.0 | Time series features and performance | planned |
@@ -126,6 +127,7 @@ The state of the art for tabular data and usually stronger than neural networks 
 Done, see [docs/interop.md](docs/interop.md):
 
 - **ONNX export** to serve gopher-learn models anywhere and to exchange models with the Python ecosystem: the [`onnx`](onnx) package exports models, networks, trees and linear models; CI checks every export with ONNX Runtime
+- **ONNX import** ([v0.15.1](#v0151--onnx-import)): networks, trees and linear models of PyTorch, scikit-learn, LightGBM and XGBoost become gopher-learn models, in the profile defined in [docs/onnx-import.md](docs/onnx-import.md); `gopher-learn import`
 - **CLI:** `gopher-learn train data.csv` and `gopher-learn evaluate`, plus `predict` and `export`
 - **Serving:** `gopher-learn serve model.json` as an HTTP endpoint, with `-learn` for online learning through the `service` package
 
@@ -279,6 +281,20 @@ Data and tests (with generators in `internal/synth` and files in gopher-learn-da
 - Intervals in ONNX: the bounds of trees are two more tree ensembles, those of networks two more outputs; the export rejects them for now.
 - Explanations of the interval: `Explain` explains the point prediction.
 - A batch Isolation Forest (planned here before): a detector fitted once does not notice when the normal changes, which is what a service needs; Half-Space Trees cover a fixed data set with one pass, too.
+
+## v0.15.1 — ONNX import
+
+Goal: models trained in Python come into Go. A network of PyTorch, gradient-boosted trees of scikit-learn, LightGBM or XGBoost, or a logistic regression of scikit-learn becomes a gopher-learn model that predicts inside a Go service without ONNX Runtime, saves as JSON, serves with `gopher-learn serve` and, for a network, keeps learning with `serve -learn`. Until now the [`onnx`](onnx) package only wrote files.
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| FR-01 | Readers | `onnx.ReadModel` and `LoadModel` return a `model.Model` with numeric columns; `ReadNetwork`, `ReadGBDT`, `ReadRegression` and `ReadLogistic` return the learner alone, with the scaling folded in | done |
+| FR-02 | A defined profile | one input `[N, features]`, scaling of the inputs, one learner (dense layers, tree ensembles, linear operators), scaling of the result; metadata `features`, `labels`, `target`, `learner`; written down node by node in [docs/onnx-import.md](docs/onnx-import.md) | done |
+| FR-03 | Clear refusals | everything outside the profile fails with `onnx.ErrUnsupported` and names the node and the reason; broken files fail with `ErrFormat`, files above `MaxFileSize` with `ErrTooLarge` | done |
+| FR-04 | Command line | `gopher-learn import model.onnx -out model.json` | done |
+| NFR-01 | Exact | weights as the file stores them; tree thresholds such that a float64 input takes the branch an ONNX runtime takes with the float32 input; every model `onnx.Model` writes reads back with the same predictions, calibration and threshold included | done |
+| NFR-02 | Pure Go | the protocol buffers are decoded by hand, no new dependency; no input makes a reader panic (`FuzzReadONNX`) | done |
+| NFR-03 | Checked against the real tools | [testdata/foreign.py](onnx/testdata/foreign.py) exports models of scikit-learn, PyTorch, LightGBM and XGBoost; the CI job `onnx-import` compares the imported models with ONNX Runtime | in CI |
 
 ## v0.16.0 — Online trees
 

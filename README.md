@@ -26,7 +26,7 @@ Machine learning for tabular data and streams in pure Go, with no dependencies o
 - Anomaly detection in a stream: Half-Space Trees that learn one record at a time with bounded memory and follow a drift, also in the service and the HTTP server
 - Encoders that turn strings and float vectors into feature vectors, including the hashing trick and TF-IDF for text streams
 - Versioned JSON persistence for models, networks, data sets, online learners, encoders and scalers
-- ONNX export for networks, trees and linear models with their calibration and threshold, and a `gopher-learn` command to train, evaluate, export and serve models from CSV files
+- ONNX export for networks, trees and linear models with their calibration and threshold, ONNX import of networks, trees and linear models from PyTorch, scikit-learn, LightGBM and XGBoost, and a `gopher-learn` command to train, evaluate, export, import and serve models from CSV files
 
 ## Performance
 
@@ -100,7 +100,7 @@ On card payments with 3 % fraud, every model without weights stays at a balanced
 
 ## Command line and ONNX
 
-Train, evaluate and serve without writing Go, and run the models anywhere ONNX runs ([guide](docs/interop.md)):
+Train, evaluate and serve without writing Go, run the models anywhere ONNX runs, and bring models of PyTorch, scikit-learn, LightGBM or XGBoost into Go ([guide](docs/interop.md), [ONNX import](docs/onnx-import.md)):
 
 ```
 go install github.com/breskos/gopher-learn/cmd/gopher-learn@latest
@@ -109,6 +109,7 @@ gopher-learn train houses.csv -target price -learner trees   # R², RMSE, MAE on
 gopher-learn auto houses.csv -target price -goal size        # compare all kinds and sizes, keep the best fit
 gopher-learn serve model.json -addr :8080                     # POST /predict {"area": 84, "rooms": 3}
 gopher-learn export model.json -out model.onnx                # for ONNX Runtime in Python, C#, Java, JS
+gopher-learn import torch.onnx -out model.json                # a PyTorch or scikit-learn model, served by gopher-learn
 ```
 
 ## Explainability
@@ -202,8 +203,8 @@ Requires Go 1.24 or newer.
 | [`anomaly`](anomaly) | Anomaly detection in a stream: Half-Space Trees |
 | [`encoders`](encoders) | Feature encoding for strings and float vectors |
 | [`persist`](persist) | Save and load everything as JSON |
-| [`onnx`](onnx) | Export models to ONNX |
-| [`cmd/gopher-learn`](cmd/gopher-learn) | Command line: train, auto, evaluate, predict, explain, export, serve |
+| [`onnx`](onnx) | Export models to ONNX and read ONNX models of PyTorch, scikit-learn, LightGBM and XGBoost |
+| [`cmd/gopher-learn`](cmd/gopher-learn) | Command line: train, auto, evaluate, predict, explain, export, import, serve |
 
 ## Quickstart
 
@@ -328,6 +329,7 @@ label, err := net.Classify([]float64{0, 1})
 - [Online learning](docs/online.md)
 - [Production online learning](docs/service.md)
 - [Interop: ONNX and the command line](docs/interop.md)
+- [Reading ONNX models](docs/onnx-import.md)
 - [Evaluation](docs/evaluation.md)
 - [Encoders](docs/encoders.md)
 - [Examples](examples), with data in [gopher-learn-data](https://github.com/breskos/gopher-learn-data)

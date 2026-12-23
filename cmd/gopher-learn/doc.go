@@ -1,6 +1,6 @@
 /*
-Command gopher-learn trains, compares, evaluates, exports and serves machine
-learning models on CSV files, without writing Go. It is one static binary
+Command gopher-learn trains, compares, evaluates, exports, imports and serves
+machine learning models on CSV files, without writing Go. It is one static binary
 with no dependencies; the models are the ones of [gopher-learn]: networks,
 gradient-boosted trees and linear or logistic regression.
 
@@ -49,6 +49,7 @@ Then predict new rows, or serve the model:
 	gopher-learn predict <model.json> <data.csv> [flags]     write predictions as CSV
 	gopher-learn explain <model.json> <record.json> [flags]  show what every column contributed to a prediction
 	gopher-learn export <model.json> [flags]                 export a model to ONNX
+	gopher-learn import <model.onnx> [flags]                 read an ONNX model into a model file
 	gopher-learn serve <model.json> [flags]                  serve a model over HTTP
 	gopher-learn version                                     print the version
 
@@ -288,6 +289,34 @@ see [gopher-learn/onnx].
 	outputs: value [N, 1]
 
 Flags: -out model.onnx.
+
+# Import
+
+import reads an ONNX model that another tool wrote, PyTorch, scikit-learn,
+XGBoost, LightGBM or gopher-learn itself, and saves it as a model file, so
+that evaluate, predict and serve work with it:
+
+	gopher-learn import churn.onnx -out churn.json
+
+	read churn.onnx: classification of churn into stay, churn (network 4-16-2 with input scaling)
+	columns: age, calls, minutes, plan
+	saved churn.json
+
+It reads models with one input of numeric features: dense networks (Gemm or
+MatMul layers with ReLU, Tanh, Sigmoid or Softmax, LayerNormalization,
+BatchNormalization), gradient-boosted trees and random forest regressors
+(TreeEnsembleRegressor, TreeEnsembleClassifier) and linear models
+(LinearRegressor, LinearClassifier), with scaling of the inputs before
+them. The metadata entries "features", "labels" and "target" name the
+columns, the classes and the target; without them the columns are x0, x1, …
+Other graphs fail with a message that names the node it cannot read; the
+profile it reads is described in [gopher-learn/onnx] and, with recipes for
+PyTorch, scikit-learn, LightGBM and XGBoost, in docs/onnx-import.md of the
+repository. explain needs the feature means and tree covers of the
+training data, which an ONNX file does not hold, so it refuses imported
+models; a network keeps learning with serve -learn.
+
+Flags: -out model.json.
 
 # Serve
 

@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-const usage = `gopher-learn trains, evaluates, exports and serves models from CSV files.
+const usage = `gopher-learn trains, evaluates, exports, imports and serves models from CSV files.
 
 Usage:
   gopher-learn train <data.csv> -target <column> [flags]   train a model and save it as JSON
@@ -19,6 +19,7 @@ Usage:
   gopher-learn predict <model.json> <data.csv>            write predictions as CSV
   gopher-learn explain <model.json> <record.json>         show what every column contributed to a prediction
   gopher-learn export <model.json> -out <model.onnx>      export a model to ONNX
+  gopher-learn import <model.onnx> -out <model.json>      read an ONNX model from PyTorch, scikit-learn, ...
   gopher-learn serve <model.json> [-addr :8080] [-learn]  serve a model over HTTP
   gopher-learn version                                    print the version
 
@@ -52,6 +53,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return predict(rest, stdout, stderr)
 	case "export":
 		return export(rest, stdout, stderr)
+	case "import":
+		return importCmd(rest, stdout, stderr)
 	case "explain":
 		return explainCmd(rest, stdout, stderr)
 	case "serve":

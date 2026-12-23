@@ -1,6 +1,6 @@
 # Interop and tooling
 
-gopher-learn models leave Go in two ways: as **ONNX** files, which ONNX Runtime and many other runtimes run in Python, C#, Java, JavaScript, C++ and on mobile devices, and through the **`gopher-learn` command**, which trains, evaluates, exports and serves models from CSV files without writing Go.
+gopher-learn models leave Go in two ways: as **ONNX** files, which ONNX Runtime and many other runtimes run in Python, C#, Java, JavaScript, C++ and on mobile devices, and through the **`gopher-learn` command**, which trains, evaluates, exports and serves models from CSV files without writing Go. Models of PyTorch, scikit-learn, LightGBM and XGBoost come the other way: gopher-learn **reads ONNX** files into its own models ([guide](onnx-import.md)).
 
 ## The command line
 
@@ -16,6 +16,7 @@ go install github.com/breskos/gopher-learn/cmd/gopher-learn@latest
 | `gopher-learn predict model.json new.csv` | writes the predictions (and class probabilities, or the interval as `low` and `high`) as CSV |
 | `gopher-learn explain model.json record.json` | shows how much every column moved the prediction of a record |
 | `gopher-learn export model.json -out model.onnx` | exports a model to ONNX |
+| `gopher-learn import model.onnx -out model.json` | reads an ONNX model of PyTorch, scikit-learn, LightGBM, XGBoost or gopher-learn into a model file ([profile](onnx-import.md)) |
 | `gopher-learn serve model.json -addr :8080` | serves the model as an HTTP API; `-learn` keeps learning from feedback |
 
 `train` detects numeric and categorical columns, dates, durations, yes/no, formatted numbers such as `€ 1.234,50`, lists of numbers, levels such as low/medium/high and tag lists ([formats](model.md#formats-in-text)), prints the format it read for every input, encodes and scales them and trains a network (`-learner network`, the default) or gradient-boosted trees (`-learner trees`), which both stop early on a validation part, or a linear or logistic regression (`-learner linear`) on all training rows. The task is detected from the target (numbers with more than 20 distinct values mean regression) or set with `-task`. Other flags: `-ignore id,timestamp`, `-impute` (fill missing values of columns that are not text with the median plus an indicator), `-levels tier=bronze,silver,gold` (the order of levels that are not known, repeated for more columns), `-hidden 64,32`, `-epochs`, `-trees`, `-depth`, `-rate`, `-test`, `-seed`, `-comma ';'`. The same seed gives the same model.
@@ -86,7 +87,7 @@ The [`onnx`](../onnx) package exports every kind of predictive model, with no de
 
 `SaveModel`, `SaveNetwork`, `SaveGBDT`, `SaveRegression` and `SaveLogistic` write files. The models use ONNX IR version 8, opset 17 and `ai.onnx.ml` opset 3, which every current runtime supports.
 
-**Inputs and outputs.** Every model has one input `input`, float32 of shape `[N, features]`; for `onnx.Model` the features are the numeric columns in the order of `model.Columns` (alphabetical). Regression models output `value` `[N, 1]`, classifiers `probabilities` `[N, classes]` and `label` `[N]`, the index of the most probable class; networks output `output` and, with labels, `label`. A calibration of `onnx.Model` (Platt scaling with Log, Sigmoid and Div; isotonic regression with Less, Cast and Gather of the piece of the function) is part of `probabilities`, and a decision threshold decides `label`, as `Model.Predict` does. The metadata holds the class names (`labels`), feature names (`features`), the target and the kind of model.
+**Inputs and outputs.** Every model has one input `input`, float32 of shape `[N, features]`; for `onnx.Model` the features are the numeric columns in the order of `Model.Columns` (alphabetical). Regression models output `value` `[N, 1]`, classifiers `probabilities` `[N, classes]` and `label` `[N]`, the index of the most probable class; networks output `output` and, with labels, `label`. A calibration of `onnx.Model` (Platt scaling with Log, Sigmoid and Div; isotonic regression with Less, Cast and Gather of the piece of the function) is part of `probabilities`, and a decision threshold decides `label`, as `Model.Predict` does. The metadata holds the class names (`labels`), feature names (`features`), the target and the kind of model.
 
 **Not exportable:** models with categorical (tags included), date, duration, yes/no, ordinal or vector columns, because the string encoders (dictionaries, n-grams, hashing) and the parsing of text have no ONNX equivalent, and models with missing-value indicators (`model.Config.Impute` on data with gaps). Encode such columns yourself, or export the network on the encoded vector with `onnx.Network`. Fill values of imputation are not part of the graph: an ONNX model needs every input. Formatted numbers (`12 %`, `€ 9,99`) are fine: the ONNX input is the plain number.
 
@@ -109,3 +110,26 @@ print(labels[label[0]], probabilities[0])
 ```
 
 The same file runs in ONNX Runtime for C#, Java, JavaScript (onnxruntime-web, in the browser), C/C++ and on Android and iOS.
+
+## ONNX import
+
+`onnx.ReadModel` and `onnx.LoadModel` read an ONNX model into a `model.Model` with numeric columns; `ReadNetwork`, `ReadGBDT`, `ReadRegression` and `ReadLogistic` return the learner alone. Then a model trained in Python predicts inside a Go service without ONNX Runtime, saves as JSON, serves with `gopher-learn serve` and, if it is a network, keeps learning with `serve -learn`:
+
+```go
+m, err := onnx.LoadModel("churn.onnx")
+if errors.Is(err, onnx.ErrUnsupported) {
+	log.Fatal(err) // names the node the reader cannot read
+}
+p, _ := m.Predict(model.Record{"age": "41", "calls": "3", "minutes": "212.5", "plan": "2"})
+```
+
+```
+$ gopher-learn import churn.onnx -out churn.json
+read churn.onnx: classification of churn into stay, churn (network 4-16-2 with input scaling)
+columns: age, calls, minutes, plan
+saved churn.json
+```
+
+The reader understands one profile of tabular models: one input `[N, features]`, scaling of the inputs (`Sub`, `Mul`, `Div`, `Scaler`, `BatchNormalization`), one learner (dense layers of `Gemm` or `MatMul` with ReLU, tanh, sigmoid and softmax, `LayerNormalization` and `BatchNormalization`; `TreeEnsembleRegressor` and `TreeEnsembleClassifier` of boosting and random forest regressors; `LinearRegressor` and `LinearClassifier`), and the scaling of the result. The metadata entries `features`, `labels`, `target` and `learner` name what the graph cannot. Everything else fails with `onnx.ErrUnsupported` and the reason, for example a random forest classifier, whose averaged leaf probabilities gopher-learn trees cannot express. Every model that `onnx.Model` writes reads back as it was, its calibration and threshold included.
+
+[Reading ONNX models](onnx-import.md) defines the profile node by node, shows how to export from PyTorch, scikit-learn, LightGBM and XGBoost so that gopher-learn reads the file, and explains the precision: tree thresholds are set so that a float64 input takes the branch that an ONNX runtime takes with the float32 input.
