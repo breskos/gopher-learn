@@ -52,6 +52,18 @@ m, _, err := model.Train(ctx, records, model.Config{
 
 Numeric, duration, boolean and ordinal columns can be constrained; a formatted number such as `52 000 €` and an ordinal such as `low/medium/high` work as their values. With `Impute`, the indicator of a missing value stays free. The interval trees of `Config.Intervals` get the same constraints. On loans whose approval rises with income and rating and falls with debt, the accuracy goes from 0.917 to 0.913, and no record with a higher income gets a lower probability. The method and more measurements are in [gbdt](gbdt.md#monotone-constraints).
 
+### Categories in the trees
+
+With trees, `Config.Categories: model.TreeCategories` hands every categorical column to the trees as one feature, the code of its category (`Column.Codes`, the 254 most frequent categories; rarer and unseen ones share one code, a blank value is missing), and the trees split by sets of categories ([gbdt](gbdt.md#categorical-splits)) instead of the features of an encoder. A column named in `Config.Encodings` keeps its encoder. It pays off for columns with many values such as machines, shops or users, whose effects have no order:
+
+| gopher-learn-data | encoders | categories in the trees |
+| --- | --- | --- |
+| `regression/run-to-failure.csv`, 143 machines | RMSE 0.0290 | RMSE 0.0170 |
+| `classification/activity.csv`, 30 users | accuracy 0.9937 | 0.9960, half the training time |
+| `classification/predictive-maintenance.csv`, 40 machines | accuracy 0.9748 | 0.9735, half the training time |
+
+On 120 machines with an effect each, R² rises from 0.44 to 0.99 with three features instead of 15. `auto.Fit` tries it as `trees-cats` when a text column has more than 10 values; on the command line, `gopher-learn train -learner trees -categories trees`. Such a model cannot be exported to ONNX, as no model with text columns can.
+
 ### Trees instead of a network
 
 `Config.Learner: model.Trees` trains [gradient-boosted trees](gbdt.md) in step 4 instead of a network. Categorical columns are encoded as before, but numeric columns and the target are not scaled, because trees don't need it. `Config.Trees` passes the `gbdt.Config` options through, and the validation records stop the training early. On tabular data, trees are usually the stronger and faster choice; `model.ParseLearner("trees")` reads the choice from a flag or a config file.

@@ -27,7 +27,7 @@ Until v1.0.0 minor versions may change the API; every breaking change is listed 
 | v0.15.1 | ONNX import | released |
 | v0.15.2 | Tightening: newer trees, explanations without statistics, service state | done, not released |
 | v0.16.0 | Online trees | done, not released |
-| v0.17.0 | Trees with constraints, gaps and categories | in progress |
+| v0.17.0 | Trees with constraints, gaps and categories | done, not released |
 | v0.18.0 | Time series features and performance | planned |
 | v0.19.0 | WebAssembly and TinyGo | planned |
 | v0.20.0 | Developer experience | planned, after the technical work |
@@ -332,9 +332,9 @@ Goal: gradient-boosted trees that respect business rules and handle gaps and cat
 | --- | --- | --- | --- |
 | FR-01 | Monotonic constraints | `gbdt.Config.Monotone` (per feature: +1, -1 or 0) and `model.Config.Monotone` (per raw column) force a prediction that never falls (or never rises) when that input grows, for example "more income never lowers the credit score". | done, also `gopher-learn train -monotone`; R² on wine quality 0.445 → 0.442 (red) |
 | FR-02 | Missing values in the trees | Every split learns the side for missing values; `model` passes gaps to the trees directly instead of the median and an indicator. `auto` compares both. | done: `learn.Set.Missing`, `gbdt.Tree.MissingLeft`, `model.Config.Gaps`, `train -gaps trees`, the candidate `trees-gaps`; as good as the median, 5 % better where a gap means something |
-| FR-03 | Categorical splits | Categories split as sets (ordered by their gradient statistics, as in LightGBM) instead of one feature per value, for columns with many values. | planned |
+| FR-03 | Categorical splits | Categories split as sets (ordered by their gradient statistics, as in LightGBM) instead of one feature per value, for columns with many values. | done: `gbdt.Config.Categorical`, `model.Config.Categories`, `train -categories trees`, the candidate `trees-cats`; RMSE 0.0295 → 0.0172 on 143 machines |
 | NFR-01 | Constraints hold | Tests check monotonicity on a grid over every constrained input, also for models loaded from a file and exported to ONNX. | done for the constraints: `TestMonotone`, `TestMonotoneModel`, `TestMonotoneExport` |
-| NFR-02 | Compatible | Models saved before predict as before; ONNX export supports the missing-value side, categorical splits only where the ONNX tree operator can express them. | in progress: old models predict as before (`TestMissingSets`), the missing-value side is exported and read (`TestMissingExport`); categorical splits are next |
+| NFR-02 | Compatible | Models saved before predict as before; ONNX export supports the missing-value side, categorical splits only where the ONNX tree operator can express them. | done: old models predict as before (`TestMissingSets`), the missing-value side is exported and read (`TestMissingExport`); opset 3 cannot express sets of categories, so their export is refused with a clear message; an export with `BRANCH_MEMBER` of opset 5 is left for later |
 
 ## v0.18.0 — Time series features and performance
 

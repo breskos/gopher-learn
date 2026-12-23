@@ -34,6 +34,7 @@ Each round adds a small regression tree that corrects the errors of all trees be
 | `Validation`, `EarlyStopping` | –, 20 | stop when the validation loss has not improved for 20 rounds, keep the best round |
 | `Workers`, `Seed` | all cores, 0 | parallelism, randomness |
 | `Loss`, `Alpha` | `SquaredError`, – | regression: the mean, or with `Quantile` the quantile `Alpha` (default 0.5, the median) |
+| `Categorical` | – | the features that hold category codes 0 to 254, split by sets of categories ([categorical splits](#categorical-splits)) |
 | `Monotone` | – | per feature +1, -1 or 0: the score only rises, only falls or is free when the feature grows ([monotone constraints](#monotone-constraints)) |
 
 A good recipe: set a `Validation` set, a small learning rate (0.05) and many trees (1000); early stopping picks the number of trees.
@@ -74,6 +75,16 @@ m, _ := gbdt.Fit(set, gbdt.Config{})
 ```
 
 The other learners (networks, linear models, PCA, anomaly detection, `online`, `tune`) refuse a set with `Missing` with `learn.ErrMissing`. Filling with the median is about as good for trees, because the many equal values get a bin of their own that a split can isolate like an indicator: on random gaps both are within 1 % of each other, and where a gap means something (a sensor that fails when it is hot), the trees are 5 % better (RMSE 0.474 against 0.501). The gains are elsewhere: no fill values to keep, two features fewer per column with gaps, and a model that ONNX can run with gaps. Data without missing values trains and predicts exactly as before, at the same speed. `model.Config.Gaps` passes the gaps of raw records ([Models](model.md#missing-values)).
+
+## Categorical splits
+
+A feature in `Categorical` holds the code of a category, 0 to 254 (NaN for a missing one in a set with `Missing`). A split on it sends a set of categories left instead of the values up to a threshold, so one split can group shops 3, 17 and 42 against the rest, which one-hot features need many splits for and codes taken as numbers cannot do at all. As in LightGBM, the categories of a node are sorted by their ratio of gradient to Hessian (smoothed by 10), and every prefix of the order from both ends, up to 32 categories, is a candidate; with up to four categories each is tried alone against the rest. Categories with fewer than 10 samples in the node are not ordered and stay on the right with those the training did not see, and categorical splits get an extra L2 of 10: with 143 machines and five rows each, ordering them all fit the noise (RMSE 0.0398 against 0.0329 with the encoders), with these rules both are equal, and from 15 rows per machine on the sets win (0.0286 against 0.0331).
+
+```go
+m, _ := gbdt.Fit(set, gbdt.Config{Categorical: []int{0}}) // feature 0 is the shop
+```
+
+On 60 shops with an effect each and a curved numeric feature, trees of depth 4 reach an RMSE of 0.31 with categorical splits, 0.63 with the codes as numbers and 1.18 one-hot (61 features). The sets are in `Tree.Categories`; predictions, `Contributions`, monotone constraints on the other features and JSON work as for numeric splits, and plain models train and predict exactly as fast as before. The ONNX export refuses trees with categorical splits, because `TreeEnsembleRegressor` of opset 3 cannot express sets. `model.Config.Categories` codes the categorical columns of raw records ([Models](model.md#categories-in-the-trees)).
 
 ## Explaining a prediction
 

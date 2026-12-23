@@ -48,11 +48,12 @@ gopher-learn auto auto/tickets.csv -target status -levels tier=bronze,silver,gol
 | `network-s` | network with one hidden layer of 16 | 3 |
 | `network-l` | network with hidden layers of 64 and 32; needs at least 1,000 rows | 4 |
 | `trees-l` | up to 800 trees of depth 8, learning rate 0.05; needs at least 300 rows | 5 |
-
+| `trees-gaps` | as `trees-m`, missing numbers go to the trees ([missing values](model.md#missing-values)); only if numbers have gaps | 2 |
+| `trees-cats` | as `trees-m`, every text column one code that the trees split by sets of categories ([categories](model.md#categories-in-the-trees)); only if a text column has more than 10 values | 2 |
 | `voting` | the best model of every learner, up to three, its predictions averaged and weighted by their scores | 100 |
 | `stacking` | the same members, combined by a logistic or linear regression on their out-of-fold predictions | 101 |
 
-The rank orders the candidates from simple to complex; the goal Balanced prefers a lower rank. Trees and networks stop early on a validation part of their training data. `Config.Learners` restricts the competition, for example to `[]model.Learner{model.Linear, model.Trees}`; the ensembles compete when it is nil or holds `model.Combined`.
+The rank orders the candidates from simple to complex; the goal Balanced prefers a lower rank. On `regression/run-to-failure.csv` of gopher-learn-data, whose wear depends on which of 143 machines it is, `trees-cats` wins with an RMSE of 0.0172; the best candidate with the encoders reaches 0.0295. Trees and networks stop early on a validation part of their training data. `Config.Learners` restricts the competition, for example to `[]model.Learner{model.Linear, model.Trees}`; the ensembles compete when it is nil or holds `model.Combined`.
 
 ## Formats and IDs
 
