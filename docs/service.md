@@ -153,6 +153,21 @@ On the event logs of gopher-learn-data (`service/deliveries.csv` and `service/of
 
 The live version is an immutable copy of the network behind an `atomic.Pointer`. `Predict` loads the pointer and predicts without any lock on the network; it only takes a short lock to park the input. Training holds a separate lock and changes only the shadow copy. Publishing clones the shadow copy and swaps the pointer, so a prediction always sees exactly one complete version (`Prediction.Version`). `TestConcurrentPredictions` checks under the race detector that every answer of four predicting goroutines equals the output of the version it names, while feedback trains and publishes.
 
+## Anomalies
+
+Feedback says whether a prediction was right; it arrives late or not at all. `Config.Anomaly` looks at the inputs themselves at once: an [anomaly.Detector](anomaly.md) scores every input of `Predict` before it learns it, and `Prediction.Anomaly` (between 0 and 1) and `Prediction.Anomalous` (above its threshold) tell the caller that this request does not look like the recent ones, before it acts on the prediction. `Stats.Anomalies` counts them.
+
+```go
+det, _ := anomaly.Fit(history, anomaly.Config{Share: 0.01}) // start on history, or it scores after one window
+cfg.Anomaly = det
+p, _ := s.Predict(features)
+if p.Anomalous {
+	// route to a person, ask for a second opinion, do not act automatically
+}
+```
+
+The detector takes the inputs of the network (raw before the `Scaler`) and must have as many dimensions; the service checks it. Until its first window is full, both fields stay zero. It costs about 1 µs per request. It is not part of the snapshots: save it with `persist.SaveAnomaly` if it should survive a restart.
+
 ## Speed
 
 Apple M1, network 2-8-2, default configuration:
@@ -184,6 +199,7 @@ With such a small network, the lock that parks the input dominates, so parallel 
 | `PublishEvery`, `History`, `SnapshotDir`, `SnapshotOptimizer` | 100, 5, –, off | versions, optimizer state with them |
 | `OnPublish`, `OnRollback` | – | callbacks |
 | `Epsilon` | 0 | exploration |
+| `Anomaly` | – | anomaly score of every input |
 | `Seed`, `Now`, `Logger` | – | reproducibility, clock, logging |
 
 Zero values select the defaults, so `service.Config{}` works.

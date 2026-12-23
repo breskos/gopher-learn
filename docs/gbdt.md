@@ -8,6 +8,7 @@ label, err := m.Classify(x)
 p, err := m.Probabilities(x)                // one probability per class
 y, err := m.Predict(x)                      // regression
 e, err := m.Evaluate(test, 0)
+base, phi, err := m.Contributions(x, 0)     // why: base + the sum of phi is the score (TreeSHAP)
 ```
 
 ## How it works
@@ -32,8 +33,25 @@ Each round adds a small regression tree that corrects the errors of all trees be
 | `Bins` | 256 | value ranges per feature |
 | `Validation`, `EarlyStopping` | –, 20 | stop when the validation loss has not improved for 20 rounds, keep the best round |
 | `Workers`, `Seed` | all cores, 0 | parallelism, randomness |
+| `Loss`, `Alpha` | `SquaredError`, – | regression: the mean, or with `Quantile` the quantile `Alpha` (default 0.5, the median) |
 
 A good recipe: set a `Validation` set, a small learning rate (0.05) and many trees (1000); early stopping picks the number of trees.
+
+## Quantiles
+
+With `Loss: gbdt.Quantile` and `Alpha`, a regression model learns the quantile of the target instead of its mean, with the pinball loss: below the prediction lies the share `Alpha` of the targets. The gradient is the sign of the error weighted by `Alpha`, and every leaf gets the `Alpha` quantile of the residuals of its samples (weighted by the sample weights), so the trees step to the quantile directly; the base is the quantile of the target, and early stopping watches the pinball loss of the validation set.
+
+```go
+lo, _ := gbdt.Fit(train, gbdt.Config{Loss: gbdt.Quantile, Alpha: 0.1, Validation: val})
+hi, _ := gbdt.Fit(train, gbdt.Config{Loss: gbdt.Quantile, Alpha: 0.9, Validation: val})
+// [lo.Predict(x), hi.Predict(x)] holds the target with 80 % probability
+```
+
+On noise whose spread grows from 0.1 to 1.6, the models with `Alpha` 0.1, 0.5 and 0.9 have 9.2 %, 51.8 % and 90.4 % of new samples below them, and the interval is five times wider where the noise is large. `model.Config.Intervals` trains both bounds next to the trees of a `model.Model` ([Models](model.md#losses-and-intervals)). Classification always uses the log loss.
+
+## Explaining a prediction
+
+`m.Contributions(x, output)` splits the score of one sample into the part of every feature with TreeSHAP (Lundberg et al. 2020): `base` is the mean score over the training data, and `base` plus all contributions is the raw score, exactly (`output` 0 for regression and two classes, where the score is the log-odds of the second class; else the class). The expectation over the features not yet known follows the training samples as the trees split them: every node stores their weight, `Tree.Cover`. Tests compare the result with the Shapley values over all subsets of the features. 200 trees of depth 5 are explained in 0.37 ms with two allocations. `model.Model.Explain` does this for raw records and sums the features of every column ([Explainability](explain.md#one-prediction-modelexplain)).
 
 ## Feature importance
 
@@ -88,7 +106,7 @@ What makes it fast and small:
 
 ## Saving
 
-`persist.SaveGBDT` and `LoadGBDT` store the model as JSON (validated on load: every tree must be a proper binary tree with finite values). A `model.Model` with trees is saved with `persist.SaveModel` like any other model. `onnx.GBDT` exports the trees to ONNX with the `TreeEnsembleRegressor` operator of the `ai.onnx.ml` domain; see [interop](interop.md).
+`persist.SaveGBDT` and `LoadGBDT` store the model as JSON (validated on load: every tree must be a proper binary tree with finite values). Since v0.15 every node also stores its cover, which makes the file about 9 % larger; models saved before load and predict as before, but `Contributions` returns `ErrNoCover` for them. A `model.Model` with trees is saved with `persist.SaveModel` like any other model. `onnx.GBDT` exports the trees to ONNX with the `TreeEnsembleRegressor` operator of the `ai.onnx.ml` domain; see [interop](interop.md).
 
 ## Limits
 

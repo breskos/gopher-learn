@@ -13,7 +13,8 @@ go install github.com/breskos/gopher-learn/cmd/gopher-learn@latest
 | `gopher-learn train data.csv -target price` | trains a model on raw CSV records, reports its quality on a held-out 20 % and writes `model.json` |
 | `gopher-learn auto data.csv -target price -goal size` | lets linear models, trees and networks of several sizes compete, prints the report and writes the best fit to `model.json` |
 | `gopher-learn evaluate model.json test.csv` | measures a saved model on labeled data |
-| `gopher-learn predict model.json new.csv` | writes the predictions (and class probabilities) as CSV |
+| `gopher-learn predict model.json new.csv` | writes the predictions (and class probabilities, or the interval as `low` and `high`) as CSV |
+| `gopher-learn explain model.json record.json` | shows how much every column moved the prediction of a record |
 | `gopher-learn export model.json -out model.onnx` | exports a model to ONNX |
 | `gopher-learn serve model.json -addr :8080` | serves the model as an HTTP API; `-learn` keeps learning from feedback |
 
@@ -62,10 +63,13 @@ gopher-learn serve model.json -addr :8080
 | --- | --- | --- |
 | `POST /predict` | one record: `{"area": 84, "city": "leipzig", "rooms": 3}` | `{"label": "yes", "scores": {"no": 0.1, "yes": 0.9}}` or `{"value": 312000}` |
 | `POST /predict` | several: `{"records": [{…}, {…}]}` | `{"predictions": [{…}, {…}]}`; a broken record gets an `error` entry |
+| `POST /explain` | one record or `{"records": […]}` | `{"label": "late", "scale": "log-odds", "base": 0.39, "value": 3.61, "contributions": [{"column": "ordered", "value": 1.86}, …], "exact": true}`, or `{"explanations": […]}` |
 | `GET /model` | | task, target, columns, labels, learner |
 | `GET /health` | | `{"status": "ok"}` |
 
-Values may be JSON strings, numbers or booleans. A record with a missing value in a column that is not text, or a value that does not fit the column's format, answers 400 with the reason.
+Values may be JSON strings, numbers or booleans. A record with a missing value in a column that is not text, or a value that does not fit the column's format, answers 400 with the reason. A regression model trained with an interval (`train -interval 0.8`, or `auto` when the interval held on its folds) also answers `low` and `high`. `/explain` gives the contribution of every column ([explainability](explain.md#one-prediction-modelexplain)).
+
+**Anomalies.** With `-anomaly 0.01`, an [anomaly detector](anomaly.md) scores the encoded features of every record of `/predict` and learns them afterwards: once it has seen one window of 256 records, every answer also has `"anomaly"` (between 0 and 1) and `"anomalous"` (true for about the given share of the records). It needs no labels and works with `-learn` too; `GET /model` shows whether a detector runs (`"anomaly": true`), and with `-learn` `GET /stats` counts the anomalies. Ensembles are rejected: their members encode the records differently.
 
 **Learning while serving.** With `-learn`, a network model runs inside the [`service`](service.md) package: `/predict` also returns an event `id` (or uses an `"id"` you send), `POST /feedback` with `{"id": "...", "label": "..."}` (or `"value"`) trains on the true outcome later, and `GET /stats` shows the state. Feedback passes the outlier filter, trains a shadow copy with replay and clipped gradients, and a new version only goes live after the guardrail on a rolling holdout set (`-holdout 500`). With `-save live.json`, every new version is written to that file, so a restarted server continues with what it learned. Trees cannot learn online.
 

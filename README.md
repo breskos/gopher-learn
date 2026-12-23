@@ -21,7 +21,9 @@ Machine learning for tabular data and streams in pure Go, with no dependencies o
 - A production online learning service: delayed feedback and corrections by event ID, experience replay, outlier filter, gradient clipping, guardrail with automatic rollback and lock-free live predictions
 - Fast: batched training on all CPU cores with bit-identical results, allocation-free inference, and float32 models with a compact binary format for small devices
 - Rich evaluation: confusion matrix, precision, recall, F1, balanced accuracy, ROC-AUC, log loss, Brier score, reliability, RMSE, R² and more
-- Model selection and explainability: grid and random hyperparameter search with cross-validation, permutation feature importance
+- Model selection and explainability: grid and random hyperparameter search with cross-validation, permutation feature importance, and the contribution of every column to a single prediction (TreeSHAP for trees, exact for linear models)
+- Prediction intervals for networks and trees, with their coverage checked on the folds by `auto`
+- Anomaly detection in a stream: Half-Space Trees that learn one record at a time with bounded memory and follow a drift, also in the service and the HTTP server
 - Encoders that turn strings and float vectors into feature vectors, including the hashing trick and TF-IDF for text streams
 - Versioned JSON persistence for models, networks, data sets, online learners, encoders and scalers
 - ONNX export for networks, trees and linear models with their calibration and threshold, and a `gopher-learn` command to train, evaluate, export and serve models from CSV files
@@ -129,6 +131,27 @@ noise    0.002 ± 0.003   ← unused
 
 It works for every model, needs no retraining, runs on all cores and exposes data leaks: a column that is only known after the outcome stands out with a far higher importance than everything else.
 
+Why did the model predict this for this record? `m.Explain` splits one prediction into the contribution of every column, which add up to it: exactly with TreeSHAP for trees and from the coefficients for linear models, against the mean of the training data for networks. Also `gopher-learn explain` and `POST /explain`.
+
+```go
+e, _ := m.Explain(order) // late: log-odds 3.613 = base 0.388 +1.861 (ordered) +0.697 (express) +0.593 (weight) …
+```
+
+## Intervals and anomalies
+
+How sure is a prediction, and does the record fit at all? `Config.Intervals` trains the bounds of an 80 % interval next to a network or trees, and an `anomaly.Detector` scores every record against the recent ones without labels ([intervals](docs/model.md#losses-and-intervals), [anomalies](docs/anomaly.md), [example](examples/trust)):
+
+```go
+m, _, _ := model.Train(ctx, records, model.Config{Target: "y", Task: nn.Regression, Learner: model.Trees, Intervals: []float64{0.1, 0.9}})
+p, _ := m.Predict(record) // p.Value 4.44, p.Interval.Low 2.60, p.Interval.High 6.04
+
+d, _ := anomaly.New(6, anomaly.Config{})
+s, err := d.Score(reading) // 0.5 is typical, above d.Threshold() the most unusual 1 %
+_ = d.Learn(reading)
+```
+
+On noise that grows sixteen-fold, the interval of the trees holds 79 % of new records and is five times wider where the noise is large; `auto` gives the winner of a regression the interval only if it held on its folds. The detector takes 0.3 µs per record, finds anomalies in a pump stream with an AUC of 0.96 and, after the pump changes, scores against the new normal two windows later. `service.Config.Anomaly` and `gopher-learn serve -anomaly 0.01` flag every request that does not look like the ones before.
+
 ## Custom losses and gradients
 
 Train a network with a loss of your own: a median or Huber against outliers, quantiles for an interval, or a gradient at the outputs for losses without targets, such as a policy that learns from rewards ([guide](docs/gradients.md), [example](examples/custom-loss)):
@@ -176,10 +199,11 @@ Requires Go 1.24 or newer.
 | [`tune`](tune) | Hyperparameter search with cross-validation |
 | [`auto`](auto) | Automatic model choice and encoding: linear, trees or network, by goal |
 | [`explain`](explain) | Permutation feature importance |
+| [`anomaly`](anomaly) | Anomaly detection in a stream: Half-Space Trees |
 | [`encoders`](encoders) | Feature encoding for strings and float vectors |
 | [`persist`](persist) | Save and load everything as JSON |
 | [`onnx`](onnx) | Export models to ONNX |
-| [`cmd/gopher-learn`](cmd/gopher-learn) | Command line: train, auto, evaluate, predict, export, serve |
+| [`cmd/gopher-learn`](cmd/gopher-learn) | Command line: train, auto, evaluate, predict, explain, export, serve |
 
 ## Quickstart
 
@@ -296,6 +320,7 @@ label, err := net.Classify([]float64{0, 1})
 - [Model selection](docs/selection.md)
 - [Automatic model choice](docs/auto.md)
 - [Explainability](docs/explain.md)
+- [Anomaly detection](docs/anomaly.md)
 - [Custom losses and gradients](docs/gradients.md)
 - [Performance](docs/performance.md)
 - [Embedded systems](docs/embedded.md)
