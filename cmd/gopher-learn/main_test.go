@@ -776,3 +776,60 @@ func TestWriteAtomic(t *testing.T) {
 		t.Fatalf("temporary files left: %v", left)
 	}
 }
+
+// TestServeForest serves a forest that keeps learning and saves itself.
+func TestServeForest(t *testing.T) {
+	dir := t.TempDir()
+	data := writeCSV(t, dir, 3000, true)
+	path := filepath.Join(dir, "f.json")
+	out, err := cli(t, "train", data, "-target", "class", "-ignore", "id,y", "-comma", ";", "-learner", "forest", "-out", path)
+	if err != nil || !strings.Contains(out, "forest") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	m, err := persist.LoadModel(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := filepath.Join(dir, "live.json")
+	h, err := newServer(m, options{learn: true, save: saved, holdout: 50}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	if code, body := request(t, srv, "GET", "/model", ""); code != 200 || !strings.Contains(body, `"learner":"forest"`) || !strings.Contains(body, `"learning":true`) {
+		t.Fatalf("%d %s", code, body)
+	}
+	rng := rand.New(rand.NewPCG(5, 5))
+	for i := range 600 {
+		a, b := rng.NormFloat64(), rng.Float64()*10
+		city := []string{"berlin", "paris", "rome"}[rng.IntN(3)]
+		label := "low"
+		if a+b/5 > 1 || city == "rome" {
+			label = "high"
+		}
+		body := fmt.Sprintf(`{"id": "f%d", "a": %g, "b": %g, "city": %q}`, i, a, b, city)
+		if code, resp := request(t, srv, "POST", "/predict", body); code != 200 {
+			t.Fatalf("%d %s", code, resp)
+		}
+		if code, resp := request(t, srv, "POST", "/feedback", fmt.Sprintf(`{"id": "f%d", "label": %q}`, i, label)); code != 200 {
+			t.Fatalf("feedback: %d %s", code, resp)
+		}
+	}
+	if code, body := request(t, srv, "GET", "/stats", ""); code != 200 || strings.Contains(body, `"Published":0`) {
+		t.Fatalf("%d %s", code, body)
+	}
+	if code, body := request(t, srv, "POST", "/explain", `{"a": 2.5, "b": "3", "city": "rome"}`); code != 200 || !strings.Contains(body, `"scale":"probability"`) {
+		t.Fatalf("explain: %d %s", code, body)
+	}
+	live, err := persist.LoadModel(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live.Forest == nil || live.Forest.Samples <= m.Forest.Samples {
+		t.Fatalf("the saved forest did not learn: %v", live.Forest)
+	}
+	if out, err := cli(t, "export", path, "-out", filepath.Join(dir, "f.onnx")); err == nil || !strings.Contains(out+err.Error(), "forest") {
+		t.Errorf("export of a forest: %v %s", err, out)
+	}
+}

@@ -26,7 +26,7 @@ import (
 func serve(args []string, stdout, stderr io.Writer) error {
 	fs := flags("serve", "<model.json>", stderr)
 	addr := fs.String("addr", ":8080", "address to listen on")
-	learn := fs.Bool("learn", false, "keep learning from feedback (POST /feedback); needs a network model")
+	learn := fs.Bool("learn", false, "keep learning from feedback (POST /feedback); needs a network or forest model")
 	save := fs.String("save", "", "with -learn: file to write every new version of the model to")
 	state := fs.String("state", "", "with -learn: file that keeps the predictions waiting for feedback, the replay buffer and the holdout set across restarts; read at the start if it exists, written every 30 s, after every new version and when the server stops")
 	holdout := fs.Int("holdout", 500, "with -learn: size of the rolling holdout set that guards each new version")
@@ -157,8 +157,8 @@ func newServer(m *model.Model, o options, logger *slog.Logger) (*server, error) 
 	s.det = det
 	learn, save, holdout := o.learn, o.save, o.holdout
 	if learn {
-		if m.Network == nil {
-			return nil, fmt.Errorf("-learn needs a network model; %v models cannot learn online", m.Learner())
+		if m.Network == nil && m.Forest == nil {
+			return nil, fmt.Errorf("-learn needs a network or forest model; %v models cannot learn online", m.Learner())
 		}
 		if m.Intervals != nil {
 			return nil, errors.New("-learn does not support models with intervals yet")
@@ -172,7 +172,7 @@ func newServer(m *model.Model, o options, logger *slog.Logger) (*server, error) 
 			cfg.OnPublish = func(v service.Version) {
 				if save != "" {
 					c := *m
-					c.Network = v.Network
+					c.Network, c.Forest = v.Network, v.Forest
 					if err := writeAtomic(save, func(w io.Writer) error { return persist.WriteModel(w, &c) }); err != nil {
 						logger.Error("saving the model failed", "error", err)
 					}
@@ -197,7 +197,12 @@ func newServer(m *model.Model, o options, logger *slog.Logger) (*server, error) 
 			}
 		}
 		var err error
-		if s.svc, err = service.New(m.Network, m.Task, cfg); err != nil {
+		if m.Forest != nil {
+			s.svc, err = service.NewForest(m.Forest, cfg)
+		} else {
+			s.svc, err = service.New(m.Network, m.Task, cfg)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -331,13 +336,14 @@ func (s *server) one(r model.Record, id string) (prediction, int) {
 }
 
 // current returns the model as it answers now: with -learn, with the live
-// network.
+// network or forest.
 func (s *server) current() *model.Model {
 	if s.svc == nil {
 		return s.m
 	}
 	c := *s.m
-	c.Network = s.svc.Live().Network
+	live := s.svc.Live()
+	c.Network, c.Forest = live.Network, live.Forest
 	return &c
 }
 
