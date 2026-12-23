@@ -48,6 +48,12 @@ records the loss of every epoch and why training stopped;
 [FitConfig.OnEpoch] observes or stops training. The zero [FitConfig] is
 usable: Adam with learning rate 0.01, mini-batches of 32, at most 100 epochs.
 
+[Diagnose] is a training doctor: it looks at the data, the [History] and the
+network for typical mistakes (unscaled or non-finite inputs, imbalanced
+classes, a diverged, unstable or stagnant loss, overfitting, saturated or
+dead neurons) and returns them as [Finding] values with hints.
+[Network.Summary] lists the layers and parameters.
+
 [Network.Train], [Network.TrainBatch] and [Network.TrainBatchWith] run single
 steps, for online learning or custom loops. A step whose loss or gradient is
 NaN or infinite is skipped and returns [ErrNonFinite], so a bad sample never

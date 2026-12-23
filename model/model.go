@@ -902,3 +902,91 @@ func (m *Model) Importance(records []Record, cfg explain.Config) ([]explain.Impo
 	}
 	return explain.PermuteParallel(names, len(records), newScore, metric, cfg)
 }
+
+// Diagnose runs the training doctor of the network on records, usually the
+// training records, and the history Train returned (nil to check only the
+// data and the network; see nn.Diagnose). The records are encoded as the
+// network sees them, scaled and with the features of a series; a record
+// that cannot be encoded is left out. Models without a network have no
+// findings.
+func (m *Model) Diagnose(records []Record, h *nn.History) ([]nn.Finding, error) {
+	if m.Network == nil {
+		return nil, nil
+	}
+	if m.Series != nil {
+		var err error
+		if records, err = m.Series.Features(records); err != nil {
+			return nil, err
+		}
+	}
+	labels := m.labels()
+	var d nn.Data
+	for _, r := range records {
+		x, err := m.Encode(r)
+		if err != nil {
+			continue
+		}
+		var y []float64
+		if len(labels) > 0 {
+			i := slices.Index(labels, r[m.Target])
+			if i < 0 {
+				continue
+			}
+			y = make([]float64, len(labels))
+			y[i] = 1
+		}
+		d.X, d.Y = append(d.X, x), append(d.Y, y)
+	}
+	if len(records) > 0 && len(d.X) == 0 {
+		return nil, errors.New("model: no record could be encoded")
+	}
+	return nn.Diagnose(m.Network, h, d, m.featureLabels()...), nil
+}
+
+// featureLabels names the features of Encode by their column: "price", or
+// "ordered[2]" for the third feature of a column with several; nil if the
+// count does not match the network.
+func (m *Model) featureLabels() []string {
+	var names []string
+	add := func(column string, n int) {
+		for i := range n {
+			if n == 1 {
+				names = append(names, column)
+			} else {
+				names = append(names, column+"["+strconv.Itoa(i)+"]")
+			}
+		}
+	}
+	for _, c := range m.Columns {
+		if !c.numericPart() {
+			continue
+		}
+		if c.coded() {
+			add(c.Name, 1)
+		} else {
+			add(c.Name, c.width())
+		}
+	}
+	for _, c := range m.Columns {
+		keys := c.encoded()
+		if c.Kind == Categorical && !c.coded() {
+			keys = []string{c.Name}
+		}
+		n := 0
+		for _, key := range keys {
+			if m.Encoder == nil {
+				return nil
+			}
+			d, ok := m.Encoder.Dimensions[key]
+			if !ok || d.Model == nil {
+				return nil
+			}
+			n += d.Model.Dimensions()
+		}
+		add(c.Name, n)
+	}
+	if m.Network == nil || len(names) != m.Network.InputSize() {
+		return nil
+	}
+	return names
+}

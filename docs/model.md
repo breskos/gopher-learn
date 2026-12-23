@@ -215,6 +215,10 @@ By default a missing value in a column that is not text (number, date, duration,
 
 With trees, `Config.Gaps: model.TreeGaps` hands missing values to the trees instead: every feature of a missing value is NaN (`Column.Gaps`), and every split learns on which side such values go ([gbdt](gbdt.md#missing-values)). It implies `Impute` and needs no fill values and no indicators, so the model has fewer features, and it can be [exported to ONNX](interop.md#onnx-export), whose graph then takes NaN for a missing value (a model with indicators cannot). The quality is about the same as with the median and indicators, which trees use well too: R² 0.9712 against 0.9715 on sensor records whose temperature is missing mostly when it is hot, 0.9267 against 0.9274 on `regression/missing-values.csv` of gopher-learn-data (mean of three seeds). `auto.Fit` tries both (the candidate `trees-gaps`) when numbers have gaps; on the command line, `gopher-learn train -learner trees -gaps trees`.
 
+### Training doctor
+
+`Model.Diagnose(records, history)` checks a network model for typical mistakes, with the history `Train` returns: unscaled inputs, a learning rate too high, saturated or dead neurons, overfitting, imbalanced classes. `gopher-learn train` prints its findings and the layers of the network. See [Training doctor](doctor.md).
+
 ### Time series
 
 `Config.Series` adds features from the past of every record (lags, windows and differences of chosen columns, the target among them), per entity and only from earlier records; the model then predicts with a `History` or `PredictSeries`. See [Time series](time-series.md).

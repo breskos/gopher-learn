@@ -217,7 +217,7 @@ func train(args []string, stdout, stderr io.Writer) error {
 	}
 	_, _ = fmt.Fprintf(stderr, "training %v (%v) on %d rows, testing on %d\n", cfg.Task, cfg.Learner, len(trainSet), len(testSet))
 	start := time.Now()
-	m, _, err := model.Train(context.Background(), trainSet, cfg)
+	m, hist, err := model.Train(context.Background(), trainSet, cfg)
 	if err != nil {
 		return err
 	}
@@ -239,6 +239,10 @@ func train(args []string, stdout, stderr io.Writer) error {
 		_, _ = fmt.Fprintf(stdout, "trees: %d rounds\n", m.Trees.Rounds)
 	case m.Logistic != nil && !m.Logistic.Converged:
 		_, _ = fmt.Fprintf(stdout, "logistic regression: not converged after %d iterations\n", m.Logistic.Iterations)
+	case m.Network != nil:
+		if err := doctor(stdout, m, trainSet, hist); err != nil {
+			return err
+		}
 	}
 	if len(testSet) == 0 {
 		return nil
@@ -259,6 +263,22 @@ func train(args []string, stdout, stderr io.Writer) error {
 	}
 	_, _ = fmt.Fprintf(stdout, "\nquality on the %d test rows:\n", len(testSet))
 	return report(stdout, e)
+}
+
+// doctor prints the network and what the training doctor found.
+func doctor(w io.Writer, m *model.Model, records []model.Record, h *nn.History) error {
+	_, _ = fmt.Fprintf(w, "\nnetwork:\n%s", m.Network.Summary())
+	if h != nil && len(h.Epochs) > 0 {
+		_, _ = fmt.Fprintf(w, "%d epochs, the best was epoch %d: %s\n", len(h.Epochs), h.BestEpoch+1, h.Stop)
+	}
+	findings, err := m.Diagnose(records, h)
+	if err != nil {
+		return err
+	}
+	for _, f := range findings {
+		_, _ = fmt.Fprintf(w, "doctor: %s\n", f)
+	}
+	return nil
 }
 
 // parseLoss reads -loss: squared (nil, the default), absolute or
