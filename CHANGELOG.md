@@ -17,6 +17,7 @@ All notable changes to this project will be documented in this file.
 - **Monotone constraints for gradient-boosted trees:** `gbdt.Config.Monotone` (+1, -1 or 0 per feature), `model.Config.Monotone` (per column name), `gopher-learn train -monotone income=+1,debt=-1`. Splits respect the order of their leaf values and pass bounds to their children, so the prediction is monotone on every input, also after saving and the ONNX export. Regression, quantiles, intervals and two classes.
 
 ### Changed
+- **Faster on raw records:** `model.Model.Predict` on records with formats (dates, durations, numbers with units) is 4 times faster with a fifth of the allocations (5.4 → 1.35 µs for trees), training on them 2.2 times; `gbdt.Fit` bins large sets 12 % faster. Times on gopher-learn-data in [docs/performance.md](docs/performance.md#raw-records-and-reference-data); the CI benchmark comparison covers records with formats and `gbdt`.
 - `gbdt.Config` holds a slice now (`Monotone`), so it can no longer be compared with `==` or used as a map key.
 - ONNX export of a forest fails with a clear message; `onnx.Model` refuses it instead of panicking.
 

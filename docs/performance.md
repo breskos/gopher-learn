@@ -26,6 +26,29 @@ Other operations:
 | `drift.PageHinkley.Add` | 9 ns | 0 |
 | Loading a 6,302-parameter model: float32 binary / JSON | 8.7 µs / 1.2 ms | |
 
+### Raw records and reference data
+
+Measured in v0.18 on an Apple M6 (12 cores) with Go 1.27. A record with formats, such as an order of gopher-learn-data with a date, a duration, a price with decimal comma, a percentage, a yes/no flag, a weight with unit and a city (`BenchmarkPredictOrders`), costs this much from the strings to the prediction:
+
+| `model.Model.Predict` on an order | v0.17 | v0.18 | |
+| --- | ---: | ---: | ---: |
+| trees | 5.4 µs, 58 allocations | 1.35 µs, 12 allocations | 4.0 × faster |
+| network | 5.5 µs, 59 allocations | 1.95 µs, 13 allocations | 2.8 × faster |
+| plain numbers and a category (`BenchmarkPredict`) | 0.93 µs, 9 allocations | 0.47 µs, 7 allocations | 2.0 × faster |
+| training trees on 2,000 orders (`BenchmarkTrainOrders`) | 53 ms, 24 MB | 24 ms, 3.6 MB | 2.2 × faster |
+
+The profiles showed where the time went: a `strings.Replacer` built anew for every number with a unit (now built once, and skipped when there is no typographic minus), durations parsed through `time.ParseDuration`, whose error allocates, and token lists for single words in the encoders. The binning of the trees searches its bin edges without a closure, which makes `gbdt.Fit` on 200,000 rows 12 % faster.
+
+With the command line on gopher-learn-data, reading the CSV file included:
+
+| Data | Rows × columns | `train` trees | `train` network | `train` linear | `predict` trees | `predict` network |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `benchmark/large.csv` | 250,000 × 20 | 8.6 s (477 trees) | 8.0 s | 4.1 s | 3.9 s | 0.8 s |
+| `auto/orders.csv` | 5,000 × 9, formats | 0.10 s | | | 0.05 s | |
+| `classification/activity.csv`, 6 classes | 30,000 × 13 | 5.1 s (3,157 trees) | | | | |
+
+Trees predict at about 4 ns per visited node: 477 trees of depth 6 take 13 µs per row, 92 trees under 1 µs. The comparison at a node is a coin toss for the CPU; a version without jumps (thresholds as ordered integers) was slower because every step then waits for the previous one, and is not used. Fewer, deeper trees or a larger learning rate are the lever when prediction time matters.
+
 ### Compared with v0.6
 
 | | v0.6 | v0.7 | |
@@ -95,7 +118,7 @@ net, err := nn.New(nn.Config{
 
 ## Benchmarks in CI
 
-Every pull request that changes Go code benchmarks the hot paths (prediction, `Predictor`, float32 `Predictor32`, training batches and epochs, `model.Predict`, `online.Learn` and the drift detectors) on the base branch and on the change and compares them with `internal/cmd/benchcheck`. The table appears in the job summary; the job fails if the geometric mean gets more than 10 % slower or a single benchmark more than 50 %. Run the same comparison locally:
+Every pull request that changes Go code benchmarks the hot paths (prediction, `Predictor`, float32 `Predictor32`, training batches and epochs, `model.Predict` on plain records and on orders with formats, training trees on orders, `gbdt.Fit` and `gbdt.Predict`, `online.Learn`, the Hoeffding trees and the drift detectors) on the base branch and on the change and compares them with `internal/cmd/benchcheck`. The table appears in the job summary; the job fails if the geometric mean gets more than 10 % slower or a single benchmark more than 50 %. Run the same comparison locally:
 
 ```bash
 go test -run='^$' -bench=. -count=6 ./nn/ > new.txt
