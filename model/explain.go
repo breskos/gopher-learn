@@ -59,6 +59,16 @@ const explainPermutations = 64
 // again, or call SetBackground with records like the training data.
 var ErrNoMeans = errors.New("model: the model has no feature means; train it again or call SetBackground to explain it")
 
+// hint is an error with its own message that still matches the error it
+// replaces with errors.Is.
+type hint struct {
+	msg string
+	err error
+}
+
+func (h hint) Error() string { return h.msg }
+func (h hint) Unwrap() error { return h.err }
+
 // Explain says how much every column contributed to the prediction of a
 // record, as Shapley values that add up to the prediction (see
 // Explanation).
@@ -184,6 +194,9 @@ func (m *Model) explainTrees(r Record, e *Explanation) ([]float64, error) {
 	if errors.Is(err, gbdt.ErrNoCover) && m.Means != nil {
 		// a model whose trees lost their cover: against the means
 		return m.explainNetwork(r, e)
+	}
+	if errors.Is(err, gbdt.ErrNoCover) {
+		return nil, hint{"model: the trees have no cover; train the model again or call SetBackground to explain it", err}
 	}
 	if err != nil {
 		return nil, err

@@ -22,6 +22,8 @@ The reader does not run arbitrary ONNX graphs. It understands one profile of tab
 
 ## Quick start
 
+[examples/onnx-import](../examples/onnx-import) is a complete program: it reads a model, compares it with the original, explains a prediction and saves it as JSON.
+
 ```go
 m, err := onnx.LoadModel("churn.onnx") // a model.Model
 if errors.Is(err, onnx.ErrUnsupported) {
