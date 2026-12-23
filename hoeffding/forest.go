@@ -137,8 +137,8 @@ func NewForest(cfg ForestConfig) (*Forest, error) {
 	if err := cfg.Tree.validate(); err != nil {
 		return nil, err
 	}
-	if cfg.Lambda > 100 {
-		return nil, fmt.Errorf("hoeffding: lambda %v", cfg.Lambda)
+	if err := cfg.validate(); err != nil {
+		return nil, err
 	}
 	f := &Forest{Config: cfg}
 	f.init()
@@ -330,6 +330,18 @@ func (f *Forest) Leaves() int {
 	return n
 }
 
+func (c ForestConfig) validate() error {
+	switch {
+	case c.Trees < 1 || c.Trees > 1000:
+		return fmt.Errorf("hoeffding: %d trees, want 1 to 1000", c.Trees)
+	case !(c.Lambda > 0 && c.Lambda <= 100):
+		return fmt.Errorf("hoeffding: lambda %v, want above 0 and at most 100", c.Lambda)
+	case !(c.Warning > 0 && c.Warning < 1) || !(c.Drift < 1) || c.Clock < 1:
+		return errors.New("hoeffding: need 0 < Warning < 1, Drift < 1 and Clock >= 1")
+	}
+	return nil
+}
+
 type forestJSON Forest
 
 // MarshalJSON writes the forest with the state of its random numbers.
@@ -354,8 +366,14 @@ func (f *Forest) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &v); err != nil {
 		return err
 	}
-	if len(f.Members) == 0 {
-		return errors.New("hoeffding: a forest without trees")
+	if err := f.Config.Tree.validate(); err != nil {
+		return err
+	}
+	if err := f.Config.validate(); err != nil {
+		return err
+	}
+	if len(f.Members) != f.Config.Trees {
+		return errors.New("hoeffding: the forest has another number of trees than its configuration")
 	}
 	for _, m := range f.Members {
 		if m == nil || m.Tree == nil || m.Warning == nil || f.Config.Drift > 0 && m.Drift == nil ||

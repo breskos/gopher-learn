@@ -117,6 +117,16 @@ func (c Config) validate() error {
 		return errors.New("hoeffding: MinBranch must be below 0.5")
 	case c.Leaves < Adaptive || c.Leaves > ModelLeaves:
 		return fmt.Errorf("hoeffding: unknown leaves %d", c.Leaves)
+	case c.Inputs > 1_000_000 || len(c.Labels) > 100_000:
+		return errors.New("hoeffding: too many inputs or labels")
+	// the defaults fill zeros; these bounds keep a file read from an
+	// untrusted source from asking for absurd memory or time
+	case c.Grace < 1 || c.Bins < 2 || c.Bins > 4096 || c.MaxDepth < 1 || c.MaxDepth > 1000 || c.MaxLeaves < 1:
+		return errors.New("hoeffding: need Grace >= 1, 2 <= Bins <= 4096, 1 <= MaxDepth <= 1000 and MaxLeaves >= 1")
+	case !(c.Delta > 0 && c.Delta < 1) || !(c.Tie >= 0 && c.Tie < 1) || !(c.MinBranch >= 0):
+		return errors.New("hoeffding: need 0 < Delta < 1, 0 <= Tie < 1 and MinBranch >= 0")
+	case !(c.LearningRate > 0 && c.LearningRate <= 10):
+		return errors.New("hoeffding: need 0 < LearningRate <= 10")
 	}
 	if slices.ContainsFunc(c.Labels, func(l string) bool { return l == "" }) {
 		return errors.New("hoeffding: empty label")
