@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"slices"
 
@@ -468,14 +469,19 @@ func (m *Model) SetBackground(records []Record) error {
 		}
 		x[i] = v
 	}
-	means := make([]float64, len(x[0]))
+	means, counts := make([]float64, len(x[0])), make([]float64, len(x[0]))
 	for _, v := range x {
 		for j, f := range v {
-			means[j] += f
+			if !math.IsNaN(f) { // a missing value of a column with Gaps
+				means[j] += f
+				counts[j]++
+			}
 		}
 	}
 	for j := range means {
-		means[j] /= float64(len(x))
+		if counts[j] > 0 {
+			means[j] /= counts[j]
+		}
 	}
 	if m.Trees != nil {
 		if err := m.Trees.SetCover(x, nil); err != nil {

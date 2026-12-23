@@ -128,6 +128,9 @@ func (s *search) splits(size int) ([]split, int) {
 func newSearch(records []model.Record, groups [][]int, cfg Config, p Profile, metric evaluation.Metric) *search {
 	s := &search{records: records, groups: groups, cfg: cfg, profile: p, metric: metric, cands: candidates(p.Task),
 		kinds: maps.Clone(cfg.Kinds), encodings: maps.Clone(cfg.Encodings)}
+	if p.MissingNumbers > 0 {
+		s.cands = append(s.cands, gapsCandidate())
+	}
 	if s.kinds == nil {
 		s.kinds = map[string]model.Kind{}
 	}

@@ -132,6 +132,11 @@ type Config struct {
 	// missing too (see IsMissing), also when the kinds are detected. Missing
 	// values of categorical columns are always allowed and encode to zeros.
 	Impute bool
+	// Gaps decides how the learner Trees sees missing values: MedianFill
+	// (the default) fills them as Impute does, TreeGaps hands them to the
+	// trees, which learn per split on which side they go (see
+	// Column.Gaps). TreeGaps implies Impute.
+	Gaps Gaps
 	// Scale is the method used to scale numeric columns. Default Standardize.
 	Scale learn.ScaleMethod
 	// NoScaling feeds numeric columns to the network unscaled.
@@ -207,6 +212,16 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 	if len(cfg.Monotone) > 0 && cfg.Learner != Trees {
 		return nil, nil, fmt.Errorf("model: Monotone needs the learner trees, not %v", cfg.Learner)
 	}
+	switch cfg.Gaps {
+	case MedianFill:
+	case TreeGaps:
+		if cfg.Learner != Trees {
+			return nil, nil, fmt.Errorf("model: Gaps TreeGaps needs the learner trees, not %v", cfg.Learner)
+		}
+		cfg.Impute = true
+	default:
+		return nil, nil, fmt.Errorf("model: invalid %v", cfg.Gaps)
+	}
 	rng := cfg.Rand
 	if rng == nil {
 		rng = rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))
@@ -271,7 +286,10 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 	}
 
 	m.fitFormats(records, trainIdx)
-	if cfg.Impute {
+	switch {
+	case cfg.Gaps == TreeGaps:
+		m.fitGaps()
+	case cfg.Impute:
 		m.fitImpute(records, trainIdx)
 	}
 	if err := m.fitEncoders(records, trainIdx, cfg); err != nil {
@@ -484,6 +502,7 @@ func (m *Model) set(records []Record, idx []int, labels, classes []string, value
 		weights = nil
 	}
 	s := learn.NewSet(m.Task)
+	s.Missing = m.gaps()
 	for _, l := range labels {
 		if err := s.AddClass(l); err != nil {
 			return nil, err
@@ -650,6 +669,43 @@ func (m *Model) fitFormats(records []Record, idx []int) {
 			c.Origin = first
 		}
 	}
+}
+
+// Gaps is how trees see missing values; see Config.Gaps.
+type Gaps int
+
+const (
+	// MedianFill fills a missing value with the median of the training
+	// data and adds an indicator feature.
+	MedianFill Gaps = iota
+	// TreeGaps hands missing values to the trees as missing features.
+	TreeGaps
+)
+
+func (g Gaps) String() string {
+	switch g {
+	case MedianFill:
+		return "median"
+	case TreeGaps:
+		return "trees"
+	}
+	return fmt.Sprintf("Gaps(%d)", int(g))
+}
+
+// fitGaps lets every column that is not text hand missing values to the
+// trees, also the columns without missing values in the training data.
+func (m *Model) fitGaps() {
+	for k := range m.Columns {
+		c := &m.Columns[k]
+		if c.Kind != Categorical && !splitKind(c.Kind) {
+			c.Gaps = true
+		}
+	}
+}
+
+// gaps reports whether a column hands missing values to the trees.
+func (m *Model) gaps() bool {
+	return slices.ContainsFunc(m.Columns, func(c Column) bool { return c.Gaps })
 }
 
 // fitImpute sets the fill value of every column that is not categorical to
@@ -889,8 +945,8 @@ func BalancedWeights(records []Record, target string) map[string]float64 {
 // fitMeans sets Means, the weighted mean of every encoded feature over the
 // training records.
 func (m *Model) fitMeans(records []Record, idx []int, weights []float64, width int) error {
-	sum := make([]float64, width)
-	var total float64
+	// the mean of the values a feature has: missing ones (NaN) left out
+	sum, totals := make([]float64, width), make([]float64, width)
 	for _, i := range idx {
 		w := 1.0
 		if weights != nil {
@@ -904,12 +960,16 @@ func (m *Model) fitMeans(records []Record, idx []int, weights []float64, width i
 			return fmt.Errorf("model: record %d: %w", i, err)
 		}
 		for j, v := range x {
-			sum[j] += w * v
+			if !math.IsNaN(v) {
+				sum[j] += w * v
+				totals[j] += w
+			}
 		}
-		total += w
 	}
 	for j := range sum {
-		sum[j] /= total
+		if totals[j] > 0 {
+			sum[j] /= totals[j]
+		}
 	}
 	m.Means = sum
 	return nil

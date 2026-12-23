@@ -453,6 +453,14 @@ func candidates(task nn.Task) []candidate {
 	}
 }
 
+// gapsCandidate is trees-m with the missing values of numbers handed to the
+// trees instead of the median and an indicator; it competes only if numbers
+// have missing values.
+func gapsCandidate() candidate {
+	return candidate{name: "trees-gaps", desc: "up to 200 trees of depth 5, missing values in the trees", learner: model.Trees, rank: 2,
+		apply: func(c *model.Config) { c.Trees, c.Gaps = gbdt.Config{Trees: 200, MaxDepth: 5}, model.TreeGaps }}
+}
+
 // text reports whether the values of a kind are read as text, entirely or
 // in parts: their missing values are not filled.
 func text(k model.Kind) bool {

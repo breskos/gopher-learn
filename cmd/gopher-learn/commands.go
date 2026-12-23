@@ -93,6 +93,7 @@ func train(args []string, stdout, stderr io.Writer) error {
 	interval := fs.Float64("interval", 0, "regression with a network or trees: probability of a prediction interval, e.g. 0.8 for the 10 % and 90 % quantiles; predict then writes the columns low and high; 0 means none")
 	sep := fs.String("comma", ",", "field delimiter of the CSV file")
 	lv := levelsFlag(fs)
+	gapsName := fs.String("gaps", "median", "trees: missing numbers as the median plus an indicator (median) or handed to the trees, which learn per split where they go (trees); trees implies -impute")
 	mono := monotone{}
 	fs.Var(mono, "monotone", "trees: the prediction only rises (+1) or only falls (-1) with a column, e.g. income=+1,debt=-1; for regression and two classes")
 	pos, err := parse(fs, args, 1)
@@ -125,6 +126,16 @@ func train(args []string, stdout, stderr io.Writer) error {
 	}
 	if len(mono) > 0 && *learner != "trees" {
 		return errors.New("-monotone needs -learner trees")
+	}
+	switch *gapsName {
+	case "median":
+	case "trees":
+		if *learner != "trees" {
+			return errors.New("-gaps trees needs -learner trees")
+		}
+		cfg.Gaps = model.TreeGaps
+	default:
+		return fmt.Errorf("unknown -gaps %q, want median or trees", *gapsName)
 	}
 	if cfg.Learner, err = model.ParseLearner(*learner); err != nil {
 		return err

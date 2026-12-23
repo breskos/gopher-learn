@@ -62,6 +62,19 @@ How it works, as in XGBoost and LightGBM: a split on a constrained feature is on
 
 The cost is small where the rule is true. On a wavy relation with noise, R² goes from 0.9856 to 0.9829 and the accuracy of two classes from 0.958 to 0.957. On the wine quality data of gopher-learn-data (with the column names of the UCI description as a header), with `alcohol` +1 and `volatile_acidity` -1, R² goes from 0.445 to 0.442 (red) and 0.445 to 0.437 (white), mean of three seeds. `model.Config.Monotone` sets the constraints by column name ([Models](model.md#monotone-constraints)), `gopher-learn train -monotone income=+1,debt=-1` on the command line.
 
+## Missing values
+
+A set with `Missing: true` may hold NaN in its features for missing values, and `gbdt` learns from them directly, as XGBoost and LightGBM do: the missing values of a feature get a bin of their own after the value bins, and every split on the feature tries them on both sides and keeps the better one (`Tree.MissingLeft`). If a node has no missing values in a feature that has them elsewhere, they go to the side with more samples; a feature without any missing values in the training data sends them right, as models saved before v0.17 do. A prediction with NaN goes the learned way, also in the explanations (`Contributions`), after saving and in ONNX (`nodes_missing_value_tracks_true`).
+
+```go
+set := learn.NewSet(nn.Regression)
+set.Missing = true // NaN means missing; infinite values stay invalid
+set.Add(learn.NewRegressionSample([]float64{math.NaN(), 2.5}, 7))
+m, _ := gbdt.Fit(set, gbdt.Config{})
+```
+
+The other learners (networks, linear models, PCA, anomaly detection, `online`, `tune`) refuse a set with `Missing` with `learn.ErrMissing`. Filling with the median is about as good for trees, because the many equal values get a bin of their own that a split can isolate like an indicator: on random gaps both are within 1 % of each other, and where a gap means something (a sensor that fails when it is hot), the trees are 5 % better (RMSE 0.474 against 0.501). The gains are elsewhere: no fill values to keep, two features fewer per column with gaps, and a model that ONNX can run with gaps. Data without missing values trains and predicts exactly as before, at the same speed. `model.Config.Gaps` passes the gaps of raw records ([Models](model.md#missing-values)).
+
 ## Explaining a prediction
 
 `m.Contributions(x, output)` splits the score of one sample into the part of every feature with TreeSHAP (Lundberg et al. 2020): `base` is the mean score over the training data, and `base` plus all contributions is the raw score, exactly (`output` 0 for regression and two classes, where the score is the log-odds of the second class; else the class). The expectation over the features not yet known follows the training samples as the trees split them: every node stores their weight, `Tree.Cover`. Tests compare the result with the Shapley values over all subsets of the features. 200 trees of depth 5 are explained in 0.37 ms with two allocations. `model.Model.Explain` does this for raw records and sums the features of every column ([Explainability](explain.md#one-prediction-modelexplain)).
@@ -123,5 +136,5 @@ What makes it fast and small:
 
 ## Limits
 
-- Missing values are not supported by `gbdt` itself: impute them before, or train a `model.Model` with `Config.Impute` (median plus a missing-value indicator, which trees split on).
+- Missing values need a set with `Missing` ([missing values](#missing-values)); a NaN in a feature that had none in training goes right.
 - Trees cannot extrapolate: beyond the range of the training data, the prediction stays constant.

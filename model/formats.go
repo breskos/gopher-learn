@@ -255,6 +255,12 @@ func (c Column) value(s string) (v float64, t time.Time, missing bool, err error
 // features appends the features of a raw value of a column that is not
 // categorical, followed by its missing-value indicator if it has one.
 func (c Column) features(out []float64, s string) ([]float64, error) {
+	if c.Gaps && IsMissing(s) {
+		for range c.width() {
+			out = append(out, math.NaN())
+		}
+		return out, nil
+	}
 	var missing bool
 	if splitKind(c.Kind) {
 		nums, _, ok := c.splitValue(s)

@@ -26,6 +26,9 @@ The Save functions write files. [Model] includes the input and target scaling
 of a model.Model. Models with text, date, duration, yes/no, level or list
 columns cannot be exported, because the encoders and the parsing of text have
 no ONNX equivalent; neither can models with missing-value indicators.
+Trees that take missing values themselves (model.Config.Gaps) can: NaN is a
+missing value in the graph, and nodes_missing_value_tracks_true holds the
+side of every split.
 Formatted numbers ("€ 9,99", "12 %") are fine: the ONNX input is the plain
 number. To export such models anyway, encode the columns yourself and export
 the network on the encoded vector with [Network].

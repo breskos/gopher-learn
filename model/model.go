@@ -164,6 +164,11 @@ type Column struct {
 	// columns with missing values in the training data, so a model can learn
 	// from the fact that a value is missing.
 	Indicator bool `json:"indicator,omitempty"`
+	// Gaps turns a missing value into missing features (NaN) instead of a
+	// fill value, for gradient-boosted trees that learn the side of missing
+	// values per split. Train sets it with Config.Gaps TreeGaps; it excludes
+	// Fill, Fills and Indicator.
+	Gaps bool `json:"gaps,omitempty"`
 }
 
 // missingTokens are the values IsMissing treats as missing besides an empty
@@ -466,6 +471,12 @@ func (m *Model) validate() error {
 		}
 		if c.Fill != nil && (math.IsNaN(*c.Fill) || math.IsInf(*c.Fill, 0)) {
 			return fmt.Errorf("model: column %q has an invalid fill value", c.Name)
+		}
+		if c.Gaps && (c.Kind == Categorical || splitKind(c.Kind) || c.Fill != nil || c.Fills != nil || c.Indicator) {
+			return fmt.Errorf("model: column %q has gaps with a fill value or indicator, or is %v", c.Name, c.Kind)
+		}
+		if c.Gaps && m.Trees == nil && m.Ensemble == nil {
+			return fmt.Errorf("model: column %q has gaps, which only trees take", c.Name)
 		}
 		seen[c.Name] = true
 	}

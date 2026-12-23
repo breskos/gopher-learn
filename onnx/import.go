@@ -469,6 +469,13 @@ func (p *pipeline) modelOf() (*model.Model, error) {
 			return nil, err
 		}
 		m.Task = m.Trees.Task
+		// trees that define the side of missing values take gaps: an empty
+		// or NA value becomes NaN, as in the runtime that wrote them
+		if slices.ContainsFunc(m.Trees.Trees, func(t gbdt.Tree) bool { return slices.Contains(t.MissingLeft, true) }) {
+			for i := range m.Columns {
+				m.Columns[i].Gaps = true
+			}
+		}
 	case model.Linear:
 		if m.Linear, m.Logistic, err = p.linearModel(false); err != nil {
 			return nil, err

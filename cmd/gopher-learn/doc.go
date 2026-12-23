@@ -103,6 +103,11 @@ Flags:
     (comma-separated) and the maximum number of epochs.
   - -trees 500, -depth 6: trees: the maximum number of boosting rounds and
     the maximum depth.
+  - -gaps median|trees: trees: a missing number becomes the median plus an
+    indicator feature (median, the default, needs -impute), or goes to the
+    trees as a missing value, whose side every split learns (trees, implies
+    -impute); a model with -gaps trees can be exported to ONNX, where NaN is
+    the missing value.
   - -monotone income=+1,debt=-1: trees: the prediction only rises (+1) or
     only falls (-1) when the column grows and all others stay, for
     numeric, duration, boolean and ordinal columns; for regression and two

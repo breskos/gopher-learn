@@ -134,7 +134,8 @@ The network is a classifier when its output layer has a softmax (one output per 
 | `nodes_*` | one entry per node; tree ids and node ids are free (they need not start at 0 or be dense); every tree has one root, every other node one parent |
 | `nodes_modes` | `BRANCH_LEQ`, `BRANCH_LT`, `BRANCH_GTE`, `BRANCH_GT` and `LEAF`; `BRANCH_EQ`, `BRANCH_NEQ` and set membership are refused |
 | `nodes_values`, `nodes_values_as_tensor` | finite thresholds, float or double |
-| `nodes_missing_value_tracks_true`, `nodes_hitrates` | ignored: a gopher-learn model never passes a missing value to its trees (see [missing values](model.md#missing-values)) |
+| `nodes_missing_value_tracks_true` | read: the side of a missing value (NaN) per split (`gbdt.Tree.MissingLeft`); a model whose trees have one takes records with gaps (`model.Column.Gaps`), as XGBoost and LightGBM do |
+| `nodes_hitrates` | ignored |
 | `target_*` / `class_*` weights | on leaves only; a leaf may hold weights for several targets or classes |
 | `base_values`, `base_values_as_tensor` | none, or one per score |
 | `aggregate_function` (regressor) | `SUM` (boosting) or `AVERAGE` (random forest) |
@@ -151,7 +152,8 @@ The network is a classifier when its output layer has a softmax (one output per 
 | `tree_roots` | one node per tree; no node may belong to two trees |
 | `aggregate_function` | 1 `SUM` (default) or 0 `AVERAGE` |
 | `post_transform` | 0 `NONE`, 2 `LOGISTIC` for one score (a binary classifier) or 1 `SOFTMAX` for several (one per class); name the classes with the metadata entry `labels` |
-| `membership_values`, `nodes_hitrates`, `nodes_missing_value_tracks_true` | ignored |
+| `nodes_missing_value_tracks_true` | read, as for opset 3 |
+| `membership_values`, `nodes_hitrates` | ignored |
 
 The trees become a `gbdt.Model`: a binary classifier has one score whose sigmoid is the probability of the second class; with several classes, tree *i* adds to class *i* mod *k*. The reader copies a tree with weights for several classes once per class and pads with single leaves of 0. A two-class softmax becomes one score, the difference of the two classes. Thresholds are converted to the `x ≤ t` of gopher-learn without loss (see [precision](#precision)). The tree models have no node covers, so `Explain` reports `gbdt.ErrNoCover` (see [what you get](#what-you-get)).
 
