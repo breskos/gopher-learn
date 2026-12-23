@@ -58,6 +58,18 @@ func New(task nn.Task, classes []string) *Evaluation {
 
 // Evaluate runs the network on every sample of the set.
 func Evaluate(n *nn.Network, set *learn.Set, threshold float64) (*Evaluation, error) {
+	return EvaluatePredictor(n, set, threshold)
+}
+
+// Predictor is anything that predicts like a network: class scores in the
+// order of the labels, or the value first. nn.Network, hoeffding.Tree and
+// hoeffding.Forest are predictors.
+type Predictor interface {
+	Predict(x []float64) ([]float64, error)
+}
+
+// EvaluatePredictor runs a predictor on every sample of the set.
+func EvaluatePredictor(n Predictor, set *learn.Set, threshold float64) (*Evaluation, error) {
 	e := New(set.Task, set.Labels)
 	e.Threshold = threshold
 	for i, s := range set.Samples {

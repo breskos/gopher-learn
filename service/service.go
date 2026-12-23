@@ -16,6 +16,7 @@ import (
 	"github.com/breskos/gopher-learn/anomaly"
 	"github.com/breskos/gopher-learn/drift"
 	"github.com/breskos/gopher-learn/evaluation"
+	"github.com/breskos/gopher-learn/hoeffding"
 	"github.com/breskos/gopher-learn/internal/train"
 	"github.com/breskos/gopher-learn/learn"
 	"github.com/breskos/gopher-learn/nn"
@@ -264,7 +265,7 @@ func (c Config) withDefaults(task nn.Task) Config {
 	return c
 }
 
-func (c Config) validate(task nn.Task, net *nn.Network) error {
+func (c Config) validate(task nn.Task, inputs, outputs int) error {
 	switch {
 	case c.PendingTTL < 0 || c.PendingSize < 0 || c.ReplaySize < 0:
 		return errors.New("service: PendingTTL, PendingSize and ReplaySize must not be negative")
@@ -276,10 +277,10 @@ func (c Config) validate(task nn.Task, net *nn.Network) error {
 		return errors.New("service: DriftDelta, DriftCooldown and DriftBoostUpdates must not be negative")
 	case !(c.DriftBoost >= 1):
 		return errors.New("service: DriftBoost must be at least 1")
-	case c.Anomaly != nil && c.Anomaly.Dims() != net.InputSize():
-		return fmt.Errorf("service: the anomaly detector takes %d inputs, the network %d", c.Anomaly.Dims(), net.InputSize())
-	case c.Inputs != nil && len(c.Inputs) != net.InputSize():
-		return fmt.Errorf("service: %d input ranges for %d inputs", len(c.Inputs), net.InputSize())
+	case c.Anomaly != nil && c.Anomaly.Dims() != inputs:
+		return fmt.Errorf("service: the anomaly detector takes %d inputs, the network %d", c.Anomaly.Dims(), inputs)
+	case c.Inputs != nil && len(c.Inputs) != inputs:
+		return fmt.Errorf("service: %d input ranges for %d inputs", len(c.Inputs), inputs)
 	case c.Values != nil && (task != nn.Regression || !(c.Values.Min <= c.Values.Max)):
 		return errors.New("service: Values needs a regression task and Min <= Max")
 	case c.Holdout < 0 || c.HoldoutEvery < 2 || c.MinHoldout < 0 || c.MinHoldout > c.Holdout:
@@ -295,8 +296,8 @@ func (c Config) validate(task nn.Task, net *nn.Network) error {
 		if err := c.Scaler.Validate(); err != nil {
 			return fmt.Errorf("service: %w", err)
 		}
-		if c.Scaler.Size() != net.InputSize() {
-			return fmt.Errorf("service: scaler for %d features, network has %d inputs", c.Scaler.Size(), net.InputSize())
+		if c.Scaler.Size() != inputs {
+			return fmt.Errorf("service: scaler for %d features, network has %d inputs", c.Scaler.Size(), inputs)
 		}
 	}
 	if c.SnapshotOptimizer && c.SnapshotDir == "" {
@@ -319,7 +320,7 @@ func (c Config) validate(task nn.Task, net *nn.Network) error {
 		if c.Reference.Task != task {
 			return errors.New("service: reference set has another task")
 		}
-		if err := c.Reference.Validate(net.InputSize(), net.OutputSize()); err != nil {
+		if err := c.Reference.Validate(inputs, outputs); err != nil {
 			return fmt.Errorf("service: reference set: %w", err)
 		}
 		if c.Reference.Len() == 0 {
@@ -329,13 +330,17 @@ func (c Config) validate(task nn.Task, net *nn.Network) error {
 	return nil
 }
 
-// Version is a published network. Its network is never trained and may be
-// used for predictions directly, but must not be modified.
+// Version is a published network or forest. It is never trained and may
+// be used for predictions directly, but must not be modified.
 type Version struct {
 	// Number counts the published versions, from 1.
 	Number int
-	// Network is the published network; do not modify it.
+	// Network is the published network; do not modify it. Nil for a
+	// service of a forest.
 	Network *nn.Network
+	// Forest is the published forest of a service started with NewForest;
+	// do not modify it.
+	Forest *hoeffding.Forest
 	// Score is the guardrail score on the reference set (NaN without one).
 	Score float64
 	// Updates is the number of updates the version includes.
@@ -427,6 +432,7 @@ type Service struct {
 	// tmu guards everything that training changes. Lock order: tmu, then pmu.
 	tmu        sync.Mutex
 	shadow     *nn.Network
+	forest     *hoeffding.Forest // the shadow of a service of a forest
 	opt        nn.Optimizer
 	rng        *mrand.Rand
 	replay     replay
@@ -454,19 +460,46 @@ func New(net *nn.Network, task nn.Task, cfg Config) (*Service, error) {
 	if err := net.Validate(); err != nil {
 		return nil, fmt.Errorf("service: %w", err)
 	}
+	return newService(task, net.Labels, net.InputSize(), net.OutputSize(), cfg, net, nil)
+}
+
+// NewForest starts a service with a forest of Hoeffding trees
+// (github.com/breskos/gopher-learn/hoeffding). The forest is copied; the
+// copy becomes version 1. It works like a service of a network, with
+// three differences: every feedback is learned once, without replay
+// batches, learning rate or optimizer (Steps, ReplayBatch, LearningRate,
+// ClipNorm, the drift boost, Optimizer, Resume and SnapshotOptimizer do not
+// apply); the forest replaces its own trees after a drift; and snapshots
+// are saved as forest-000042.json (persist.LoadForest).
+func NewForest(f *hoeffding.Forest, cfg Config) (*Service, error) {
+	if f == nil || len(f.Members) == 0 {
+		return nil, errors.New("service: nil forest")
+	}
+	if cfg.Optimizer != nil || cfg.Resume != nil {
+		return nil, errors.New("service: a forest learns without an optimizer")
+	}
+	tc := f.Config.Tree
+	outputs := 1
+	if tc.Task == nn.Classification {
+		outputs = len(tc.Labels)
+	}
+	return newService(tc.Task, tc.Labels, tc.Inputs, outputs, cfg, nil, f)
+}
+
+func newService(task nn.Task, labels []string, inputs, outputs int, cfg Config, net *nn.Network, forest *hoeffding.Forest) (*Service, error) {
 	set := learn.NewSet(task)
 	switch task {
 	case nn.Classification:
-		if len(net.Labels) != net.OutputSize() || len(net.Labels) < 2 {
+		if len(labels) != outputs || len(labels) < 2 {
 			return nil, errors.New("service: classification needs a network with one label per output")
 		}
-		for _, l := range net.Labels {
+		for _, l := range labels {
 			if err := set.AddClass(l); err != nil {
 				return nil, fmt.Errorf("service: %w", err)
 			}
 		}
 	case nn.Regression:
-		if net.OutputSize() != 1 {
+		if outputs != 1 {
 			return nil, errors.New("service: regression needs a network with one output")
 		}
 	default:
@@ -474,7 +507,7 @@ func New(net *nn.Network, task nn.Task, cfg Config) (*Service, error) {
 	}
 	cfg = cfg.withDefaults(task)
 	var err error
-	if err := cfg.validate(task, net); err != nil {
+	if err := cfg.validate(task, inputs, outputs); err != nil {
 		return nil, err
 	}
 	s := &Service{
@@ -483,7 +516,6 @@ func New(net *nn.Network, task nn.Task, cfg Config) (*Service, error) {
 		labels:  set.Labels,
 		set:     set,
 		pending: map[string]*pending{},
-		shadow:  net.Clone(),
 		rng:     train.NewRand(cfg.Seed),
 		replay:  replay{index: map[string]int{}, size: cfg.ReplaySize},
 		holdout: replay{index: map[string]int{}, size: cfg.Holdout},
@@ -500,14 +532,19 @@ func New(net *nn.Network, task nn.Task, cfg Config) (*Service, error) {
 	if s.prequent, err = evaluation.NewPrequential(task, s.labels, 500); err != nil {
 		return nil, err
 	}
+	v := &Version{Number: 1, Score: math.NaN(), Published: s.now()}
+	if forest != nil {
+		s.forest, v.Forest = forest.Clone(), forest.Clone()
+	} else {
+		s.shadow, v.Network = net.Clone(), net.Clone()
+	}
 	if cfg.State != nil {
-		if err := s.restore(cfg.State); err != nil {
+		if err := s.restore(cfg.State, inputs, outputs); err != nil {
 			return nil, err
 		}
 	}
-	v := &Version{Number: 1, Network: net.Clone(), Score: math.NaN(), Published: s.now()}
 	if ref := s.reference(); ref != nil {
-		v.Score = s.score(v.Network, ref)
+		v.Score = s.score(v.predictor(), ref)
 	}
 	s.history = []*Version{v}
 	s.live.Store(v)
@@ -571,7 +608,7 @@ func (s *Service) predict(id string, x []float64) (Prediction, error) {
 	}
 	xn := s.scaleInput(x)
 	v := s.live.Load()
-	out, err := v.Network.Predict(xn)
+	out, err := v.predictor().Predict(xn)
 	if err != nil {
 		return Prediction{}, fmt.Errorf("service: %w", err)
 	}
@@ -689,7 +726,45 @@ func (s *Service) checkInput(x []float64) error {
 	return nil
 }
 
-func (s *Service) shadowInputs() int { return s.live.Load().Network.InputSize() }
+func (s *Service) shadowInputs() int { in, _ := s.live.Load().sizes(); return in }
+
+// predictor returns the network or the forest of a version.
+func (v *Version) predictor() evaluation.Predictor {
+	if v.Forest != nil {
+		return v.Forest
+	}
+	return v.Network
+}
+
+// sizes returns the number of inputs and outputs of a version.
+func (v *Version) sizes() (inputs, outputs int) {
+	if f := v.Forest; f != nil {
+		outputs = 1
+		if f.Config.Tree.Task == nn.Classification {
+			outputs = len(f.Config.Tree.Labels)
+		}
+		return f.Config.Tree.Inputs, outputs
+	}
+	return v.Network.InputSize(), v.Network.OutputSize()
+}
+
+// shadowPredictor returns what the service trains.
+func (s *Service) shadowPredictor() evaluation.Predictor {
+	if s.forest != nil {
+		return s.forest
+	}
+	return s.shadow
+}
+
+// resetShadow makes the shadow a copy of a version again.
+func (s *Service) resetShadow(v *Version) {
+	if v.Forest != nil {
+		s.forest = v.Forest.Clone()
+		return
+	}
+	s.shadow = v.Network.Clone()
+	s.opt = s.newOptimizer()
+}
 
 // expire drops pending predictions whose TTL has passed. Called with pmu.
 func (s *Service) expire(now time.Time) {

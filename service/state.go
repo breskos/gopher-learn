@@ -112,14 +112,14 @@ func ReadState(r io.Reader) (*State, error) {
 
 // restore loads a state into a new service. Expired events are dropped;
 // buffers smaller than the state keep its newest entries.
-func (s *Service) restore(st *State) error {
+func (s *Service) restore(st *State, inputs, outputs int) error {
 	if st.Format != stateFormat {
 		return fmt.Errorf("service: state format %d, want %d", st.Format, stateFormat)
 	}
 	if st.Task != s.task.String() {
 		return fmt.Errorf("service: the state is of a %s service, this one is %s", st.Task, s.task)
 	}
-	inputs, outputs := s.shadow.InputSize(), s.shadow.OutputSize()
+
 	if st.Inputs != inputs {
 		return fmt.Errorf("service: the state has %d inputs, the network %d", st.Inputs, inputs)
 	}

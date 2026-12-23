@@ -24,10 +24,10 @@ func (s *Service) reference() *learn.Set {
 	return nil
 }
 
-// score evaluates a network on a set with the configured metric. A failed
-// evaluation scores NaN.
-func (s *Service) score(net *nn.Network, set *learn.Set) float64 {
-	e, err := evaluation.Evaluate(net, set, s.cfg.Threshold)
+// score evaluates a network or forest on a set with the configured metric.
+// A failed evaluation scores NaN.
+func (s *Service) score(p evaluation.Predictor, set *learn.Set) float64 {
+	e, err := evaluation.EvaluatePredictor(p, set, s.cfg.Threshold)
 	if err != nil {
 		return math.NaN()
 	}
@@ -71,16 +71,15 @@ func (s *Service) check() (published, rolledBack bool) {
 	discarded := s.sinceCheck
 	s.sinceCheck = 0
 	candidate, baseline := math.NaN(), math.NaN()
-	ok := finite(s.shadow)
+	ok := s.forest != nil || finite(s.shadow) // a forest has no weights that diverge
 	if ok {
 		if ref := s.reference(); ref != nil {
-			candidate, baseline = s.score(s.shadow, ref), s.score(live.Network, ref)
+			candidate, baseline = s.score(s.shadowPredictor(), ref), s.score(live.predictor(), ref)
 			ok = s.passes(candidate, baseline)
 		}
 	}
 	if !ok {
-		s.shadow = live.Network.Clone()
-		s.opt = s.newOptimizer()
+		s.resetShadow(live)
 		s.stats.Rollbacks++
 		rb := Rollback{Score: candidate, Baseline: baseline, Discarded: discarded, Live: live.Number}
 		s.logger().Warn("guardrail failed, shadow network reset", "score", candidate, "baseline", baseline, "discarded", discarded, "live", live.Number)
@@ -97,10 +96,14 @@ func (s *Service) check() (published, rolledBack bool) {
 func (s *Service) publish(score float64) {
 	v := &Version{
 		Number:    s.live.Load().Number + 1,
-		Network:   s.shadow.Clone(),
 		Score:     score,
 		Updates:   s.stats.Updates,
 		Published: s.now(),
+	}
+	if s.forest != nil {
+		v.Forest = s.forest.Clone()
+	} else {
+		v.Network = s.shadow.Clone()
 	}
 	s.history = append(s.history, v)
 	if len(s.history) > s.cfg.History {
@@ -125,13 +128,18 @@ func (s *Service) snapshot(v *Version) error {
 		return nil
 	}
 	path := filepath.Join(s.cfg.SnapshotDir, fmt.Sprintf("model-%06d.json", v.Number))
-	if err := persist.SaveNetwork(path, v.Network); err != nil {
+	if v.Forest != nil {
+		path = filepath.Join(s.cfg.SnapshotDir, fmt.Sprintf("forest-%06d.json", v.Number))
+		if err := persist.SaveForest(path, v.Forest); err != nil {
+			return err
+		}
+	} else if err := persist.SaveNetwork(path, v.Network); err != nil {
 		return err
 	}
 	files := []string{path}
 	// the shadow network equals the version now, so the optimizer state
 	// belongs to it; an optimizer of its own cannot be saved
-	if s.cfg.SnapshotOptimizer {
+	if s.cfg.SnapshotOptimizer && v.Network != nil {
 		opt := filepath.Join(s.cfg.SnapshotDir, fmt.Sprintf("optimizer-%06d.json", v.Number))
 		switch err := persist.SaveOptimizer(opt, s.opt); {
 		case err == nil:
@@ -173,8 +181,7 @@ func (s *Service) Rollback() (*Version, error) {
 	s.history = s.history[:len(s.history)-1]
 	prev := s.history[len(s.history)-1]
 	s.live.Store(prev)
-	s.shadow = prev.Network.Clone()
-	s.opt = s.newOptimizer()
+	s.resetShadow(prev)
 	s.sinceCheck = 0
 	s.stats.Rollbacks++
 	s.logger().Warn("rolled back", "version", prev.Number)
@@ -196,7 +203,8 @@ func (s *Service) SetReference(ref *learn.Set) error {
 	defer s.tmu.Unlock()
 	cfg := s.cfg
 	cfg.Reference = ref
-	if err := cfg.validate(s.task, s.shadow); err != nil {
+	in, out := s.live.Load().sizes()
+	if err := cfg.validate(s.task, in, out); err != nil {
 		return err
 	}
 	scaled, err := s.scaleSet(ref)

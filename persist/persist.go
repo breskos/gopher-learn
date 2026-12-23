@@ -12,6 +12,7 @@ import (
 	"github.com/breskos/gopher-learn/cluster"
 	"github.com/breskos/gopher-learn/encoders"
 	"github.com/breskos/gopher-learn/gbdt"
+	"github.com/breskos/gopher-learn/hoeffding"
 	"github.com/breskos/gopher-learn/learn"
 	"github.com/breskos/gopher-learn/linear"
 	"github.com/breskos/gopher-learn/model"
@@ -38,6 +39,7 @@ const (
 	kindGBDT       = "gbdt"
 	kindOptimizer  = "optimizer"
 	kindAnomaly    = "anomaly"
+	kindForest     = "forest"
 )
 
 // minVersion is the oldest format version that can be read per kind.
@@ -56,6 +58,7 @@ var minVersion = map[string]int{
 	kindGBDT:       2,
 	kindOptimizer:  2,
 	kindAnomaly:    2,
+	kindForest:     2,
 }
 
 // ErrFormat is returned for documents of the wrong kind or an unsupported version.
@@ -420,6 +423,27 @@ func SaveGBDT(path string, m *gbdt.Model) error {
 
 // LoadGBDT reads gradient-boosted trees from a file.
 func LoadGBDT(path string) (*gbdt.Model, error) { return load(path, ReadGBDT) }
+
+// WriteForest writes a forest of Hoeffding trees to w, with everything it
+// needs to go on learning.
+func WriteForest(w io.Writer, f *hoeffding.Forest) error { return write(w, kindForest, f) }
+
+// ReadForest reads and checks a forest of Hoeffding trees from r.
+func ReadForest(r io.Reader) (*hoeffding.Forest, error) {
+	f := &hoeffding.Forest{}
+	if err := read(r, kindForest, f); err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
+// SaveForest writes a forest of Hoeffding trees to a file.
+func SaveForest(path string, f *hoeffding.Forest) error {
+	return save(path, func(w io.Writer) error { return WriteForest(w, f) })
+}
+
+// LoadForest reads a forest of Hoeffding trees from a file.
+func LoadForest(path string) (*hoeffding.Forest, error) { return load(path, ReadForest) }
 
 // WriteAnomaly writes an anomaly detector to w.
 func WriteAnomaly(w io.Writer, d *anomaly.Detector) error { return write(w, kindAnomaly, d) }

@@ -169,6 +169,12 @@ func (s *Service) plausible(sample *learn.Sample, v float64, first bool) error {
 // train applies the online update: the sample plus a replay mini-batch,
 // with gradient clipping, on the shadow network.
 func (s *Service) train(sample *learn.Sample, u Update) (Update, error) {
+	if s.forest != nil {
+		if err := s.forest.Learn(sample); err != nil {
+			return Update{}, fmt.Errorf("service: %w", err)
+		}
+		return s.afterUpdate(u), nil
+	}
 	// The batch buffers are reused; replay samples are drawn with replacement.
 	xs := append(s.xs[:0], sample.Vector)
 	ts := append(s.ts[:0], sample.Output)
@@ -201,6 +207,11 @@ func (s *Service) train(sample *learn.Sample, u Update) (Update, error) {
 			u.Loss = loss
 		}
 	}
+	return s.afterUpdate(u), nil
+}
+
+// afterUpdate counts an update and runs the guardrail when it is due.
+func (s *Service) afterUpdate(u Update) Update {
 	s.stats.Updates++
 	s.sinceCheck++
 	if s.boostLeft > 0 {
@@ -210,7 +221,7 @@ func (s *Service) train(sample *learn.Sample, u Update) (Update, error) {
 		u.Published, u.RolledBack = s.check()
 	}
 	u.Version = s.live.Load().Number
-	return u, nil
+	return u
 }
 
 // learningRate is the base rate, boosted after a drift.
