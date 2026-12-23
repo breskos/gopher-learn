@@ -149,8 +149,10 @@ jobs:
       - name: Read the models of other tools
         shell: bash # with pipefail: a failing test fails the step
         run: |
-          python onnx/testdata/foreign.py "$RUNNER_TEMP/foreign" | tee -a "$GITHUB_STEP_SUMMARY"
+          # the files that were written are read even if an export failed
+          python onnx/testdata/foreign.py "$RUNNER_TEMP/foreign" | tee -a "$GITHUB_STEP_SUMMARY" || exported=$?
           ONNX_FOREIGN="$RUNNER_TEMP/foreign" go test -v -run '^TestForeignFiles$' ./onnx/ | grep -E 'agree|unsupported|FAIL|^ok' | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${exported:-0}"
 
   # Compares the hot paths with the base branch: prediction, training,
   # online learning and drift detection.
