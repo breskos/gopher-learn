@@ -2,7 +2,7 @@
 
 Train a classifier that discriminates sonar signals bounced off a metal cylinder (`M`) from those bounced off a roughly cylindrical rock (`R`).
 
-Data: [Connectionist Bench (Sonar, Mines vs. Rocks)](https://archive.ics.uci.edu/ml/datasets/Connectionist+Bench+%28Sonar%2C+Mines+vs.+Rocks%29), also available in [gopher-learn-data](https://github.com/breskos/gopher-learn-data/tree/master/sonar).
+Data: [Connectionist Bench (Sonar, Mines vs. Rocks)](https://archive.ics.uci.edu/ml/datasets/Connectionist+Bench+%28Sonar%2C+Mines+vs.+Rocks%29), also available in [gopher-learn-data](https://github.com/breskos/gopher-learn-data/tree/main/sonar).
 
 The example shows how to:
 

@@ -53,8 +53,11 @@ func DefaultForestConfig(task nn.Task, inputs int, labels []string) ForestConfig
 // Classes are voted with the probabilities of the trees, weighted by their
 // recent accuracy; values are averaged.
 type Forest struct {
-	Config  ForestConfig `json:"config"`
-	Members []*Member    `json:"members"`
+	// Config is the configuration the forest was made with, defaults
+	// filled in.
+	Config ForestConfig `json:"config"`
+	// Members are the trees, Config.Trees of them.
+	Members []*Member `json:"members"`
 	// Samples counts the samples learned, Replaced the trees replaced
 	// after a drift.
 	Samples  int `json:"samples"`
@@ -66,10 +69,14 @@ type Forest struct {
 
 // Member is a tree of a forest with its detectors.
 type Member struct {
-	Tree       *Tree        `json:"tree"`
-	Background *Tree        `json:"background,omitempty"`
-	Warning    *drift.ADWIN `json:"warning"`
-	Drift      *drift.ADWIN `json:"drift,omitempty"`
+	// Tree is the tree that votes; Background, while a rise of its error
+	// is checked, the tree that may replace it.
+	Tree       *Tree `json:"tree"`
+	Background *Tree `json:"background,omitempty"`
+	// Warning watches the errors of the tree and starts the background
+	// tree when they rise; Drift then confirms the rise.
+	Warning *drift.ADWIN `json:"warning"`
+	Drift   *drift.ADWIN `json:"drift,omitempty"`
 	// Error is the recent error of the tree: the share of wrong classes,
 	// or the mean absolute error, over about the last 500 samples.
 	Error float64 `json:"error"`

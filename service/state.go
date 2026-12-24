@@ -27,29 +27,46 @@ const stateFormat = 1
 // The versions, the drift detectors, the prequential evaluation and Stats
 // start anew.
 type State struct {
-	Format  int            `json:"format"`
-	Task    string         `json:"task"`
-	Inputs  int            `json:"inputs"`
-	Labels  []string       `json:"labels,omitempty"`
-	Prefix  string         `json:"prefix"`
-	Counter uint64         `json:"counter"`
+	// Format is the version of the format; a state of another version is
+	// refused.
+	Format int `json:"format"`
+	// Task, Inputs and Labels describe the network the state belongs to;
+	// a service with another network refuses the state.
+	Task   string   `json:"task"`
+	Inputs int      `json:"inputs"`
+	Labels []string `json:"labels,omitempty"`
+	// Prefix and Counter make the event IDs: Prefix followed by the
+	// counter in base 36, so IDs stay unique across restarts.
+	Prefix  string `json:"prefix"`
+	Counter uint64 `json:"counter"`
+	// Pending holds the predictions that wait for feedback, Replay the
+	// replay buffer and Holdout the rolling holdout set.
 	Pending []PendingEvent `json:"pending"`
 	Replay  []StoredSample `json:"replay"`
 	Holdout []StoredSample `json:"holdout"`
-	Values  ValueStats     `json:"values"`
+	// Values is what the outlier filter learned about the regression
+	// values.
+	Values ValueStats `json:"values"`
 }
 
 // PendingEvent is a prediction that waits for its feedback.
 type PendingEvent struct {
-	ID      string    `json:"id"`
-	Input   []float64 `json:"input"`
-	Output  []float64 `json:"output"`
+	// ID is the event ID Predict returned.
+	ID string `json:"id"`
+	// Input is the scaled input and Output the output of the live network
+	// at the time of the prediction.
+	Input  []float64 `json:"input"`
+	Output []float64 `json:"output"`
+	// Expires is when the event is dropped without feedback (Config.PendingTTL).
 	Expires time.Time `json:"expires"`
 }
 
 // StoredSample is a labeled sample of the replay buffer or the holdout set.
 type StoredSample struct {
-	ID    string    `json:"id"`
+	// ID is the event ID of the sample, so a correction can replace it.
+	ID string `json:"id"`
+	// Input is the scaled input; Label the class (classification) or
+	// Value the target in network units (regression).
 	Input []float64 `json:"input"`
 	Label string    `json:"label,omitempty"`
 	Value float64   `json:"value,omitempty"`
@@ -58,6 +75,8 @@ type StoredSample struct {
 // ValueStats are the robust statistics of the regression values that the
 // outlier filter compares new values with.
 type ValueStats struct {
+	// N is the number of values seen, Mean their running mean and Dev
+	// their mean absolute deviation, both over about the last 200 values.
 	N    int     `json:"n"`
 	Mean float64 `json:"mean"`
 	Dev  float64 `json:"dev"`

@@ -1,7 +1,7 @@
 # Wine quality
 
 Train a regressor that predicts the quality of red wine from physicochemical measurements ([Cortez et al., 2009](http://archive.ics.uci.edu/ml/datasets/Wine+Quality)).
-The data with the target scaled to [0, 1] is available in [gopher-learn-data](https://github.com/breskos/gopher-learn-data/tree/master/wine-quality).
+The data with the target scaled to [0, 1] is available in [gopher-learn-data](https://github.com/breskos/gopher-learn-data/tree/main/wine-quality).
 
 The example shows how to:
 

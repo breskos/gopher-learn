@@ -139,6 +139,8 @@ func (c Config) validate() error {
 // shows, with confidence 1-Delta, that the best split would also be the
 // best on infinite data. Memory is bounded by Config.MaxLeaves.
 type Tree struct {
+	// Config is the configuration the tree was made with, defaults filled
+	// in; Root is the root node.
 	Config Config `json:"config"`
 	Root   *Node  `json:"root"`
 	// NumLeaves and NumSplits count the leaves and the inner nodes.
@@ -161,7 +163,9 @@ type Tree struct {
 	rng   *rand.Rand
 }
 
-// Stored is a sample waiting for the edges of the tree.
+// Stored is a sample waiting for the edges of the tree: its features X,
+// its class index (classification) or target Y (regression) and its
+// weight.
 type Stored struct {
 	X      []float64 `json:"x"`
 	Class  int       `json:"class"`
@@ -169,7 +173,8 @@ type Stored struct {
 	Weight float64   `json:"weight"`
 }
 
-// Moments are weighted running statistics (Welford).
+// Moments are weighted running statistics (Welford): the total weight W,
+// the mean and M2, the weighted sum of squared deviations from the mean.
 type Moments struct {
 	W    float64 `json:"w"`
 	Mean float64 `json:"mean"`
@@ -192,7 +197,7 @@ func (m Moments) Std() float64 {
 }
 
 // Node is a node of a tree: a split on Feature at Threshold (x <= Threshold
-// goes Left), or a leaf.
+// goes Left), or a leaf (Leaf is set). Depth is 0 at the root.
 type Node struct {
 	Feature   int     `json:"feature"`
 	Threshold float64 `json:"threshold"`
