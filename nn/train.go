@@ -34,6 +34,11 @@ type trainState struct {
 	// ys and dzs hold the rows of the outputs and output deltas for a
 	// BatchGradient
 	ys, dzs [][]float64
+	// bn holds the buffers of batch normalization per layer, nil for
+	// layers without; batchStats tells whether the last forward pass
+	// normalized with the statistics of the batch
+	bn         []*batchBuffers
+	batchStats bool
 }
 
 func (n *Network) trainState(batch int) *trainState {
@@ -45,8 +50,12 @@ func (n *Network) trainState(batch int) *trainState {
 			gradW: make([][]float64, k), gradB: make([][]float64, k),
 			masks: make([][]float64, k), zhat: make([][]float64, k), istd: make([][]float64, k),
 			gradGain: make([][]float64, k), gradShift: make([][]float64, k),
+			bn: make([]*batchBuffers, k),
 		}
 		for i, l := range n.Layers {
+			if l.Batch != nil {
+				s.bn[i] = newBatchBuffers(l.batchSize())
+			}
 			s.gradW[i] = make([]float64, len(l.Weights))
 			s.gradB[i] = make([]float64, l.Outputs)
 			if l.Norm {
@@ -69,6 +78,13 @@ func (n *Network) trainState(batch int) *trainState {
 				s.zhat[i] = make([]float64, batch*l.Outputs)
 				s.istd[i] = make([]float64, batch)
 			}
+			if bb := s.bn[i]; bb != nil {
+				bb.u = make([]float64, batch*l.batchSize())
+				if l.Batch.Inputs {
+					bb.x = make([]float64, batch*l.Inputs)
+					bb.dx = make([]float64, batch*l.Inputs)
+				}
+			}
 		}
 	}
 	return s
@@ -81,6 +97,9 @@ func (s *trainState) fits(n *Network) bool {
 	}
 	for i, l := range n.Layers {
 		if len(s.gradW[i]) != len(l.Weights) || len(s.gradB[i]) != l.Outputs || l.Norm != (s.gradGain[i] != nil) {
+			return false
+		}
+		if (l.Batch != nil) != (s.bn[i] != nil) || s.bn[i] != nil && (len(s.bn[i].mean) != l.batchSize() || l.Batch.Inputs != (s.bn[i].x != nil)) {
 			return false
 		}
 	}
@@ -183,15 +202,25 @@ func backRows(l *Layer, prevAct Activation, in, delta, prev, mask []float64, lo,
 }
 
 // forwardBatch computes the activations of b samples stored in s.acts[0].
-// With rng set it trains: dropout is applied and its masks are kept.
-func (n *Network) forwardBatch(s *trainState, b, workers int, rng func() float64) {
+// With rng set it trains: dropout is applied and its masks are kept. batch
+// normalizes with the statistics of the batch instead of the running ones.
+func (n *Network) forwardBatch(s *trainState, b, workers int, rng func() float64, batch bool) {
+	s.batchStats = batch
 	for i, l := range n.Layers {
 		in, out := s.acts[i][:b*l.Inputs], s.acts[i+1][:b*l.Outputs]
+		if l.Batch != nil && l.Batch.Inputs {
+			x := s.bn[i].x[:b*l.Inputs]
+			s.bn[i].forward(l.Batch, in, x, b, batch)
+			in = x
+		}
 		if w := split(l.Outputs, workers, b*l.Inputs*l.Outputs); w > 1 {
 			s.job = job{kind: jobForward, l: l, in: in, out: out, b: b}
 			runParallel(&s.job, &s.par, l.Outputs, w)
 		} else {
 			forwardRows(l, in, out, b, 0, l.Outputs)
+		}
+		if l.Batch != nil && !l.Batch.Inputs {
+			s.bn[i].forward(l.Batch, out, out, b, batch)
 		}
 		for k := range b {
 			v := out[k*l.Outputs : (k+1)*l.Outputs]
@@ -248,7 +277,8 @@ func (n *Network) normBackward(s *trainState, i, b int) {
 }
 
 // Train performs one step of stochastic gradient descent on a single sample
-// and returns the loss before the update.
+// and returns the loss before the update. A network with batch
+// normalization needs batches: it returns [ErrBatchTooSmall].
 func (n *Network) Train(x, target []float64, learningRate float64) (float64, error) {
 	return n.TrainBatch([][]float64{x}, [][]float64{target}, learningRate)
 }
@@ -345,6 +375,9 @@ func (n *Network) update(xs [][]float64, step Step, deltas func(s *trainState, b
 		}
 	}
 	b := len(xs)
+	if b < 2 && n.hasBatchNorm() {
+		return 0, ErrBatchTooSmall
+	}
 	s := n.trainState(b)
 	for k, x := range xs {
 		copy(s.acts[0][k*in:], x)
@@ -357,7 +390,7 @@ func (n *Network) update(xs [][]float64, step Step, deltas func(s *trainState, b
 		if step.Rand != nil {
 			rng = step.Rand.Float64
 		}
-		n.forwardBatch(s, b, step.Workers, rng)
+		n.forwardBatch(s, b, step.Workers, rng, true)
 		loss = deltas(s, b)
 		n.backwardBatch(s, b, step.Workers, true)
 	}
@@ -378,6 +411,11 @@ func (n *Network) update(xs [][]float64, step Step, deltas func(s *trainState, b
 		}
 		for _, g := range s.gradShift[i] {
 			norm += g * g
+		}
+		if bb := s.bn[i]; bb != nil {
+			for j := range bb.gradGain {
+				norm += bb.gradGain[j]*bb.gradGain[j] + bb.gradShift[j]*bb.gradShift[j]
+			}
 		}
 	}
 	norm = math.Sqrt(norm) * inv
@@ -412,6 +450,16 @@ func (n *Network) update(xs [][]float64, step Step, deltas func(s *trainState, b
 			step.Optimizer.Step(2*len(n.Layers)+2*i, l.Gain, s.gradGain[i], step.LearningRate)
 			step.Optimizer.Step(2*len(n.Layers)+2*i+1, l.Shift, s.gradShift[i], step.LearningRate)
 		}
+		if bb := s.bn[i]; bb != nil {
+			for j := range bb.gradGain {
+				bb.gradGain[j] *= scale
+				bb.gradShift[j] *= scale
+			}
+			// keys after those of layer normalization
+			step.Optimizer.Step(4*len(n.Layers)+2*i, l.Batch.Gain, bb.gradGain, step.LearningRate)
+			step.Optimizer.Step(4*len(n.Layers)+2*i+1, l.Batch.Shift, bb.gradShift, step.LearningRate)
+			bb.updateRunning(l.Batch)
+		}
 	}
 	return loss * inv, nil
 }
@@ -423,7 +471,7 @@ const smallLayer = 256
 
 func (n *Network) small() bool {
 	for _, l := range n.Layers {
-		if l.Inputs*l.Outputs > smallLayer || l.Dropout > 0 || l.Norm {
+		if l.Inputs*l.Outputs > smallLayer || l.Dropout > 0 || l.Norm || l.Batch != nil {
 			return false
 		}
 	}
@@ -440,7 +488,7 @@ func (n *Network) trainSmall(s *trainState, b int, deltas func(s *trainState, b 
 	}
 	for k := range b {
 		for i, l := range n.Layers {
-			l.forward(s.acts[i][k*l.Inputs:(k+1)*l.Inputs], s.acts[i+1][k*l.Outputs:(k+1)*l.Outputs])
+			l.forward(s.acts[i][k*l.Inputs:(k+1)*l.Inputs], s.acts[i+1][k*l.Outputs:(k+1)*l.Outputs], nil)
 		}
 	}
 	loss := deltas(s, b)
@@ -509,6 +557,45 @@ func (n *Network) outputDeltas(s *trainState, b int, targets [][]float64) float6
 	return loss
 }
 
+// backInputNorm computes the deltas of the inputs of layer i, which
+// normalizes its inputs: Wᵀ·delta is the gradient of the normalized inputs,
+// batch normalization turns it into that of the raw inputs, and the
+// derivative of the previous activation (and its dropout mask) into the
+// deltas of the previous layer. For the first layer the gradient of the
+// network inputs is left in s.bn[0].dx.
+func (n *Network) backInputNorm(s *trainState, i, b, workers int, mask []float64) {
+	l, bb := n.Layers[i], s.bn[i]
+	dst := bb.dx[:b*l.Inputs]
+	if i > 0 {
+		dst = s.deltas[i-1][:b*l.Inputs]
+	}
+	in, delta := bb.x[:b*l.Inputs], s.deltas[i][:b*l.Outputs]
+	if w := split(b, workers, b*l.Inputs*l.Outputs); w > 1 {
+		s.job = job{kind: jobBack, l: l, act: Linear, in: in, delta: delta, prev: dst}
+		runParallel(&s.job, &s.par, b, w)
+	} else {
+		backRows(l, Linear, in, delta, dst, nil, 0, b)
+	}
+	bb.backward(l.Batch, dst, b, s.batchStats)
+	if i == 0 {
+		return
+	}
+	prevAct, raw := n.Layers[i-1].Activation, s.acts[i][:b*l.Inputs]
+	if mask == nil {
+		for j := range dst {
+			dst[j] *= prevAct.derivative(raw[j])
+		}
+		return
+	}
+	for j := range dst {
+		if m := mask[j]; m != 0 {
+			dst[j] *= prevAct.derivative(raw[j]/m) * m
+		} else {
+			dst[j] = 0
+		}
+	}
+}
+
 // backwardBatch computes the gradients of all layers from the output deltas.
 // dropout tells whether the forward pass applied dropout.
 func (n *Network) backwardBatch(s *trainState, b, workers int, dropout bool) {
@@ -517,7 +604,13 @@ func (n *Network) backwardBatch(s *trainState, b, workers int, dropout bool) {
 		if l.Norm {
 			n.normBackward(s, i, b)
 		}
+		if l.Batch != nil && !l.Batch.Inputs {
+			s.bn[i].backward(l.Batch, s.deltas[i][:b*l.Outputs], b, s.batchStats)
+		}
 		in, delta := s.acts[i][:b*l.Inputs], s.deltas[i][:b*l.Outputs]
+		if l.Batch != nil && l.Batch.Inputs {
+			in = s.bn[i].x[:b*l.Inputs]
+		}
 		gw, gb := s.gradW[i], s.gradB[i]
 		work := b * l.Inputs * l.Outputs
 		if w := split(l.Outputs, workers, work); w > 1 {
@@ -526,15 +619,19 @@ func (n *Network) backwardBatch(s *trainState, b, workers int, dropout bool) {
 		} else {
 			gradientRows(l, in, delta, gw, gb, b, 0, l.Outputs)
 		}
+		var mask []float64
+		if i > 0 && dropout && n.Layers[i-1].Dropout > 0 {
+			mask = s.masks[i-1][:b*l.Inputs]
+		}
+		if l.Batch != nil && l.Batch.Inputs {
+			n.backInputNorm(s, i, b, workers, mask)
+			continue
+		}
 		if i == 0 {
 			break
 		}
 		prev := s.deltas[i-1][:b*l.Inputs]
 		prevAct := n.Layers[i-1].Activation
-		var mask []float64
-		if dropout && n.Layers[i-1].Dropout > 0 {
-			mask = s.masks[i-1][:b*l.Inputs]
-		}
 		if w := split(b, workers, work); w > 1 {
 			s.job = job{kind: jobBack, l: l, act: prevAct, in: in, delta: delta, prev: prev, mask: mask}
 			runParallel(&s.job, &s.par, b, w)
@@ -597,7 +694,7 @@ func (n *Network) lossWith(xs, targets [][]float64, weights []float64, with Loss
 		for k, x := range xs[lo:hi] {
 			copy(s.acts[0][k*in:], x)
 		}
-		n.forwardBatch(s, hi-lo, 0, nil)
+		n.forwardBatch(s, hi-lo, 0, nil, false)
 		var w []float64
 		if weights != nil {
 			w = weights[lo:hi]

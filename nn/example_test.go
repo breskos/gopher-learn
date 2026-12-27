@@ -199,3 +199,39 @@ func ExampleNetwork_TrainBatchGradients() {
 	// Output:
 	// 0.66 0.73 0.81 0.90 1.00
 }
+
+// Batch normalization of the inputs of every layer with batch
+// renormalization, as the critic of CrossQ uses it. The inputs here are on
+// very different scales, which batch normalization takes care of.
+// Training needs batches of at least two samples; predictions normalize
+// with the running statistics and do not depend on other samples.
+func ExampleBatchNorm() {
+	n, err := nn.New(nn.Config{
+		Inputs: 2, Hidden: []int{16}, Outputs: 1,
+		HiddenActivation: nn.ReLU, OutputActivation: nn.Linear,
+		BatchNorm: &nn.BatchNorm{Inputs: true, RMax: 3, DMax: 5, Warmup: 100},
+		Rand:      rand.New(rand.NewPCG(1, 2)),
+	})
+	if err != nil {
+		panic(err)
+	}
+	rng := rand.New(rand.NewPCG(3, 4))
+	xs, ys := make([][]float64, 32), make([][]float64, 32)
+	step := nn.Step{Optimizer: nn.DefaultAdam(), LearningRate: 0.01, Rand: rng}
+	for range 1500 {
+		for k := range xs {
+			a, b := rng.Float64(), 1000*rng.Float64() // b is a thousand times larger
+			xs[k], ys[k] = []float64{a, b}, []float64{a + b/1000}
+		}
+		if _, err := n.TrainBatchWith(xs, ys, step); err != nil {
+			panic(err)
+		}
+	}
+	y, _ := n.Predict([]float64{0.25, 500})
+	fmt.Println("0.25 + 500/1000 = 0.75 within 0.05:", math.Abs(y[0]-0.75) < 0.05)
+	_, err = n.TrainBatch(xs[:1], ys[:1], 0.01)
+	fmt.Println(err)
+	// Output:
+	// 0.25 + 500/1000 = 0.75 within 0.05: true
+	// nn: batch normalization needs at least two samples per batch
+}

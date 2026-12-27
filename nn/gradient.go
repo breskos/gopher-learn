@@ -140,7 +140,7 @@ func (n *Network) InputGradients(xs [][]float64, grad Gradient) ([][]float64, fl
 	if grad == nil {
 		return nil, 0, errors.New("nn: no gradient")
 	}
-	return n.inputGradients(xs, lossChunk, func(s *trainState, lo, b int) float64 {
+	return n.inputGradients(xs, lossChunk, false, func(s *trainState, lo, b int) float64 {
 		return n.outputGradient(s, b, func(k int, y, dz []float64) float64 { return grad(lo+k, y, dz) })
 	})
 }
@@ -162,7 +162,10 @@ func (n *Network) BatchInputGradients(xs [][]float64, grad BatchGradient, stats 
 	if stats != RunningStatistics && stats != BatchStatistics {
 		return nil, 0, fmt.Errorf("nn: invalid statistics %d", stats)
 	}
-	return n.inputGradients(xs, len(xs), func(s *trainState, _, b int) float64 {
+	if stats == BatchStatistics && len(xs) == 1 && n.hasBatchNorm() {
+		return nil, 0, ErrBatchTooSmall
+	}
+	return n.inputGradients(xs, max(len(xs), 1), stats == BatchStatistics, func(s *trainState, _, b int) float64 {
 		return n.outputBatchGradient(s, b, grad)
 	})
 }
@@ -185,7 +188,7 @@ const (
 // inputGradients computes the input gradients of xs in chunks of the given
 // size; deltas fills the output deltas of a chunk starting at lo and
 // returns its summed loss.
-func (n *Network) inputGradients(xs [][]float64, chunk int, deltas func(s *trainState, lo, b int) float64) ([][]float64, float64, error) {
+func (n *Network) inputGradients(xs [][]float64, chunk int, batch bool, deltas func(s *trainState, lo, b int) float64) ([][]float64, float64, error) {
 	in := n.InputSize()
 	for k, x := range xs {
 		if len(x) != in {
@@ -206,12 +209,14 @@ func (n *Network) inputGradients(xs [][]float64, chunk int, deltas func(s *train
 		for k, x := range xs[lo:hi] {
 			copy(s.acts[0][k*in:], x)
 		}
-		n.forwardBatch(s, b, 0, nil)
+		n.forwardBatch(s, b, 0, nil, batch)
 		loss += deltas(s, lo, b)
 		n.backwardInputs(s, b)
 		// the inputs have no activation: their gradient is Wᵀ·delta
 		x, delta, dx := s.acts[0][:b*in], s.deltas[0][:b*first.Outputs], flat[lo*in:hi*in]
-		if w := split(b, 0, b*in*first.Outputs); w > 1 {
+		if first.Batch != nil && first.Batch.Inputs {
+			copy(dx, s.bn[0].dx[:b*in]) // through the normalization of the inputs
+		} else if w := split(b, 0, b*in*first.Outputs); w > 1 {
 			s.job = job{kind: jobBack, l: first, act: Linear, in: x, delta: delta, prev: dx}
 			runParallel(&s.job, &s.par, b, w)
 		} else {
@@ -240,6 +245,13 @@ func (n *Network) backwardInputs(s *trainState, b int) {
 		l := n.Layers[i]
 		if l.Norm {
 			n.normBackward(s, i, b)
+		}
+		if l.Batch != nil && !l.Batch.Inputs {
+			s.bn[i].backward(l.Batch, s.deltas[i][:b*l.Outputs], b, s.batchStats)
+		}
+		if l.Batch != nil && l.Batch.Inputs {
+			n.backInputNorm(s, i, b, 0, nil)
+			continue
 		}
 		if i == 0 {
 			return
