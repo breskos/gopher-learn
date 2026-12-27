@@ -3,6 +3,9 @@ All notable changes to this project will be documented in this file.
 
 ## [0.21.0] Unreleased
 
+### Added
+- **Gradients of the whole batch:** `nn.BatchGradient` sees the outputs of every sample of a batch at once, so the target of one row can come from another row, as in CrossQ, where the critic computes (s, a) and (s', a') in one batch. `Network.TrainBatchGradients` trains with it, `Network.BatchInputGradients` returns the gradients of the inputs. A row whose gradient stays zero gets no gradient of its own (a stop-gradient). Computed row by row, both give the same bits as `TrainBatchGradient` and `InputGradients`.
+
 ### Changed
 - **Faster parallel training in `nn`:** the goroutines that compute large layers are started once and shared by all networks instead of being started for every layer of every update. An update with several workers allocates nothing now (before: 72 allocations for a network of 8 × 64 × 64 × 4 on a batch of 32, 156 for 23 × 256 × 256 × 1 on 256), and the calling goroutine computes chunks itself, so a busy machine never leaves a chunk waiting for a worker. The results are the same bit for bit as before, for every number of workers; `TestGolden` checks it against v0.20.0, which computes as v0.15.0.
 

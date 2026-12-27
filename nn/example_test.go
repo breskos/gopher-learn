@@ -143,3 +143,59 @@ func ExampleDiagnose() {
 	// constant: 1 feature never changes: shop
 	// saturated: 4 of 4 sigmoid neurons of layer 1 are saturated on almost every sample
 }
+
+// TrainBatchGradients sees the outputs of the whole batch, so the target
+// of one row can be the output of another. Here a network learns the
+// discounted value of the states of a chain that pays 1 at its end (temporal
+// difference learning): the batch holds the states and, behind them, the
+// states that follow them, and the target of state k is the reward plus
+// 0.9 times the value of its successor, which gets no gradient of its own.
+func ExampleNetwork_TrainBatchGradients() {
+	const states = 5
+	onehot := func(s int) []float64 {
+		x := make([]float64, states)
+		x[s] = 1
+		return x
+	}
+	values, err := nn.New(nn.Config{
+		Inputs: states, Hidden: []int{16}, Outputs: 1,
+		HiddenActivation: nn.Tanh, OutputActivation: nn.Linear,
+		Rand: rand.New(rand.NewPCG(1, 2)),
+	})
+	if err != nil {
+		panic(err)
+	}
+	var xs [][]float64
+	for s := range states { // the states, then their successors
+		xs = append(xs, onehot(s))
+	}
+	for s := range states {
+		xs = append(xs, onehot(min(s+1, states-1)))
+	}
+	step := nn.Step{Optimizer: nn.DefaultAdam(), LearningRate: 0.01}
+	for range 3000 {
+		_, err := values.TrainBatchGradients(xs, func(ys, dzs [][]float64) float64 {
+			var loss float64
+			for s := range states {
+				target := 0.9 * ys[states+s][0] // the successor's value
+				if s == states-1 {
+					target = 1 // the end pays 1 and stops
+				}
+				d := ys[s][0] - target
+				dzs[s][0] = d // the successor rows keep a zero gradient
+				loss += 0.5 * d * d
+			}
+			return loss
+		}, step)
+		if err != nil {
+			panic(err)
+		}
+	}
+	for s := range states {
+		v, _ := values.Predict(onehot(s))
+		fmt.Printf("%.2f ", v[0])
+	}
+	fmt.Println()
+	// Output:
+	// 0.66 0.73 0.81 0.90 1.00
+}
