@@ -77,7 +77,19 @@ converts a gradient with respect to the outputs into one at the logits.
 [Network.InputGradients] returns the gradient with respect to the inputs
 (saliency, or the gradient of a critic with respect to an action), and
 [Network.Blend] moves the weights towards those of another network (the
-soft update of target networks). See the [gradients guide].
+soft update of target networks). A [BatchGradient] sees the outputs of the
+whole batch at once, for losses whose target comes from another row
+([Network.TrainBatchGradients], [Network.BatchInputGradients]), and
+[Network.ParameterGradient] returns the gradient of one sample with
+respect to every parameter. See the [gradients guide].
+
+# Normalization
+
+[Config.LayerNorm] normalizes every hidden layer per sample.
+[Config.BatchNorm] adds batch normalization instead: of the inputs of every
+layer or before the hidden activations, with batch renormalization as an
+option ([BatchNorm]). Training normalizes with the statistics of the batch
+and needs at least two samples; predictions use the running statistics.
 
 # Determinism and speed
 

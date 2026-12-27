@@ -156,6 +156,73 @@ grads, loss, err := net.InputGradients(xs, func(_ int, _, dz []float64) float64 
 
 Dropout is off, as in predictions. `InputGradients` uses the training buffers of the network: it must not run at the same time as training, `Loss` or another call of `InputGradients` on the same network. Predictions may run concurrently.
 
+## Gradients of the whole batch
+
+A `Gradient` sees one sample at a time. Some losses need the whole batch: in CrossQ the critic computes Q(s, a) and Q(s', a') in one batch, so that batch normalization sees both, and the target of row k comes from the output of row k + B, for a batch of 2B rows. `TrainBatchGradients` takes a `BatchGradient`, which is called once per update with the outputs of every row:
+
+```go
+// xs holds the pairs (s, a), then as many pairs (s', a')
+half := len(xs) / 2
+loss, err := critic.TrainBatchGradients(xs, func(ys, dzs [][]float64) float64 {
+	var l float64
+	for k := range half {
+		target := r[k] + gamma*(1-done[k])*ys[half+k][0] // held fixed
+		d := ys[k][0] - target
+		dzs[k][0] = d // the rows of (s', a') keep a zero gradient
+		l += 0.5 * d * d
+	}
+	return l
+}, step)
+```
+
+A row whose gradient stays zero gets none of its own (a stop-gradient), but it still counts in the statistics of batch normalization, and the gradient flows through them to every row. Everything else is as in `TrainBatchGradient`: dropout, the optimizer, clipping, the workers and the mean over the batch. Computed row by row, a `BatchGradient` gives the same bits as the `Gradient` it wraps (`TestTrainBatchGradientsMatchesRows`). `ys` and `dzs` belong to the network: read them during the call only.
+
+`BatchInputGradients` is `InputGradients` with a `BatchGradient`. Its third argument chooses the statistics of batch normalization: `nn.RunningStatistics` normalizes every sample with the running mean and variance, as a prediction does; `nn.BatchStatistics` with those of the batch, and the gradient of a sample includes its effect on them. Neither changes the network. In the actor update of CrossQ the critic runs in evaluation mode (`train=False` in its reference code), which is `RunningStatistics`; `InputGradients` uses it too.
+
+## Batch normalization
+
+`nn.Config.BatchNorm` adds batch normalization (Ioffe and Szegedy, 2015). In training, every unit is normalized with the mean and variance of the batch, and the backward pass goes exactly through those statistics, so the samples of a batch depend on each other; after every applied update the running mean and variance move by `Momentum`: running = m · running + (1 − m) · batch. Predictions, `Loss`, `InputGradients` and `ParameterGradient` use the running statistics and change nothing; a `Predictor` still allocates nothing. Every normalized value is then scaled by a learned gain and moved by a learned shift.
+
+```go
+critic, err := nn.New(nn.Config{
+	Inputs: stateSize + actionSize, Hidden: []int{2048, 2048}, Outputs: 1,
+	HiddenActivation: nn.ReLU, OutputActivation: nn.Linear,
+	BatchNorm: &nn.BatchNorm{Inputs: true, RMax: 3, DMax: 5, Warmup: 100_000},
+})
+```
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `Inputs` | true: the inputs of every layer are normalized (the network input and every hidden output after its activation and dropout), as in the reference code of CrossQ; false: the sums of every hidden layer before their activation, where layer normalization sits | false |
+| `Momentum` | the share the running statistics keep per update | 0.99 (CrossQ, table 1) |
+| `Eps` | added to the variance | 0.001 (CrossQ code) |
+| `RMax`, `DMax` | batch renormalization (Ioffe, 2017): the batch value is corrected towards the running statistics by r = σ_batch/σ_running clipped to [1/RMax, RMax] and d = (μ_batch − μ_running)/σ_running clipped to [−DMax, DMax], both constants in the gradient. 0 is plain batch normalization | 0 |
+| `Warmup` | updates with r = 1 and d = 0 before renormalization starts | 0 |
+
+CrossQ uses batch renormalization with RMax 3, DMax 5 and 100,000 warm-up steps (paper, appendix A.2; `sbx/sac/policies.py` of [its code](https://github.com/adityab/CrossQ)). gopher-learn computes r · (x − μ_B)/σ_B + d as Ioffe writes it; the reference code divides by σ_B/r with ε inside the square root, which differs by an amount of the order of ε. With RMax 1 and DMax 0, and during the warm-up, renormalization gives the same bits as plain batch normalization (`TestBatchRenormLimits`).
+
+- **Batches:** the variance of one sample is undefined, so training a batch of one sample returns `nn.ErrBatchTooSmall` (and `Train` always does). `Fit` joins a last single sample to the batch before it and refuses a batch size of 1.
+- **Weights:** `TrainBatchWeighted` weighs the losses and gradients of the samples, not their share of the statistics.
+- **The variance** is that of the batch, divided by its size, as in Flax and the CrossQ code.
+- **Not with layer normalization**, and only in `nn`: `model` and `auto` do not use it.
+- **Elsewhere:** `Clone` copies the running statistics, `Blend` mixes gain, shift, mean and variance (a target network follows them), `MarshalOptimizer` keeps the moments of gain and shift, `Float32` folds the normalization into the weights, `persist` writes it as format version 3, and `onnx.Network` exports `BatchNormalization` in inference mode, which `onnx.ReadNetwork` folds back into the weights.
+
+Every gradient through batch normalization, of the parameters in training and of the inputs in both modes, is checked against finite differences (`TestBatchNormGradientFiniteDifferences`, `TestBatchNormInputGradients`), and training gives the same bits for every number of workers (`TestBatchNormWorkers`).
+
+## Gradients per sample
+
+`ParameterGradient(x, grad, dst)` returns the gradient of the loss of one sample with respect to every trained parameter, as one vector of `Params()` values. The order: layer by layer from the input, the weights (row by row as in `Layer.Weights`), the biases, then the gain and shift of layer normalization and those of batch normalization, where the layer has them.
+
+```go
+g := make([]float64, net.Params())
+for _, x := range xs {
+	g, err = net.ParameterGradient(x, grad, g) // no allocation
+	// the squared norm of g, an outer product for the Fisher information, …
+}
+```
+
+The network does not change, dropout is off and batch normalization uses the running statistics. With a large enough `dst` the call allocates nothing. It is the step of SGD with a learning rate of 1 on that sample, bit for bit (`TestParameterGradientMatchesStep`), and agrees with finite differences. Uses: the Fisher information and the natural gradient, influence functions, and the norms of single gradients (to find outliers or clip per sample).
+
 ## Soft updates
 
 `Blend(src, tau)` moves every parameter the share tau towards the same parameter of `src`: p = (1 − tau) · p + tau · q. The networks must have the same shape.
@@ -171,7 +238,7 @@ if err := target.Blend(net, 0.005); err != nil {
 - **Target networks:** DQN and SAC compute their targets with a slowly following copy of the network, so the target does not move with every step (Polyak averaging, usually tau = 0.005).
 - **Averaged weights:** with tau = 1/t after step t, the network holds the mean of the weights over training, which often generalizes better than the last weights.
 
-`tau = 1` copies the weights, `tau = 0` changes nothing.
+`tau = 1` copies the weights, `tau = 0` changes nothing. With batch normalization, the gain, shift and running statistics are blended too.
 
 ## Saving the optimizer
 
@@ -213,7 +280,7 @@ That target has no noise, which makes the jump as large as it gets. On data of g
 
 ## Performance
 
-`TrainBatchGradient` takes the same path as `TrainBatchWith`: no allocation per step, and the same speed within the noise of a benchmark (`BenchmarkTrainBatchGradient32` against `BenchmarkTrainBatch32`). `InputGradients` costs less than a training step (on a batch of 32 inputs of an MNIST-sized network 0.55 ms against 0.77 ms on an Apple M1) and allocates its result.
+`TrainBatchGradient` and `TrainBatchGradients` take the same path as `TrainBatchWith`: no allocation per step, also with several workers, and the same speed within the noise of a benchmark (`BenchmarkTrainBatchGradient32` against `BenchmarkTrainBatch32`). `InputGradients` costs less than a training step (on a batch of 32 inputs of an MNIST-sized network 0.55 ms against 0.77 ms on an Apple M1) and allocates its result.
 
 ## Limits
 

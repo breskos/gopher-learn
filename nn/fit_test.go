@@ -389,6 +389,9 @@ func TestFitBatchNorm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := Fit(context.Background(), n.Clone(), data, Data{}, FitConfig{BatchSize: 1}); !errors.Is(err, ErrBatchTooSmall) {
+		t.Errorf("batch size 1: %v", err)
+	}
 	if len(h.Epochs) == 0 || n.Layers[0].Batch.Steps == 0 {
 		t.Fatalf("no training: %+v", h)
 	}
