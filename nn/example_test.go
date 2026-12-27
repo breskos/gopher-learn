@@ -235,3 +235,46 @@ func ExampleBatchNorm() {
 	// 0.25 + 500/1000 = 0.75 within 0.05: true
 	// nn: batch normalization needs at least two samples per batch
 }
+
+// ParameterGradient returns the gradient of one sample with respect to
+// every parameter. Here its norm per sample: a sample the network already
+// fits has a small gradient, an outlier a large one.
+func ExampleNetwork_ParameterGradient() {
+	n, err := nn.New(nn.Config{
+		Inputs: 1, Hidden: []int{8}, Outputs: 1,
+		HiddenActivation: nn.Tanh, OutputActivation: nn.Linear,
+		Rand: rand.New(rand.NewPCG(1, 2)),
+	})
+	if err != nil {
+		panic(err)
+	}
+	var xs, ys [][]float64
+	for i := range 20 {
+		x := float64(i)/10 - 1
+		xs, ys = append(xs, []float64{x}), append(ys, []float64{2 * x})
+	}
+	for range 500 {
+		if _, err := n.TrainBatchWith(xs, ys, nn.Step{Optimizer: nn.DefaultAdam(), LearningRate: 0.01}); err != nil {
+			panic(err)
+		}
+	}
+	norm := func(x, y float64) float64 {
+		g, err := n.ParameterGradient([]float64{x}, func(_ int, out, dz []float64) float64 {
+			dz[0] = out[0] - y // squared error, linear output
+			return 0.5 * dz[0] * dz[0]
+		}, nil)
+		if err != nil {
+			panic(err)
+		}
+		var s float64
+		for _, v := range g {
+			s += v * v
+		}
+		return math.Sqrt(s)
+	}
+	fmt.Println("parameters:", n.Params())
+	fmt.Println("fitted sample smaller than the outlier:", norm(0.5, 1) < 0.1*norm(0.5, 3))
+	// Output:
+	// parameters: 25
+	// fitted sample smaller than the outlier: true
+}
