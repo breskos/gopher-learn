@@ -7,7 +7,7 @@
 
 ![The gopher-learn logo](https://breskos.com/wp-content/uploads/2026/11/gopher.png)
 
-Machine learning for tabular data and streams in pure Go, with no dependencies outside the standard library: from raw CSV records to a model that runs inside your Go service, keeps learning from what it sees and fits on small devices. gopher-learn does not compete with PyTorch or GoMLX: no GPUs, no deep learning, but small and medium models that are honest about how good they are and easy to embed.
+Machine learning for tabular data and streams in pure Go, with no dependencies outside the standard library: from raw CSV records to a model that runs inside your Go service, keeps learning from what it sees and fits on small devices. gopher-learn does not compete with PyTorch or GoMLX: no GPUs, no deep learning, but small and medium models that are honest about how good they are and easy to embed ([when to use it](docs/comparison.md)).
 
 - Automatic model choice from raw records: dates, durations, yes/no, formatted numbers, levels, tag lists and number lists hidden in text (14.03.2026 08:30, 35 min, ja/nein, € 1.234,50, 12 %, 2,5 kg, low/medium/high, go; ml, [0.12, -0.5]) are read as such, IDs and constant columns left out, every column gets the encoding that separates the data best, and linear models, trees, networks and their ensembles compete on the same folds; the best fit for accuracy, size, speed or simplicity wins, with a report that explains why
 - Honest evaluation: folds in time order for data with a date, sample and class weights for rare classes, calibrated probabilities and a decision threshold for a goal such as at most 5 % false alarms, all chosen on out-of-fold predictions
@@ -324,32 +324,17 @@ label, err := net.Classify([]float64{0, 1})
 
 ## Documentation
 
-- [Models](docs/model.md)
-- [Gradient-boosted trees](docs/gbdt.md)
-- [Classic models](docs/classic.md)
-- [Model selection](docs/selection.md)
-- [Tour of gopher-learn](docs/tour.md): ten steps from data to production, one command each
-- [Automatic model choice](docs/auto.md)
-- [Time series](docs/time-series.md)
-- [Explainability](docs/explain.md)
-- [Anomaly detection](docs/anomaly.md)
-- [Custom losses and gradients](docs/gradients.md)
-- [Performance](docs/performance.md)
-- [Training doctor and HTML report](docs/doctor.md)
-- [Embedded systems](docs/embedded.md)
-- [WebAssembly](docs/wasm.md)
-- [Engine](docs/engine.md)
-- [Online learning](docs/online.md)
-- [Production online learning](docs/service.md)
-- [Online trees](docs/online-trees.md)
-- [Interop: ONNX and the command line](docs/interop.md)
-- [Reading ONNX models](docs/onnx-import.md)
-- [Evaluation](docs/evaluation.md)
-- [Encoders](docs/encoders.md)
+The [documentation index](docs/README.md) orders the guides by what you want to do. Not sure gopher-learn fits? Read [When to use gopher-learn](docs/comparison.md).
+
+- **Start:** [Tour of gopher-learn](docs/tour.md) (ten steps from data to production, one command each), [Models](docs/model.md), [Automatic model choice](docs/auto.md)
+- **Models:** [Gradient-boosted trees](docs/gbdt.md), [Classic models](docs/classic.md), [Time series](docs/time-series.md), [Encoders](docs/encoders.md), [Custom losses and gradients](docs/gradients.md), [Engine](docs/engine.md)
+- **Quality:** [Evaluation](docs/evaluation.md), [Model selection](docs/selection.md), [Explainability](docs/explain.md), [Training doctor and HTML report](docs/doctor.md)
+- **Production:** [Production online learning](docs/service.md), [Online learning](docs/online.md), [Online trees](docs/online-trees.md), [Anomaly detection](docs/anomaly.md), [Performance](docs/performance.md)
+- **Elsewhere:** [Interop: ONNX and the command line](docs/interop.md), [Reading ONNX models](docs/onnx-import.md), [Embedded systems](docs/embedded.md), [WebAssembly](docs/wasm.md)
 - [Examples](examples), with data in [gopher-learn-data](https://github.com/breskos/gopher-learn-data)
 - [Changelog](CHANGELOG.md), including the migration guide from 0.3
 - [Roadmap](ROADMAP.md)
-- [Contributing](CONTRIBUTING.md)
+- [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), [Code of conduct](CODE_OF_CONDUCT.md)
 
 ## License
 
