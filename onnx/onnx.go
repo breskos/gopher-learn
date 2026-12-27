@@ -288,7 +288,9 @@ func (g *graph) classify(probs string, labels []string) {
 }
 
 // Network writes a network as ONNX. Dropout is left out (it only acts
-// during training); layer normalization uses LayerNormalization.
+// during training); layer normalization uses LayerNormalization, batch
+// normalization BatchNormalization in inference mode, with the running
+// statistics.
 func Network(w io.Writer, net *nn.Network) error {
 	g, err := networkGraph(net, nil)
 	if err != nil {
@@ -300,6 +302,9 @@ func Network(w io.Writer, net *nn.Network) error {
 // layers adds the network's layers to x and returns the output name.
 func (g *graph) layers(net *nn.Network, x string) (string, error) {
 	for i, l := range net.Layers {
+		if b := l.Batch; b != nil && b.Inputs {
+			x = g.batchNorm(x, "in"+strconv.Itoa(i), b)
+		}
 		x = g.op("Gemm", "", []string{x,
 			g.constant("W"+strconv.Itoa(i), []int64{int64(l.Outputs), int64(l.Inputs)}, l.Weights),
 			g.constant("B"+strconv.Itoa(i), []int64{int64(l.Outputs)}, l.Biases)},
@@ -309,6 +314,9 @@ func (g *graph) layers(net *nn.Network, x string) (string, error) {
 				g.constant("gain"+strconv.Itoa(i), []int64{int64(l.Outputs)}, l.Gain),
 				g.constant("shift"+strconv.Itoa(i), []int64{int64(l.Outputs)}, l.Shift)},
 				attr{name: "axis", kind: attrInt, i: -1}, attr{name: "epsilon", kind: attrFloat, f: 1e-5})
+		}
+		if b := l.Batch; b != nil && !b.Inputs {
+			x = g.batchNorm(x, "bn"+strconv.Itoa(i), b)
 		}
 		switch l.Activation {
 		case nn.Sigmoid:
@@ -325,6 +333,16 @@ func (g *graph) layers(net *nn.Network, x string) (string, error) {
 		}
 	}
 	return x, nil
+}
+
+// batchNorm adds a BatchNormalization in inference mode with the running
+// statistics of b.
+func (g *graph) batchNorm(x, name string, b *nn.LayerBatchNorm) string {
+	d := []int64{int64(len(b.Gain))}
+	return g.op("BatchNormalization", "", []string{x,
+		g.constant(name+"_scale", d, b.Gain), g.constant(name+"_bias", d, b.Shift),
+		g.constant(name+"_mean", d, b.Mean), g.constant(name+"_var", d, b.Var)},
+		attr{name: "epsilon", kind: attrFloat, f: float32(b.Eps)})
 }
 
 func networkGraph(net *nn.Network, features []string) (*graph, error) {

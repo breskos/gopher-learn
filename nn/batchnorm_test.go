@@ -437,3 +437,43 @@ func TestBatchNormFloat32(t *testing.T) {
 		}
 	}
 }
+
+// TestBatchNormCloneBlend checks that Clone copies the state of batch
+// normalization and Blend mixes it.
+func TestBatchNormCloneBlend(t *testing.T) {
+	n := bnNet(t, 3, []int{4}, 2, Tanh, Linear, BatchNorm{Inputs: true}, 0)
+	c := n.Clone()
+	sameBatchNorm(t, n, c)
+	c.Layers[0].Batch.Mean[0] = 42
+	if n.Layers[0].Batch.Mean[0] == 42 {
+		t.Fatal("Clone shares the running mean")
+	}
+	target := n.Clone()
+	src := bnNet(t, 3, []int{4}, 2, Tanh, Linear, BatchNorm{Inputs: true}, 0)
+	for _, l := range src.Layers {
+		for j := range l.Batch.Gain {
+			l.Batch.Gain[j], l.Batch.Shift[j], l.Batch.Mean[j], l.Batch.Var[j] = 3, -2, 5, 7
+		}
+	}
+	if err := target.Blend(src, 0.25); err != nil {
+		t.Fatal(err)
+	}
+	for i, l := range target.Layers {
+		o := n.Layers[i].Batch
+		for j := range l.Batch.Gain {
+			for _, p := range [][3]float64{{l.Batch.Gain[j], o.Gain[j], 3}, {l.Batch.Shift[j], o.Shift[j], -2}, {l.Batch.Mean[j], o.Mean[j], 5}, {l.Batch.Var[j], o.Var[j], 7}} {
+				if want := 0.75*p[1] + 0.25*p[2]; math.Abs(p[0]-want) > 1e-14*math.Abs(want) {
+					t.Fatalf("layer %d unit %d: %v, want %v", i, j, p[0], want)
+				}
+			}
+		}
+	}
+	for _, other := range []*Network{
+		gradNet(t, 3, []int{4}, 2, Tanh, Linear, false, 0),
+		bnNet(t, 3, []int{4}, 2, Tanh, Linear, BatchNorm{}, 0),
+	} {
+		if err := target.Blend(other, 0.5); !errors.Is(err, ErrDimension) {
+			t.Errorf("blend with another normalization: %v", err)
+		}
+	}
+}

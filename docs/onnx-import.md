@@ -120,6 +120,7 @@ Gemm | MatMul [+ Add bias]  →  [BatchNormalization]  →  [LayerNormalization]
 | `MatMul` | the input times a constant matrix `[in, out]`, then optionally `Add` of a bias `[out]` |
 | `Add`, `Sub`, `Mul`, `Div` with a constant right after a layer without normalization or activation | folded into the layer's weights and biases |
 | `BatchNormalization` right after a layer | inference mode; folded into the layer (PyTorch `nn.BatchNorm1d` in `eval()`) |
+| `BatchNormalization` after an activation | inference mode; it normalizes the inputs of the next layer and is folded into that layer's weights, as gopher-learn exports `nn.BatchNorm{Inputs: true}`. Not after the last layer |
 | `LayerNormalization` | over the last axis, `epsilon` 1e-5 (the PyTorch default and the one of gopher-learn), with scale and optional bias; opset 17 or later, since older exporters split it into `ReduceMean`, `Sub`, `Pow`, … which the reader refuses. Not on the output layer |
 | activation | `Relu`, `Tanh`, `Sigmoid`, or `Softmax` along the last axis on the output layer; none means linear |
 

@@ -164,10 +164,14 @@ func TestReadPipelineRefusals(t *testing.T) {
 			g.output("value", typeFloat, 1)
 			return g.bytes()
 		}()},
-		{"batch norm after an activation", "batch normalization must follow Gemm", network(func(g *fgraph, x string) string {
-			h := g.op("Relu", []string{gemm(g, x, 4)})
-			return g.op("BatchNormalization", []string{h, g.init("s", []int64{4}, four), g.init("b", []int64{4}, four), g.init("m", []int64{4}, four), g.init("v", []int64{4}, four)})
-		})},
+		{"batch norm after the last activation", "batch normalization after the activation of the last layer", func() []byte {
+			g := newFGraph()
+			g.input("input", typeFloat, 3)
+			h := g.op("Relu", []string{gemm(g, "input", 4)})
+			g.nodes = append(g.nodes, node{op: "BatchNormalization", inputs: []string{h, g.init("s", []int64{4}, four), g.init("b", []int64{4}, four), g.init("m", []int64{4}, four), g.init("v", []int64{4}, four)}, outputs: []string{"value"}})
+			g.output("value", typeFloat, 4)
+			return g.bytes()
+		}()},
 		{"batch norm width", "normalizes 3 values, the layer has 4 outputs", network(func(g *fgraph, x string) string {
 			three := four[:3]
 			return g.op("BatchNormalization", []string{gemm(g, x, 4), g.init("s", []int64{3}, three), g.init("b", []int64{3}, three), g.init("m", []int64{3}, three), g.init("v", []int64{3}, three)})

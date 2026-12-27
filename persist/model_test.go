@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -116,7 +118,7 @@ func TestFormatVersions(t *testing.T) {
 	for name, doc := range map[string]string{
 		"model v1":  `{"kind":"model","version":1,"data":{}}`,
 		"scaler v1": `{"kind":"scaler","version":1,"data":{}}`,
-		"model v3":  `{"kind":"model","version":3,"data":{}}`,
+		"model v4":  `{"kind":"model","version":4,"data":{}}`,
 		"network 0": `{"kind":"network","version":0,"data":{}}`,
 		"unknown":   `{"kind":"other","version":2,"data":{}}`,
 	} {
@@ -168,5 +170,71 @@ func TestOnlineStreamState(t *testing.T) {
 	}
 	if _, err := got.Learn(learn.NewClassificationSample([]float64{1}, "b")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestBatchNormVersion checks that networks with batch normalization are
+// written with format version 3 and others with version 2, that a version
+// 2 document with batch normalization is rejected, and that the file in
+// testdata, written by v0.21.0, stays readable and predicts as it did.
+func TestBatchNormVersion(t *testing.T) {
+	plain, _ := nn.New(nn.Config{Inputs: 2, Hidden: []int{3}, Outputs: 1})
+	bn, _ := nn.New(nn.Config{Inputs: 2, Hidden: []int{3}, Outputs: 1, BatchNorm: &nn.BatchNorm{Inputs: true}})
+	for _, c := range []struct {
+		n       *nn.Network
+		version string
+	}{{plain, `"version":2`}, {bn, `"version":3`}} {
+		var buf bytes.Buffer
+		if err := WriteNetwork(&buf, c.n); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(buf.String(), c.version) {
+			t.Fatalf("want %s: %s", c.version, buf.String())
+		}
+		got, err := ReadNetwork(&buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (got.Layers[0].Batch != nil) != (c.n.Layers[0].Batch != nil) {
+			t.Fatal("batch norm lost")
+		}
+		o := &online.Online{Network: c.n}
+		buf.Reset()
+		if err := WriteOnline(&buf, o); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(buf.String(), c.version) {
+			t.Fatalf("online: want %s", c.version)
+		}
+		buf.Reset()
+		if err := WriteModel(&buf, &model.Model{Network: c.n}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(buf.String(), c.version) {
+			t.Fatalf("model: want %s", c.version)
+		}
+	}
+	var buf bytes.Buffer
+	_ = WriteNetwork(&buf, bn)
+	old := strings.Replace(buf.String(), `"version":3`, `"version":2`, 1)
+	if _, err := ReadNetwork(strings.NewReader(old)); !errors.Is(err, ErrFormat) {
+		t.Errorf("batch norm in version 2: %v", err)
+	}
+
+	f, err := os.Open("testdata/network-v3-batchnorm.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	n, err := ReadNetwork(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	y, err := n.Predict([]float64{0.5, -1, 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := 0.61834078; math.Abs(y[0]-want) > 1e-6 {
+		t.Errorf("prediction %v, want %v", y[0], want)
 	}
 }

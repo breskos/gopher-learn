@@ -270,7 +270,9 @@ func (n *Network) backwardInputs(s *trainState, b int) {
 // Blend moves every parameter of the network (weights, biases and the gain
 // and shift of layer normalization) the share tau towards the same
 // parameter of src: p = (1-tau)·p + tau·q. tau = 1 copies src, tau = 0
-// changes nothing. src must have the same shape.
+// changes nothing. src must have the same shape. Batch normalization blends
+// its gain, shift and running mean and variance the same way; the settings
+// and the count of steps stay those of the network.
 //
 // This is the soft update of the target networks of DQN and SAC (Polyak
 // averaging with a small tau such as 0.005), and with a tau of 1/t after
@@ -289,8 +291,12 @@ func (n *Network) Blend(src *Network, tau float64) error {
 		q := src.Layers[i]
 		if q.Inputs != l.Inputs || q.Outputs != l.Outputs || q.Norm != l.Norm ||
 			len(q.Weights) != len(l.Weights) || len(q.Biases) != len(l.Biases) ||
-			len(q.Gain) != len(l.Gain) || len(q.Shift) != len(l.Shift) {
+			len(q.Gain) != len(l.Gain) || len(q.Shift) != len(l.Shift) ||
+			(q.Batch == nil) != (l.Batch == nil) {
 			return fmt.Errorf("%w: layer %d differs in shape", ErrDimension, i)
+		}
+		if b, c := l.Batch, q.Batch; b != nil && (b.Inputs != c.Inputs || len(b.Gain) != len(c.Gain) || len(b.Mean) != len(c.Mean) || len(b.Var) != len(c.Var) || len(b.Shift) != len(c.Shift)) {
+			return fmt.Errorf("%w: layer %d differs in batch normalization", ErrDimension, i)
 		}
 	}
 	for i, l := range n.Layers {
@@ -299,6 +305,12 @@ func (n *Network) Blend(src *Network, tau float64) error {
 		blend(l.Biases, q.Biases, tau)
 		blend(l.Gain, q.Gain, tau)
 		blend(l.Shift, q.Shift, tau)
+		if b, c := l.Batch, q.Batch; b != nil {
+			blend(b.Gain, c.Gain, tau)
+			blend(b.Shift, c.Shift, tau)
+			blend(b.Mean, c.Mean, tau)
+			blend(b.Var, c.Var, tau)
+		}
 	}
 	return nil
 }

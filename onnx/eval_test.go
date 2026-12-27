@@ -373,6 +373,15 @@ func eval(t testing.TB, n dnode, in []value) value {
 	case "Clip":
 		lo, hi := in[1].data[0], in[2].data[0]
 		return unary(in[0], func(v float64) float64 { return min(max(v, lo), hi) })
+	case "BatchNormalization": // inference mode, on rows of (N, C)
+		a := in[0]
+		w := a.shape[len(a.shape)-1]
+		out := value{shape: a.shape, data: make([]float64, len(a.data))}
+		for i, v := range a.data {
+			j := i % w
+			out.data[i] = f32((v-in[3].data[j])/math.Sqrt(in[4].data[j]+n.attrs["epsilon"].f)*in[1].data[j] + in[2].data[j])
+		}
+		return out
 	case "Softmax", "LayerNormalization":
 		a := in[0]
 		w := a.shape[len(a.shape)-1]

@@ -21,10 +21,13 @@ leaves a half-written file.
 Every document is wrapped in an envelope that records its kind and format
 version, so a file of another kind or an incompatible version is rejected
 with [ErrFormat] instead of silently producing a broken model. Format version
-2 ([Version]) adds models, scalers, the classic models (linear and logistic
-regression, k-means, PCA) and gradient-boosted trees. Files written with
-version 1 stay readable; new files are always written with the current
-version.
+2 adds models, scalers, the classic models (linear and logistic regression,
+k-means, PCA) and gradient-boosted trees. Version 3 ([Version], v0.21.0) adds
+batch normalization of networks. Files of every older version stay
+readable. A document is written with the oldest version that holds it:
+version 3 only for a network with batch normalization (and an online
+learner or model with one), version 2 otherwise, so earlier releases still
+read every file that needs nothing new.
 
 # Safety
 

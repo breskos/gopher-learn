@@ -284,3 +284,44 @@ func TestRoundsDownTo(t *testing.T) {
 		}
 	}
 }
+
+// TestRoundTripBatchNorm exports networks with batch normalization and
+// checks that reading them, with the normalization folded into the
+// weights, predicts as the networks do.
+func TestRoundTripBatchNorm(t *testing.T) {
+	for _, bn := range []nn.BatchNorm{{}, {Inputs: true, RMax: 3, DMax: 5}} {
+		net, err := nn.New(nn.Config{Inputs: 3, Hidden: []int{8, 5}, Outputs: 2, HiddenActivation: nn.Tanh, OutputActivation: nn.Sigmoid, BatchNorm: &bn, Rand: rand.New(rand.NewPCG(1, 2))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rng := rand.New(rand.NewPCG(3, 4))
+		for range 30 {
+			var xs, ys [][]float64
+			for range 16 {
+				x := []float64{rng.NormFloat64() * 4, rng.NormFloat64() + 2, rng.Float64()}
+				xs, ys = append(xs, x), append(ys, []float64{x[2], 1 - x[2]})
+			}
+			if _, err := net.TrainBatch(xs, ys, 0.5); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var b bytes.Buffer
+		if err := Network(&b, net); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ReadNetwork(&b)
+		if err != nil {
+			t.Fatalf("inputs %v: %v", bn.Inputs, err)
+		}
+		for range 20 {
+			x := []float64{rng.NormFloat64() * 4, rng.NormFloat64() + 2, rng.Float64()}
+			want, _ := net.Predict(x)
+			y, _ := got.Predict(x)
+			for o := range want {
+				if math.Abs(y[o]-want[o]) > 1e-5 {
+					t.Fatalf("inputs %v: %v, want %v", bn.Inputs, y, want)
+				}
+			}
+		}
+	}
+}

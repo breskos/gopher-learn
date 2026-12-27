@@ -21,8 +21,15 @@ import (
 	"github.com/breskos/gopher-learn/pca"
 )
 
-// Version is the current format version.
-const Version = 2
+// Version is the current format version. Documents are written with the
+// oldest version that holds them: version 3 only for networks with batch
+// normalization (and the online learners and models that contain them),
+// version 2 otherwise, so older releases of gopher-learn read every file
+// that does not need the new version.
+const Version = 3
+
+// versionBatchNorm is the first version with batch normalization.
+const versionBatchNorm = 3
 
 const (
 	kindNetwork = "network"
@@ -96,26 +103,50 @@ type envelope struct {
 	Data    json.RawMessage `json:"data"`
 }
 
-func write(w io.Writer, kind string, v any) error {
+func write(w io.Writer, kind string, v any) error { return writeVersion(w, kind, 2, v) }
+
+func writeVersion(w io.Writer, kind string, version int, v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(w).Encode(envelope{Kind: kind, Version: Version, Data: data})
+	return json.NewEncoder(w).Encode(envelope{Kind: kind, Version: version, Data: data})
 }
 
-func read(r io.Reader, kind string, v any) error {
+// networkVersion is the format version a document with the network needs.
+func networkVersion(n *nn.Network) int {
+	if n != nil {
+		for _, l := range n.Layers {
+			if l != nil && l.Batch != nil {
+				return versionBatchNorm
+			}
+		}
+	}
+	return 2
+}
+
+// read decodes a document of the kind and returns its version.
+func read(r io.Reader, kind string, v any) (int, error) {
 	var env envelope
 	if err := json.NewDecoder(&limitedReader{r: r, left: MaxDocumentSize}).Decode(&env); err != nil {
-		return err
+		return 0, err
 	}
 	if env.Kind != kind {
-		return fmt.Errorf("%w: got kind %q, want %q", ErrFormat, env.Kind, kind)
+		return 0, fmt.Errorf("%w: got kind %q, want %q", ErrFormat, env.Kind, kind)
 	}
 	if lo := minVersion[kind]; env.Version < lo || env.Version > Version {
-		return fmt.Errorf("%w: %s version %d (supported: %d to %d)", ErrFormat, kind, env.Version, lo, Version)
+		return 0, fmt.Errorf("%w: %s version %d (supported: %d to %d)", ErrFormat, kind, env.Version, lo, Version)
 	}
-	return json.Unmarshal(env.Data, v)
+	return env.Version, json.Unmarshal(env.Data, v)
+}
+
+// checkNetworkVersion rejects batch normalization in a document of an
+// older version, which did not have it.
+func checkNetworkVersion(n *nn.Network, version int) error {
+	if networkVersion(n) == versionBatchNorm && version < versionBatchNorm {
+		return fmt.Errorf("%w: batch normalization needs format version %d, the document has %d", ErrFormat, versionBatchNorm, version)
+	}
+	return nil
 }
 
 // save writes atomically by writing to a temporary file, flushing it to the
@@ -159,12 +190,18 @@ func load[T any](path string, fn func(io.Reader) (T, error)) (T, error) {
 }
 
 // WriteNetwork writes a network to w.
-func WriteNetwork(w io.Writer, n *nn.Network) error { return write(w, kindNetwork, n) }
+func WriteNetwork(w io.Writer, n *nn.Network) error {
+	return writeVersion(w, kindNetwork, networkVersion(n), n)
+}
 
 // ReadNetwork reads and validates a network from r.
 func ReadNetwork(r io.Reader) (*nn.Network, error) {
 	n := &nn.Network{}
-	if err := read(r, kindNetwork, n); err != nil {
+	version, err := read(r, kindNetwork, n)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkNetworkVersion(n, version); err != nil {
 		return nil, err
 	}
 	if err := n.Validate(); err != nil {
@@ -186,7 +223,7 @@ func WriteOptimizer(w io.Writer, o nn.Optimizer) error {
 // ReadOptimizer reads and checks an optimizer from r.
 func ReadOptimizer(r io.Reader) (nn.Optimizer, error) {
 	var data json.RawMessage
-	if err := read(r, kindOptimizer, &data); err != nil {
+	if _, err := read(r, kindOptimizer, &data); err != nil {
 		return nil, err
 	}
 	return nn.UnmarshalOptimizer(data)
@@ -215,7 +252,7 @@ func WriteSet(w io.Writer, s *learn.Set) error { return write(w, kindSet, s) }
 // ReadSet reads a data set from r.
 func ReadSet(r io.Reader) (*learn.Set, error) {
 	s := &learn.Set{}
-	if err := read(r, kindSet, s); err != nil {
+	if _, err := read(r, kindSet, s); err != nil {
 		return nil, err
 	}
 	if err := s.Validate(0, 0); err != nil {
@@ -233,16 +270,22 @@ func SaveSet(path string, s *learn.Set) error {
 func LoadSet(path string) (*learn.Set, error) { return load(path, ReadSet) }
 
 // WriteOnline writes an online learner including its data set to w.
-func WriteOnline(w io.Writer, o *online.Online) error { return write(w, kindOnline, o) }
+func WriteOnline(w io.Writer, o *online.Online) error {
+	return writeVersion(w, kindOnline, networkVersion(o.Network), o)
+}
 
 // ReadOnline reads an online learner from r. The logger is not persisted.
 func ReadOnline(r io.Reader) (*online.Online, error) {
 	o := &online.Online{}
-	if err := read(r, kindOnline, o); err != nil {
+	version, err := read(r, kindOnline, o)
+	if err != nil {
 		return nil, err
 	}
 	if o.Network == nil || o.Data == nil {
 		return nil, fmt.Errorf("%w: online learner without network or data", ErrFormat)
+	}
+	if err := checkNetworkVersion(o.Network, version); err != nil {
+		return nil, err
 	}
 	if err := o.Network.Validate(); err != nil {
 		return nil, err
@@ -273,7 +316,7 @@ func WriteEncoder(w io.Writer, e *encoders.Encoder) error { return write(w, kind
 // ReadEncoder reads an encoder from r.
 func ReadEncoder(r io.Reader) (*encoders.Encoder, error) {
 	e := &encoders.Encoder{}
-	if err := read(r, kindEncoder, e); err != nil {
+	if _, err := read(r, kindEncoder, e); err != nil {
 		return nil, err
 	}
 	return e, nil
@@ -288,12 +331,18 @@ func SaveEncoder(path string, e *encoders.Encoder) error {
 func LoadEncoder(path string) (*encoders.Encoder, error) { return load(path, ReadEncoder) }
 
 // WriteModel writes a model with its encoders, scaler and network to w.
-func WriteModel(w io.Writer, m *model.Model) error { return write(w, kindModel, m) }
+func WriteModel(w io.Writer, m *model.Model) error {
+	return writeVersion(w, kindModel, networkVersion(m.Network), m)
+}
 
 // ReadModel reads and validates a model from r.
 func ReadModel(r io.Reader) (*model.Model, error) {
 	m := &model.Model{}
-	if err := read(r, kindModel, m); err != nil {
+	version, err := read(r, kindModel, m)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkNetworkVersion(m.Network, version); err != nil {
 		return nil, err
 	}
 	if err := m.Validate(); err != nil {
@@ -316,7 +365,7 @@ func WriteScaler(w io.Writer, sc *learn.Scaler) error { return write(w, kindScal
 // ReadScaler reads and validates a scaler from r.
 func ReadScaler(r io.Reader) (*learn.Scaler, error) {
 	sc := &learn.Scaler{}
-	if err := read(r, kindScaler, sc); err != nil {
+	if _, err := read(r, kindScaler, sc); err != nil {
 		return nil, err
 	}
 	if err := sc.Validate(); err != nil {
@@ -339,7 +388,7 @@ type validator interface{ Validate() error }
 // readValid decodes a document of the given kind into v and validates it.
 func readValid[T validator](r io.Reader, kind string, v T) (T, error) {
 	var zero T
-	if err := read(r, kind, v); err != nil {
+	if _, err := read(r, kind, v); err != nil {
 		return zero, err
 	}
 	if err := v.Validate(); err != nil {
@@ -431,7 +480,7 @@ func WriteForest(w io.Writer, f *hoeffding.Forest) error { return write(w, kindF
 // ReadForest reads and checks a forest of Hoeffding trees from r.
 func ReadForest(r io.Reader) (*hoeffding.Forest, error) {
 	f := &hoeffding.Forest{}
-	if err := read(r, kindForest, f); err != nil {
+	if _, err := read(r, kindForest, f); err != nil {
 		return nil, err
 	}
 	return f, nil
@@ -451,7 +500,7 @@ func WriteAnomaly(w io.Writer, d *anomaly.Detector) error { return write(w, kind
 // ReadAnomaly reads and checks an anomaly detector from r.
 func ReadAnomaly(r io.Reader) (*anomaly.Detector, error) {
 	d := &anomaly.Detector{}
-	if err := read(r, kindAnomaly, d); err != nil {
+	if _, err := read(r, kindAnomaly, d); err != nil {
 		return nil, err
 	}
 	return d, nil

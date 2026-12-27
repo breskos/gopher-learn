@@ -13,7 +13,10 @@ import (
 // optimizer per network and do not share it between networks.
 type Optimizer interface {
 	// Step updates params in place from the mean gradients of a batch. key
-	// identifies the parameter slice and is stable across calls.
+	// identifies the parameter slice and is stable across calls: for layer
+	// i of a network with L layers, 2i are the weights and 2i+1 the biases,
+	// 2L+2i and 2L+2i+1 the gain and shift of layer normalization, 4L+2i
+	// and 4L+2i+1 those of batch normalization.
 	Step(key int, params, grads []float64, learningRate float64)
 }
 

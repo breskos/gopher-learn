@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -17,61 +18,71 @@ func TestOptimizerResume(t *testing.T) {
 		"momentum": func() Optimizer { return Momentum(0.9) },
 		"adam":     DefaultAdam,
 	} {
-		t.Run(name, func(t *testing.T) {
-			net, err := New(Config{Inputs: 3, Hidden: []int{8, 4}, Outputs: 2, OutputActivation: Linear, LayerNorm: true, Rand: rand.New(rand.NewPCG(1, 1))})
-			if err != nil {
-				t.Fatal(err)
+		for _, bn := range []*BatchNorm{nil, {Inputs: true}} {
+			name := name
+			if bn != nil {
+				name += "/batchnorm"
 			}
-			rng := rand.New(rand.NewPCG(2, 2))
-			batches := make([][2][][]float64, 20)
-			for i := range batches {
-				for range 16 {
-					x := []float64{rng.NormFloat64(), rng.NormFloat64(), rng.NormFloat64()}
-					batches[i][0] = append(batches[i][0], x)
-					batches[i][1] = append(batches[i][1], []float64{x[0] * x[1], x[2] - x[0]})
+			t.Run(name, func(t *testing.T) {
+				net, err := New(Config{Inputs: 3, Hidden: []int{8, 4}, Outputs: 2, OutputActivation: Linear, LayerNorm: bn == nil, BatchNorm: bn, Rand: rand.New(rand.NewPCG(1, 1))})
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-			train := func(n *Network, o Optimizer, from, to int) {
-				for _, b := range batches[from:to] {
-					if _, err := n.TrainBatchWith(b[0], b[1], Step{Optimizer: o, LearningRate: 0.01}); err != nil {
-						t.Fatal(err)
+				rng := rand.New(rand.NewPCG(2, 2))
+				batches := make([][2][][]float64, 20)
+				for i := range batches {
+					for range 16 {
+						x := []float64{rng.NormFloat64(), rng.NormFloat64(), rng.NormFloat64()}
+						batches[i][0] = append(batches[i][0], x)
+						batches[i][1] = append(batches[i][1], []float64{x[0] * x[1], x[2] - x[0]})
 					}
 				}
-			}
-			whole, o := net.Clone(), opt()
-			train(whole, o, 0, 20)
+				train := func(n *Network, o Optimizer, from, to int) {
+					for _, b := range batches[from:to] {
+						if _, err := n.TrainBatchWith(b[0], b[1], Step{Optimizer: o, LearningRate: 0.01}); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				whole, o := net.Clone(), opt()
+				train(whole, o, 0, 20)
 
-			first, o := net.Clone(), opt()
-			train(first, o, 0, 10)
-			data, err := MarshalOptimizer(o)
-			if err != nil {
-				t.Fatal(err)
-			}
-			restored, err := UnmarshalOptimizer(data)
-			if err != nil {
-				t.Fatal(err)
-			}
-			again, err := MarshalOptimizer(restored)
-			if err != nil || string(again) != string(data) {
-				t.Fatalf("the state changes when restored: %v", err)
-			}
-			resumed := first.Clone()
-			train(resumed, restored, 10, 20)
-			for i := range whole.Layers {
-				a, b := whole.Layers[i], resumed.Layers[i]
-				if !slices.Equal(a.Weights, b.Weights) || !slices.Equal(a.Biases, b.Biases) || !slices.Equal(a.Gain, b.Gain) || !slices.Equal(a.Shift, b.Shift) {
-					t.Fatalf("layer %d differs after resuming", i)
+				first, o := net.Clone(), opt()
+				train(first, o, 0, 10)
+				data, err := MarshalOptimizer(o)
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-			// a new optimizer instead of the restored one trains another network
-			if name != "sgd" {
-				fresh := first.Clone()
-				train(fresh, opt(), 10, 20)
-				if slices.Equal(fresh.Layers[0].Weights, whole.Layers[0].Weights) {
-					t.Error("a new optimizer gives the same network: the test checks nothing")
+				restored, err := UnmarshalOptimizer(data)
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-		})
+				again, err := MarshalOptimizer(restored)
+				if err != nil || string(again) != string(data) {
+					t.Fatalf("the state changes when restored: %v", err)
+				}
+				resumed := first.Clone()
+				train(resumed, restored, 10, 20)
+				for i := range whole.Layers {
+					a, b := whole.Layers[i], resumed.Layers[i]
+					if !slices.Equal(a.Weights, b.Weights) || !slices.Equal(a.Biases, b.Biases) || !slices.Equal(a.Gain, b.Gain) || !slices.Equal(a.Shift, b.Shift) {
+						t.Fatalf("layer %d differs after resuming", i)
+					}
+				}
+				sameBatchNorm(t, whole, resumed)
+				// a new optimizer instead of the restored one trains another network
+				if !strings.HasPrefix(name, "sgd") {
+					fresh := first.Clone()
+					train(fresh, opt(), 10, 20)
+					if slices.Equal(fresh.Layers[0].Weights, whole.Layers[0].Weights) {
+						t.Error("a new optimizer gives the same network: the test checks nothing")
+					}
+					if bn != nil && slices.Equal(fresh.Layers[0].Batch.Gain, whole.Layers[0].Batch.Gain) {
+						t.Error("the gains of batch norm have no state in the optimizer")
+					}
+				}
+			})
+		}
 	}
 }
 
