@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-gopher-learn is before 1.0. Security fixes go into the latest minor version, released as a patch (for example v0.15.2 after v0.15.1). Upgrade to the latest release to get them.
+gopher-learn is before 1.0. Security fixes go into the latest minor version, released as a patch (for example v0.20.1 after v0.20.0). Upgrade to the latest release to get them.
 
 ## Reporting a vulnerability
 

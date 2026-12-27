@@ -65,7 +65,7 @@ The cost is small where the rule is true. On a wavy relation with noise, R² goe
 
 ## Missing values
 
-A set with `Missing: true` may hold NaN in its features for missing values, and `gbdt` learns from them directly, as XGBoost and LightGBM do: the missing values of a feature get a bin of their own after the value bins, and every split on the feature tries them on both sides and keeps the better one (`Tree.MissingLeft`). If a node has no missing values in a feature that has them elsewhere, they go to the side with more samples; a feature without any missing values in the training data sends them right, as models saved before v0.17 do. A prediction with NaN goes the learned way, also in the explanations (`Contributions`), after saving and in ONNX (`nodes_missing_value_tracks_true`).
+A set with `Missing: true` may hold NaN in its features for missing values, and `gbdt` learns from them directly, as XGBoost and LightGBM do: the missing values of a feature get a bin of their own after the value bins, and every split on the feature tries them on both sides and keeps the better one (`Tree.MissingLeft`). If a node has no missing values in a feature that has them elsewhere, they go to the side with more samples; a feature without any missing values in the training data sends them right, as models saved before v0.20 do. A prediction with NaN goes the learned way, also in the explanations (`Contributions`), after saving and in ONNX (`nodes_missing_value_tracks_true`).
 
 ```go
 set := learn.NewSet(nn.Regression)

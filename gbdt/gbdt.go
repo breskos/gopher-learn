@@ -182,7 +182,7 @@ type Tree struct {
 	// missing values of the node, or picks the side with more samples if
 	// the feature has missing values elsewhere but not in the node. A
 	// feature without missing values in the training data sends them right,
-	// as do models saved before v0.17 (nil).
+	// as do models saved before v0.20 (nil).
 	MissingLeft []bool `json:"missing_left,omitempty"`
 	// Categories holds, for a split on a categorical feature, the sorted
 	// codes that go left (Threshold is then unused); nil for other nodes,
