@@ -183,3 +183,34 @@ func BenchmarkPredictor32(b *testing.B) {
 		})
 	}
 }
+
+// workerShapes are networks of reinforcement learning, where large layers
+// run on several goroutines on every update.
+var workerShapes = []struct {
+	name   string
+	inputs int
+	hidden []int
+	out    int
+	batch  int
+}{
+	{"dqn-8x64x64x4-b32", 8, []int{64, 64}, 4, 32},
+	{"critic-23x256x256x1-b256", 23, []int{256, 256}, 1, 256},
+	{"wide-64x1024x1024x1-b256", 64, []int{1024, 1024}, 1, 256},
+}
+
+// BenchmarkTrainWorkers trains with one goroutine and with GOMAXPROCS.
+func BenchmarkTrainWorkers(b *testing.B) {
+	for _, s := range workerShapes {
+		for _, workers := range []int{1, 0} {
+			b.Run(fmt.Sprintf("%s/workers=%d", s.name, workers), func(b *testing.B) {
+				n := benchNet(b, s.inputs, s.hidden, s.out, ReLU)
+				d := benchData(s.inputs, s.out, s.batch)
+				step := Step{Optimizer: DefaultAdam(), LearningRate: 0.001, Workers: workers}
+				b.ReportAllocs()
+				for b.Loop() {
+					_, _ = n.TrainBatchWith(d.X, d.Y, step)
+				}
+			})
+		}
+	}
+}

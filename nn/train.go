@@ -6,7 +6,6 @@ import (
 	"math"
 	"math/rand/v2"
 	"runtime"
-	"sync"
 )
 
 // trainState holds reusable buffers for batched training. Activations and
@@ -28,6 +27,10 @@ type trainState struct {
 	// weights scales the loss and the output deltas of every sample of the
 	// batch; nil weighs every sample 1
 	weights []float64
+	// job holds the arguments of the parallel call in progress, par its
+	// shared state
+	job job
+	par par
 }
 
 func (n *Network) trainState(batch int) *trainState {
@@ -95,23 +98,6 @@ func split(n, workers, work int) int {
 		workers = runtime.GOMAXPROCS(0)
 	}
 	return max(min(workers, n), 1)
-}
-
-// parallel calls fn on contiguous chunks of [0, n) on the given number of
-// goroutines. Each index is handled by exactly one call and in the same
-// order of operations as without parallelism, so the results do not depend
-// on the number of workers.
-func parallel(n, workers int, fn func(lo, hi int)) {
-	var wg sync.WaitGroup
-	chunk := (n + workers - 1) / workers
-	for lo := 0; lo < n; lo += chunk {
-		wg.Add(1)
-		go func(lo, hi int) {
-			defer wg.Done()
-			fn(lo, hi)
-		}(lo, min(lo+chunk, n))
-	}
-	wg.Wait()
 }
 
 // forwardRows computes the outputs lo to hi of layer l for b samples.
@@ -199,7 +185,8 @@ func (n *Network) forwardBatch(s *trainState, b, workers int, rng func() float64
 	for i, l := range n.Layers {
 		in, out := s.acts[i][:b*l.Inputs], s.acts[i+1][:b*l.Outputs]
 		if w := split(l.Outputs, workers, b*l.Inputs*l.Outputs); w > 1 {
-			parallel(l.Outputs, w, func(lo, hi int) { forwardRows(l, in, out, b, lo, hi) })
+			s.job = job{kind: jobForward, l: l, in: in, out: out, b: b}
+			runParallel(&s.job, &s.par, l.Outputs, w)
 		} else {
 			forwardRows(l, in, out, b, 0, l.Outputs)
 		}
@@ -280,7 +267,9 @@ type Step struct {
 	// LearningRate * WeightDecay * w on every step (decoupled L2 regularization).
 	WeightDecay float64
 	// Workers is the number of goroutines for large layers. Zero uses
-	// GOMAXPROCS, one computes everything on the calling goroutine.
+	// GOMAXPROCS, one computes everything on the calling goroutine. The
+	// goroutines are started once and shared by all networks, so an
+	// update allocates nothing; idle ones use no CPU.
 	Workers int
 	// Rand drives dropout. Nil uses the global random source.
 	Rand *rand.Rand
@@ -529,7 +518,8 @@ func (n *Network) backwardBatch(s *trainState, b, workers int, dropout bool) {
 		gw, gb := s.gradW[i], s.gradB[i]
 		work := b * l.Inputs * l.Outputs
 		if w := split(l.Outputs, workers, work); w > 1 {
-			parallel(l.Outputs, w, func(lo, hi int) { gradientRows(l, in, delta, gw, gb, b, lo, hi) })
+			s.job = job{kind: jobGradient, l: l, in: in, delta: delta, gw: gw, gb: gb, b: b}
+			runParallel(&s.job, &s.par, l.Outputs, w)
 		} else {
 			gradientRows(l, in, delta, gw, gb, b, 0, l.Outputs)
 		}
@@ -543,7 +533,8 @@ func (n *Network) backwardBatch(s *trainState, b, workers int, dropout bool) {
 			mask = s.masks[i-1][:b*l.Inputs]
 		}
 		if w := split(b, workers, work); w > 1 {
-			parallel(b, w, func(lo, hi int) { backRows(l, prevAct, in, delta, prev, mask, lo, hi) })
+			s.job = job{kind: jobBack, l: l, act: prevAct, in: in, delta: delta, prev: prev, mask: mask}
+			runParallel(&s.job, &s.par, b, w)
 		} else {
 			backRows(l, prevAct, in, delta, prev, mask, 0, b)
 		}
