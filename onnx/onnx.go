@@ -393,10 +393,24 @@ func (g *graph) logistic(m *linear.Logistic, x string) string {
 	return g.op("Softmax", "", []string{z}, attr{name: "axis", kind: attrInt, i: 1})
 }
 
+// treesExportable refuses trees that split by sets of categories, which
+// TreeEnsembleRegressor of ai.onnx.ml opset 3 cannot express.
+func treesExportable(m *gbdt.Model) error {
+	for i := range m.Trees {
+		for _, cs := range m.Trees[i].Categories {
+			if cs != nil {
+				return errors.New("onnx: the trees split by sets of categories (gbdt.Config.Categorical), which TreeEnsembleRegressor of ai.onnx.ml opset 3 cannot express; train with the categories one-hot or as numbers to export")
+			}
+		}
+	}
+	return nil
+}
+
 // trees adds a TreeEnsembleRegressor on x with the raw scores of a model.
 func (g *graph) trees(m *gbdt.Model, x string) string {
 	g.ml = true
-	var treeIDs, nodeIDs, featureIDs, trueIDs, falseIDs []int64
+	var treeIDs, nodeIDs, featureIDs, trueIDs, falseIDs, missing []int64
+	anyMissing := false
 	var values []float32
 	var modes []string
 	var tTree, tNode, tID []int64
@@ -416,7 +430,15 @@ func (g *graph) trees(m *gbdt.Model, x string) string {
 				tNode = append(tNode, int64(n))
 				tID = append(tID, int64(t%m.Outputs))
 				tWeight = append(tWeight, float32(tr.Value[n]))
+				missing = append(missing, 0)
 				continue
+			}
+			// the true branch is Left: a missing value tracks it if it goes
+			// left
+			if tr.MissingLeft != nil && tr.MissingLeft[n] {
+				missing, anyMissing = append(missing, 1), true
+			} else {
+				missing = append(missing, 0)
 			}
 			featureIDs = append(featureIDs, int64(f))
 			modes = append(modes, "BRANCH_LEQ")
@@ -431,7 +453,11 @@ func (g *graph) trees(m *gbdt.Model, x string) string {
 	}
 	ints := func(name string, v []int64) attr { return attr{name: name, kind: attrInts, ints: v} }
 	out := g.fresh("scores")
-	g.nodes = append(g.nodes, node{op: "TreeEnsembleRegressor", domain: mlDomain, inputs: []string{x}, outputs: []string{out}, attrs: []attr{
+	var extra []attr
+	if anyMissing {
+		extra = append(extra, ints("nodes_missing_value_tracks_true", missing))
+	}
+	g.nodes = append(g.nodes, node{op: "TreeEnsembleRegressor", domain: mlDomain, inputs: []string{x}, outputs: []string{out}, attrs: append([]attr{
 		ints("nodes_treeids", treeIDs), ints("nodes_nodeids", nodeIDs), ints("nodes_featureids", featureIDs),
 		{name: "nodes_modes", kind: attrStrings, strings: modes},
 		{name: "nodes_values", kind: attrFloats, floats: values},
@@ -442,7 +468,7 @@ func (g *graph) trees(m *gbdt.Model, x string) string {
 		{name: "base_values", kind: attrFloats, floats: base},
 		{name: "aggregate_function", kind: attrString, s: "SUM"},
 		{name: "post_transform", kind: attrString, s: "NONE"},
-	}})
+	}, extra...)})
 	return out
 }
 
@@ -462,6 +488,9 @@ func gbdtGraph(m *gbdt.Model) (*graph, error) {
 		return nil, errors.New("onnx: nil model")
 	}
 	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	if err := treesExportable(m); err != nil {
 		return nil, err
 	}
 	g := newGraph("gbdt", m.Inputs, m.Features)
@@ -508,6 +537,9 @@ func Model(w io.Writer, m *model.Model) error {
 	if m.Ensemble != nil {
 		return fmt.Errorf("onnx: %v ensembles cannot be exported yet; export a member", m.Ensemble.Method)
 	}
+	if m.Forest != nil {
+		return errors.New("onnx: forests of Hoeffding trees cannot be exported; their leaves predict with Naive Bayes or linear models, which the ONNX tree operators cannot express")
+	}
 	if m.Intervals != nil {
 		return errors.New("onnx: models with intervals cannot be exported yet")
 	}
@@ -530,6 +562,9 @@ func Model(w io.Writer, m *model.Model) error {
 	}
 	switch {
 	case m.Trees != nil:
+		if err := treesExportable(m.Trees); err != nil {
+			return err
+		}
 		s := g.trees(m.Trees, x)
 		if m.Task == nn.Regression {
 			g.op("Identity", "value", []string{s})

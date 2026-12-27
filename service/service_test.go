@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -656,6 +657,7 @@ func TestConcurrentPredictions(t *testing.T) {
 			defer wg.Done()
 			rng := rand.New(rand.NewPCG(uint64(g), 1))
 			for !stop.Load() {
+				runtime.Gosched()
 				x, _ := concept(rng, false)
 				p, err := s.Predict(x)
 				if err != nil {
@@ -685,6 +687,7 @@ func TestConcurrentPredictions(t *testing.T) {
 		n = 500
 	}
 	for range n {
+		runtime.Gosched() // let the readers run on a single thread too (WebAssembly)
 		x, label := concept(rng, false)
 		p, _ := s.Predict(x)
 		if _, err := s.Feedback(p.ID, label); err != nil {

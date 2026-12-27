@@ -13,7 +13,23 @@ import (
 // normalize lowercases s and collapses every run of characters that are not
 // letters or digits into a single space.
 func normalize(s string) string {
-	return strings.Join(tokenize(s), " ")
+	// the common case: one word of ASCII letters and digits, which is its
+	// own normal form in lower case
+	upper := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		case c >= 'A' && c <= 'Z':
+			upper = true
+		default:
+			return strings.Join(tokenize(s), " ")
+		}
+	}
+	if upper {
+		return strings.ToLower(s)
+	}
+	return s
 }
 
 func tokenize(s string) []string {

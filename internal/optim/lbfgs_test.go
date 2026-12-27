@@ -78,3 +78,19 @@ func TestNonFinite(t *testing.T) {
 		t.Fatalf("linear: %+v, %v", r, err)
 	}
 }
+
+// TestNoImprovement: at 1e20 a step of the size of the gradient changes
+// nothing in float64, so the search stops after an accepted step.
+func TestNoImprovement(t *testing.T) {
+	r, err := LBFGS(func(x, g []float64) float64 { g[0] = 2 * x[0]; return 1e20 + x[0]*x[0] }, []float64{0.01}, Config{})
+	if err != nil || r.Iterations != 1 {
+		t.Fatalf("%+v, %v", r, err)
+	}
+}
+
+func TestNonFiniteGradient(t *testing.T) {
+	_, err := LBFGS(func(x, g []float64) float64 { g[0] = math.Inf(1); return 1 }, []float64{1}, Config{})
+	if !errors.Is(err, ErrNonFinite) {
+		t.Fatalf("want ErrNonFinite, got %v", err)
+	}
+}

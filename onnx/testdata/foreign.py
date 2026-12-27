@@ -117,6 +117,14 @@ def sklearn_models():
     save("sklearn-random-forest-regressor", conv(RandomForestRegressor(n_estimators=15, max_depth=5, random_state=1).fit(x, y), x), x[:200], ["model", "gbdt"])
     save("sklearn-hist-gb-regressor", conv(HistGradientBoostingRegressor(max_iter=30, random_state=1).fit(x, y), x), x[:200], ["model", "gbdt"])
 
+    # ai.onnx.ml opset 5: newer converters may write TreeEnsemble
+    opset5 = {"": 21, "ai.onnx.ml": 5}
+    try:
+        onx = to_onnx(GradientBoostingRegressor(n_estimators=20, max_depth=3, random_state=1).fit(x, y), x[:1], target_opset=opset5)
+        save("sklearn-gb-regressor-ml5", onx, x[:200], ["model", "gbdt"])
+    except Exception as e:  # noqa: BLE001 (an older converter)
+        print("skipping ai.onnx.ml opset 5:", e)
+
     for k in (2, 3):
         x, y = data(kind="classification", classes=k)
         lr = LogisticRegression(max_iter=500).fit(x, y)

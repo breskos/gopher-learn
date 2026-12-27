@@ -7,25 +7,28 @@
 
 ![The gopher-learn logo](https://breskos.com/wp-content/uploads/2026/11/gopher.png)
 
-Machine learning for tabular data and streams in pure Go, with no dependencies outside the standard library: from raw CSV records to a model that runs inside your Go service, keeps learning from what it sees and fits on small devices. gopher-learn does not compete with PyTorch or GoMLX: no GPUs, no deep learning, but small and medium models that are honest about how good they are and easy to embed.
+Machine learning for tabular data and streams in pure Go, with no dependencies outside the standard library: from raw CSV records to a model that runs inside your Go service, keeps learning from what it sees and fits on small devices. gopher-learn does not compete with PyTorch or GoMLX: no GPUs, no deep learning, but small and medium models that are honest about how good they are and easy to embed ([when to use it](docs/comparison.md)).
 
 - Automatic model choice from raw records: dates, durations, yes/no, formatted numbers, levels, tag lists and number lists hidden in text (14.03.2026 08:30, 35 min, ja/nein, € 1.234,50, 12 %, 2,5 kg, low/medium/high, go; ml, [0.12, -0.5]) are read as such, IDs and constant columns left out, every column gets the encoding that separates the data best, and linear models, trees, networks and their ensembles compete on the same folds; the best fit for accuracy, size, speed or simplicity wins, with a report that explains why
 - Honest evaluation: folds in time order for data with a date, sample and class weights for rare classes, calibrated probabilities and a decision threshold for a goal such as at most 5 % false alarms, all chosen on out-of-fold predictions
 - Models that go from raw CSV records to predictions: column detection, encoders, scaling and the model saved as one file
-- Gradient-boosted decision trees: histogram-based, deterministic, on all cores; usually the strongest model for tabular data
+- Gradient-boosted decision trees: histogram-based, deterministic, on all cores; usually the strongest model for tabular data; with monotone constraints, missing values and sets of categories in the splits
 - Linear and logistic regression, k-means clustering and PCA as fast, exact baselines
 - Feed-forward networks (multi-layer perceptrons) with sigmoid, tanh, ReLU, linear and softmax activations, SGD, momentum and Adam, dropout, layer normalization and early stopping
 - Custom losses for networks: absolute error, Huber against outliers, quantiles and the Gaussian likelihood for prediction intervals (also in `model`, `auto` and the command line), or any loss given as its gradient at the outputs (policy gradients for reinforcement learning), gradients with respect to the inputs, soft updates of target networks and optimizer state that survives a restart
 - A training engine that decays the learning rate and keeps the best network according to a criterion of your choice
 - Online learning for streams: test-then-train evaluation, bounded memory and concept drift detection (ADWIN, Page-Hinkley)
+- Online trees: Hoeffding trees and adaptive random forests that learn one record at a time with bounded memory and replace a tree after a drift, also on raw records (`model.Forest`) and in the service
 - A production online learning service: delayed feedback and corrections by event ID, experience replay, outlier filter, gradient clipping, guardrail with automatic rollback and lock-free live predictions
 - Fast: batched training on all CPU cores with bit-identical results, allocation-free inference, and float32 models with a compact binary format for small devices
 - Rich evaluation: confusion matrix, precision, recall, F1, balanced accuracy, ROC-AUC, log loss, Brier score, reliability, RMSE, R² and more
 - Model selection and explainability: grid and random hyperparameter search with cross-validation, permutation feature importance, and the contribution of every column to a single prediction (TreeSHAP for trees, exact for linear models)
 - Prediction intervals for networks and trees, with their coverage checked on the folds by `auto`
+- A training doctor that names typical mistakes of a network with a hint (unscaled inputs, a learning rate too high, saturated or dead neurons, overfitting, imbalanced classes), an HTML report of a training run (`train -report`), a stream simulator that compares static, retrained and online models under drift (`gopher-learn stream`), and `gopher-learn try` to explore the synthetic data sets
+- Time series features: lags, windows and differences per series from the past only, a `History` for services, forecasts of several steps, and lag candidates in `auto`
 - Anomaly detection in a stream: Half-Space Trees that learn one record at a time with bounded memory and follow a drift, also in the service and the HTTP server
 - Encoders that turn strings and float vectors into feature vectors, including the hashing trick and TF-IDF for text streams
-- Versioned JSON persistence for models, networks, data sets, online learners, encoders and scalers
+- Versioned JSON persistence for models, networks, trees, forests, data sets, online learners, encoders and scalers
 - ONNX export for networks, trees and linear models with their calibration and threshold, ONNX import of networks, trees and linear models from PyTorch, scikit-learn, LightGBM and XGBoost, and a `gopher-learn` command to train, evaluate, export, import and serve models from CSV files
 
 ## Performance
@@ -58,7 +61,11 @@ if err := n.UnmarshalBinary(data); err != nil {
 label, err := n.NewPredictor().Classify(reading) // no allocation
 ```
 
-A motor fault detector with 234 parameters is a 1 KB model file; the complete device program is 1.5 to 1.9 MB and classifies 1.5 million readings per second on one core of an M1. CI builds for ARMv7, RISC-V and WebAssembly and runs the tests on 32-bit.
+A motor fault detector with 234 parameters is a 1 KB model file; the complete device program is 1.5 to 1.9 MB and classifies 1.5 million readings per second on one core of an M1. CI builds for ARMv7, RISC-V and WebAssembly and runs the tests on 32-bit and in WebAssembly.
+
+## WebAssembly
+
+Every test also runs in WebAssembly (`js/wasm` and `wasip1`), and the command line runs in WASI runtimes with the same results as natively ([guide](docs/wasm.md)). To predict in the browser, see [gopher-learn-ui](https://github.com/breskos/gopher-learn-ui): a Go package that exposes a model to JavaScript, `gopher-learn.js` and a demo page.
 
 ## Online learning in production
 
@@ -191,6 +198,7 @@ Requires Go 1.24 or newer.
 | [`engine`](engine) | Batch training with learning rate decay and model selection |
 | [`online`](online) | Continuous training from a stream of samples |
 | [`service`](service) | Production online learning: delayed feedback, replay, guardrails, rollback |
+| [`hoeffding`](hoeffding) | Decision trees and adaptive random forests that learn from a stream |
 | [`drift`](drift) | Concept drift detection: ADWIN and Page-Hinkley |
 | [`evaluation`](evaluation) | Metrics and reports |
 | [`gbdt`](gbdt) | Gradient-boosted decision trees |
@@ -204,7 +212,8 @@ Requires Go 1.24 or newer.
 | [`encoders`](encoders) | Feature encoding for strings and float vectors |
 | [`persist`](persist) | Save and load everything as JSON |
 | [`onnx`](onnx) | Export models to ONNX and read ONNX models of PyTorch, scikit-learn, LightGBM and XGBoost |
-| [`cmd/gopher-learn`](cmd/gopher-learn) | Command line: train, auto, evaluate, predict, explain, export, import, serve |
+| [`report`](report) | An HTML page of a training run: quality, loss curves, the training doctor and the network |
+| [`cmd/gopher-learn`](cmd/gopher-learn) | Command line: train, auto, evaluate, predict, explain, export, import, serve, stream, datasets, try |
 
 ## Quickstart
 
@@ -315,27 +324,17 @@ label, err := net.Classify([]float64{0, 1})
 
 ## Documentation
 
-- [Models](docs/model.md)
-- [Gradient-boosted trees](docs/gbdt.md)
-- [Classic models](docs/classic.md)
-- [Model selection](docs/selection.md)
-- [Automatic model choice](docs/auto.md)
-- [Explainability](docs/explain.md)
-- [Anomaly detection](docs/anomaly.md)
-- [Custom losses and gradients](docs/gradients.md)
-- [Performance](docs/performance.md)
-- [Embedded systems](docs/embedded.md)
-- [Engine](docs/engine.md)
-- [Online learning](docs/online.md)
-- [Production online learning](docs/service.md)
-- [Interop: ONNX and the command line](docs/interop.md)
-- [Reading ONNX models](docs/onnx-import.md)
-- [Evaluation](docs/evaluation.md)
-- [Encoders](docs/encoders.md)
+The [documentation index](docs/README.md) orders the guides by what you want to do. Not sure gopher-learn fits? Read [When to use gopher-learn](docs/comparison.md).
+
+- **Start:** [Tour of gopher-learn](docs/tour.md) (ten steps from data to production, one command each), [Models](docs/model.md), [Automatic model choice](docs/auto.md)
+- **Models:** [Gradient-boosted trees](docs/gbdt.md), [Classic models](docs/classic.md), [Time series](docs/time-series.md), [Encoders](docs/encoders.md), [Custom losses and gradients](docs/gradients.md), [Engine](docs/engine.md)
+- **Quality:** [Evaluation](docs/evaluation.md), [Model selection](docs/selection.md), [Explainability](docs/explain.md), [Training doctor and HTML report](docs/doctor.md)
+- **Production:** [Production online learning](docs/service.md), [Online learning](docs/online.md), [Online trees](docs/online-trees.md), [Anomaly detection](docs/anomaly.md), [Performance](docs/performance.md)
+- **Elsewhere:** [Interop: ONNX and the command line](docs/interop.md), [Reading ONNX models](docs/onnx-import.md), [Embedded systems](docs/embedded.md), [WebAssembly](docs/wasm.md)
 - [Examples](examples), with data in [gopher-learn-data](https://github.com/breskos/gopher-learn-data)
 - [Changelog](CHANGELOG.md), including the migration guide from 0.3
 - [Roadmap](ROADMAP.md)
-- [Contributing](CONTRIBUTING.md)
+- [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), [Code of conduct](CODE_OF_CONDUCT.md)
 
 ## License
 

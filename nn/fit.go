@@ -86,7 +86,7 @@ type FitConfig struct {
 
 // EpochStats describes one finished epoch.
 type EpochStats struct {
-	// Epoch counts from 1.
+	// Epoch counts from 0, as in Schedule: it is the index in History.Epochs.
 	Epoch int `json:"epoch"`
 	// LearningRate is the rate used in this epoch, after the schedule.
 	LearningRate float64 `json:"learning_rate"`
@@ -115,7 +115,8 @@ type History struct {
 	// Epochs holds the statistics of every epoch that ran.
 	Epochs []EpochStats `json:"epochs"`
 	// BestEpoch is the epoch with the lowest validation loss (or training
-	// loss without validation data); its weights are in the network.
+	// loss without validation data), counted from 0: its statistics are
+	// Epochs[BestEpoch], and its weights are in the network.
 	BestEpoch int `json:"best_epoch"`
 	// Stop says why training ended.
 	Stop StopReason `json:"stop"`

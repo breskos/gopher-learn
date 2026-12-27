@@ -34,6 +34,9 @@ func checkSet(set *learn.Set, task nn.Task) error {
 	if set.Task != task {
 		return fmt.Errorf("linear: need a %v set, got %v", task, set.Task)
 	}
+	if err := set.CheckComplete(); err != nil {
+		return err
+	}
 	return set.Validate(0, 0)
 }
 

@@ -68,7 +68,7 @@ func TestTreesSpace(t *testing.T) {
 	}
 	for i := range r {
 		for j := range i {
-			if r[i] == r[j] {
+			if TreesString(r[i]) == TreesString(r[j]) {
 				t.Fatal("random repeats a combination")
 			}
 		}

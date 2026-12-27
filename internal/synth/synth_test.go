@@ -193,3 +193,22 @@ func TestErrors(t *testing.T) {
 type failWriter struct{}
 
 func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+// TestReferences checks that every data set gopher-learn try can run has a
+// reference result, and that no reference names a missing data set.
+func TestReferences(t *testing.T) {
+	paths := map[string]bool{}
+	for _, d := range All() {
+		paths[d.Path] = true
+		if d.Format == CSV && d.Target != "" {
+			if r, ok := d.Reference(); !ok || r.Model == "" || r.Metric == "" || !(r.Score > 0) {
+				t.Errorf("%s: no reference %+v", d.Path, r)
+			}
+		}
+	}
+	for p := range references {
+		if !paths[p] {
+			t.Errorf("reference for a missing data set %s", p)
+		}
+	}
+}

@@ -48,11 +48,14 @@ gopher-learn auto auto/tickets.csv -target status -levels tier=bronze,silver,gol
 | `network-s` | network with one hidden layer of 16 | 3 |
 | `network-l` | network with hidden layers of 64 and 32; needs at least 1,000 rows | 4 |
 | `trees-l` | up to 800 trees of depth 8, learning rate 0.05; needs at least 300 rows | 5 |
-
+| `trees-gaps` | as `trees-m`, missing numbers go to the trees ([missing values](model.md#missing-values)); only if numbers have gaps | 2 |
+| `trees-cats` | as `trees-m`, every text column one code that the trees split by sets of categories ([categories](model.md#categories-in-the-trees)); only if a text column has more than 10 values | 2 |
+| `linear-lags` | the linear regression with lags and a mean of the target ([time series](time-series.md#in-auto)); only for a regression in time order | 1 |
+| `trees-lags` | as `trees-m`, with the same lags and mean | 3 |
 | `voting` | the best model of every learner, up to three, its predictions averaged and weighted by their scores | 100 |
 | `stacking` | the same members, combined by a logistic or linear regression on their out-of-fold predictions | 101 |
 
-The rank orders the candidates from simple to complex; the goal Balanced prefers a lower rank. Trees and networks stop early on a validation part of their training data. `Config.Learners` restricts the competition, for example to `[]model.Learner{model.Linear, model.Trees}`; the ensembles compete when it is nil or holds `model.Combined`.
+The rank orders the candidates from simple to complex; the goal Balanced prefers a lower rank. On `regression/run-to-failure.csv` of gopher-learn-data, whose wear depends on which of 143 machines it is, `trees-cats` wins with an RMSE of 0.0172; the best candidate with the encoders reaches 0.0295. Trees and networks stop early on a validation part of their training data. `Config.Learners` restricts the competition, for example to `[]model.Learner{model.Linear, model.Trees}`; the ensembles compete when it is nil or holds `model.Combined`.
 
 ## Formats and IDs
 
@@ -86,7 +89,7 @@ Before the models compete, `auto.Fit` decides how every column becomes features.
 
 Other numeric columns stay numbers, dates, durations, yes/no and lists of numbers have their features, and a column with only one suitable encoding gets it without a comparison. The encodings are compared like the models: cross-validated on the same folds, with up to 3,000 rows, by two quick probes, logistic or linear regression and small trees (`trees-s`). An encoding scores as well as the better probe does with it. The encoding with the best score wins; among those within one standard deviation of it, the one with the fewest features. Columns are decided one after another, text columns first, each with the choices made so far.
 
-**Missing values:** empty fields and the values `NA`, `N/A`, `NaN`, `null`, `None` and `?` (any case) count as missing (`model.IsMissing`). A missing value of a column that is not text is filled with the median of the column (of every position, for a list of numbers) in the training part of each fold; a column with missing values gets an indicator feature (1 if the value was missing), so a model can learn from the gap itself. The final model does the same when it predicts, for every column that is not text (`model.Config.Impute`). Missing text encodes to zeros.
+**Missing values:** empty fields and the values `NA`, `N/A`, `NaN`, `null`, `None` and `?` (any case) count as missing (`model.IsMissing`). A missing value of a column that is not text is filled with the median of the column (of every position, for a list of numbers) in the training part of each fold; a column with missing values gets an indicator feature (1 if the value was missing), so a model can learn from the gap itself. The final model does the same when it predicts, for every column that is not text (`model.Config.Impute`). Missing text encodes to zeros. When numbers have gaps, the candidate `trees-gaps` (200 trees of depth 5) hands them to the trees instead, which learn per split where they go (`model.Config.Gaps`, [missing values](model.md#missing-values)); it competes like the others.
 
 `Config.Encodings` fixes the encoder of a text column (`encoders.Automatic` uses the heuristic of the encoders package), and a column whose kind is set in `Config.Kinds` (other than `model.Categorical`) or whose levels are set in `Config.Levels` keeps it: a numeric or ordinal column is then not tried as categories.
 
@@ -141,7 +144,7 @@ search: metric accuracy, goal balanced, 5 folds, rows per round 1000 → 3000, 6
 trees-m (accuracy 0.9737) is 0.21 % better than trees-s (0.9717), within one standard deviation, but more complex and 2.3× larger; chose trees-s, up to 50 trees of depth 3 (goal balanced).
 ```
 
-A candidate is on the **Pareto front** when no other one is better in score, size and latency at once. The report is also data: `report.Results`, `report.Chosen()`, `report.Reason` and `report.Profile`, and it marshals to JSON.
+A candidate is on the **Pareto front** when no other one is better in score, size and latency at once. The report is also data: the fields `Results`, `Reason` and `Profile` and the method `Chosen()` of `auto.Report`, and it marshals to JSON.
 
 ## Which model wins
 
@@ -231,6 +234,8 @@ This is `auto/reviews.csv`: on three sets of 5,000 new reviews, the tuned model 
 ## Time order
 
 Random folds on data in time order learn from the future: a fold trains on records of March and is scored on records of February, and its score is better than what the model will reach on next month's records. `auto.Fit` therefore cross-validates in time order when the data has exactly one date column with a day (not only a time of day) and no missing values; the report says so (`5 folds in time order by ordered_at`). The rows are sorted by it and cut into `Folds` + 1 blocks: fold 1 trains on block 1 and is scored on block 2, fold 2 trains on blocks 1 and 2 and is scored on block 3, and so on. Rounds with fewer rows use the most recent ones. `Config.Gap` leaves out the records of a period before every test block, for targets that are known only later (a payment default after 30 days: `Gap: 30 * 24 * time.Hour`).
+
+For a regression, the past of the target is often the best input: the candidates `linear-lags` and `trees-lags` add lags and a mean of the target chosen from the step of the time, and `Config.Entity` names the column of several series (see [Time series](time-series.md#in-auto)). On `regression/smart-meter.csv` without its lag columns, `trees-lags` reaches an RMSE of 0.0579 against 0.0667.
 
 `Config.TimeColumn` names the column, also one that is ignored as an input; `"-"` turns time order off. With several date columns, or gaps in the only one, the report warns that the folds are random, and `TimeColumn` decides. Stacking needs a meta model fitted on other folds and is left out in time order. On a target with a trend, random folds report an RMSE of 1.4 and time folds 10.8, which is what the model reaches on later records. On `auto/demand.csv` of gopher-learn-data (daily sales of four years) the best model has an RMSE of 3.6 units on random folds and 16.3 in time order. The final model trains on all records.
 

@@ -15,7 +15,7 @@ lint:
 	golangci-lint run
 
 bench:
-	go test -run=^$$ -bench=. -benchmem ./nn/ ./drift/ ./model/ ./online/
+	go test -run=^$$ -bench=. -benchmem ./nn/ ./drift/ ./model/ ./online/ ./hoeffding/ ./gbdt/
 
 cover:
 	go test -coverprofile=coverage.out ./...

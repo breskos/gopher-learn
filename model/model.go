@@ -13,6 +13,7 @@ import (
 	"github.com/breskos/gopher-learn/evaluation"
 	"github.com/breskos/gopher-learn/explain"
 	"github.com/breskos/gopher-learn/gbdt"
+	"github.com/breskos/gopher-learn/hoeffding"
 	"github.com/breskos/gopher-learn/learn"
 	"github.com/breskos/gopher-learn/linear"
 	"github.com/breskos/gopher-learn/nn"
@@ -163,6 +164,36 @@ type Column struct {
 	// columns with missing values in the training data, so a model can learn
 	// from the fact that a value is missing.
 	Indicator bool `json:"indicator,omitempty"`
+	// Gaps turns a missing value into missing features (NaN) instead of a
+	// fill value, for gradient-boosted trees that learn the side of missing
+	// values per split. Train sets it with Config.Gaps TreeGaps; it excludes
+	// Fill, Fills and Indicator.
+	Gaps bool `json:"gaps,omitempty"`
+	// Codes are the categories of a categorical column whose trees split
+	// by sets of categories (Config.Categories TreeCategories), the most
+	// frequent first: a value becomes its position, a category not among
+	// them len(Codes), a blank value NaN. Nil means the column goes through
+	// the encoders.
+	Codes []string `json:"codes,omitempty"`
+}
+
+// coded reports whether a categorical column goes to the trees as codes.
+func (c Column) coded() bool { return c.Kind == Categorical && c.Codes != nil }
+
+// numericPart reports whether the features of a column come before the
+// encoded ones (and are scaled): all but the columns of the encoders.
+func (c Column) numericPart() bool { return c.Kind != Categorical || c.Codes != nil }
+
+// code returns the code of a value of a coded column.
+func (c Column) code(s string) float64 {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return math.NaN()
+	}
+	if i := slices.Index(c.Codes, s); i >= 0 {
+		return float64(i)
+	}
+	return float64(len(c.Codes))
 }
 
 // missingTokens are the values IsMissing treats as missing besides an empty
@@ -188,6 +219,10 @@ type Prediction struct {
 	// Interval is the predicted range of the target for a model trained
 	// with Config.Intervals (regression networks only), nil otherwise.
 	Interval *Interval `json:"interval,omitempty"`
+	// Replaced counts the trees of a forest that Learn replaced after a
+	// drift on this record (learner Forest only); a sign that the data
+	// changed.
+	Replaced int `json:"replaced,omitempty"`
 }
 
 // Model turns raw records into predictions. The number features of the
@@ -219,6 +254,7 @@ type Model struct {
 	Trees    *gbdt.Model        `json:"trees,omitempty"`
 	Linear   *linear.Regression `json:"linear,omitempty"`
 	Logistic *linear.Logistic   `json:"logistic,omitempty"`
+	Forest   *hoeffding.Forest  `json:"forest,omitempty"`
 	Ensemble *Ensemble          `json:"ensemble,omitempty"`
 	// Calibration, if set, maps the class scores to calibrated
 	// probabilities when the model predicts (see TrainCalibrated).
@@ -240,6 +276,9 @@ type Model struct {
 	// column with to see what it contributes. Models saved before v0.15
 	// have none.
 	Means []float64 `json:"means,omitempty"`
+	// Series computes features from the past of a record (Config.Series);
+	// nil without.
+	Series *Series `json:"series,omitempty"`
 }
 
 // Learner returns the kind of learner that makes the predictions.
@@ -251,6 +290,8 @@ func (m *Model) Learner() Learner {
 		return Linear
 	case m.Ensemble != nil:
 		return Combined
+	case m.Forest != nil:
+		return Forest
 	}
 	return Network
 }
@@ -268,6 +309,11 @@ func (m *Model) labels() []string {
 		return nil
 	case m.Ensemble != nil:
 		return m.Ensemble.Members[0].labels()
+	case m.Forest != nil:
+		if m.Task != nn.Classification {
+			return nil
+		}
+		return m.Forest.Config.Tree.Labels
 	}
 	return m.Network.Labels
 }
@@ -281,6 +327,8 @@ func (m *Model) inputs() int {
 		return len(m.Logistic.Weights[0])
 	case m.Linear != nil:
 		return len(m.Linear.Weights)
+	case m.Forest != nil:
+		return m.Forest.Config.Tree.Inputs
 	}
 	return m.Network.InputSize()
 }
@@ -288,7 +336,7 @@ func (m *Model) inputs() int {
 // learners returns the number of learners the model holds.
 func (m *Model) learners() int {
 	n := 0
-	for _, set := range []bool{m.Network != nil, m.Trees != nil, m.Linear != nil, m.Logistic != nil, m.Ensemble != nil} {
+	for _, set := range []bool{m.Network != nil, m.Trees != nil, m.Linear != nil, m.Logistic != nil, m.Ensemble != nil, m.Forest != nil} {
 		if set {
 			n++
 		}
@@ -300,6 +348,9 @@ func (m *Model) learners() int {
 // name for a categorical column, one key per text part for a kind with
 // parts, none for the others.
 func (c Column) encoded() []string {
+	if c.coded() {
+		return nil
+	}
 	if c.Kind == Categorical {
 		return []string{c.Name}
 	}
@@ -315,7 +366,7 @@ func (c Column) encoded() []string {
 func (m *Model) numericCount() int {
 	n := 0
 	for _, c := range m.Columns {
-		if c.Kind != Categorical {
+		if c.numericPart() {
 			n += c.width()
 		}
 	}
@@ -346,6 +397,16 @@ func (m *Model) Validate() error {
 	if err := m.validate(); err != nil {
 		return err
 	}
+	if m.Series != nil {
+		if err := m.Series.validate(); err != nil {
+			return err
+		}
+		for _, n := range m.Series.Names() {
+			if !slices.ContainsFunc(m.Columns, func(c Column) bool { return c.Name == n }) {
+				return fmt.Errorf("model: Series feature %q is not a column", n)
+			}
+		}
+	}
 	if (m.Calibration != nil || m.Threshold != nil) && m.Task != nn.Classification {
 		return errors.New("model: calibration and threshold need classification")
 	}
@@ -363,7 +424,7 @@ func (m *Model) Validate() error {
 func (m *Model) validate() error {
 	switch {
 	case m.learners() != 1:
-		return errors.New("model: needs exactly one of network, trees, linear or logistic regression, or an ensemble")
+		return errors.New("model: needs exactly one of network, trees, linear or logistic regression, a forest, or an ensemble")
 	case m.Ensemble != nil:
 		if m.Encoder != nil || m.Scaler != nil || m.TargetScaler != nil {
 			return errors.New("model: an ensemble has no encoder or scalers of its own")
@@ -391,6 +452,10 @@ func (m *Model) validate() error {
 		}
 		if m.Task != nn.Classification || m.TargetScaler != nil {
 			return errors.New("model: logistic regression needs the task classification and no target scaler")
+		}
+	case m.Forest != nil:
+		if m.Forest.Config.Tree.Task != m.Task || m.TargetScaler != nil || m.Intervals != nil {
+			return errors.New("model: the forest has another task, or the model a target scaler or intervals")
 		}
 	default:
 		if err := m.Network.Validate(); err != nil {
@@ -451,6 +516,22 @@ func (m *Model) validate() error {
 		}
 		if c.Fill != nil && (math.IsNaN(*c.Fill) || math.IsInf(*c.Fill, 0)) {
 			return fmt.Errorf("model: column %q has an invalid fill value", c.Name)
+		}
+		if c.Gaps && (c.Kind == Categorical || splitKind(c.Kind) || c.Fill != nil || c.Fills != nil || c.Indicator) {
+			return fmt.Errorf("model: column %q has gaps with a fill value or indicator, or is %v", c.Name, c.Kind)
+		}
+		if c.Gaps && m.Trees == nil && m.Ensemble == nil {
+			return fmt.Errorf("model: column %q has gaps, which only trees take", c.Name)
+		}
+		if c.Codes != nil {
+			switch {
+			case c.Kind != Categorical:
+				return fmt.Errorf("model: column %q has codes but is %v", c.Name, c.Kind)
+			case m.Trees == nil && m.Ensemble == nil:
+				return fmt.Errorf("model: column %q has codes, which only trees take", c.Name)
+			case len(c.Codes) == 0 || len(c.Codes) > maxCodes || slices.Contains(c.Codes, "") || len(slices.Compact(slices.Sorted(slices.Values(c.Codes)))) != len(c.Codes):
+				return fmt.Errorf("model: column %q needs 1 to %d different, non-empty codes", c.Name, maxCodes)
+			}
 		}
 		seen[c.Name] = true
 	}
@@ -532,7 +613,11 @@ func parseNumber(s string) (float64, bool) {
 func (m *Model) numeric(r Record) ([]float64, error) {
 	out := make([]float64, 0, m.numericCount())
 	for _, c := range m.Columns {
-		if c.Kind == Categorical {
+		if !c.numericPart() {
+			continue
+		}
+		if c.coded() {
+			out = append(out, c.code(r[c.Name]))
 			continue
 		}
 		var err error
@@ -548,6 +633,13 @@ func (m *Model) Encode(r Record) ([]float64, error) {
 	if m.Ensemble != nil {
 		return nil, errors.New("model: an ensemble has no single encoding; its members encode the records")
 	}
+	if m.Series != nil {
+		for _, n := range m.Series.names {
+			if _, ok := r[n]; !ok {
+				return nil, fmt.Errorf("%w: column %q comes from the past of the record: predict with a History or PredictSeries", ErrHistory, n)
+			}
+		}
+	}
 	v, err := m.numeric(r)
 	if err != nil {
 		return nil, err
@@ -557,15 +649,24 @@ func (m *Model) Encode(r Record) ([]float64, error) {
 			return nil, err
 		}
 	}
+	var one, oneText [1]string // a categorical column without allocating
 	for _, c := range m.Columns {
-		keys := c.encoded()
+		var keys []string
+		switch {
+		case c.Kind == Categorical && !c.coded():
+			one[0] = c.Name
+			keys = one[:]
+		default:
+			keys = c.encoded()
+		}
 		if len(keys) == 0 {
 			continue
 		}
 		if m.Encoder == nil {
 			return nil, fmt.Errorf("model: %v column %q without encoder", c.Kind, c.Name)
 		}
-		texts := []string{r[c.Name]}
+		oneText[0] = r[c.Name]
+		texts := oneText[:]
 		if splitKind(c.Kind) {
 			var ok bool
 			if _, texts, ok = c.splitValue(r[c.Name]); !ok {
@@ -636,6 +737,15 @@ func (m *Model) predictEncoded(x []float64) (Prediction, error) {
 			return Prediction{}, err
 		}
 		return scores(m.Logistic.Labels, p), nil
+	case m.Forest != nil:
+		out, err := m.Forest.Predict(x)
+		if err != nil {
+			return Prediction{}, err
+		}
+		if m.Task == nn.Regression {
+			return Prediction{Value: out[0]}, nil
+		}
+		return scores(m.Forest.Config.Tree.Labels, out), nil
 	}
 	out, err := m.Network.Predict(x)
 	if err != nil {
@@ -795,4 +905,92 @@ func (m *Model) Importance(records []Record, cfg explain.Config) ([]explain.Impo
 		}
 	}
 	return explain.PermuteParallel(names, len(records), newScore, metric, cfg)
+}
+
+// Diagnose runs the training doctor of the network on records, usually the
+// training records, and the history Train returned (nil to check only the
+// data and the network; see nn.Diagnose). The records are encoded as the
+// network sees them, scaled and with the features of a series; a record
+// that cannot be encoded is left out. Models without a network have no
+// findings.
+func (m *Model) Diagnose(records []Record, h *nn.History) ([]nn.Finding, error) {
+	if m.Network == nil {
+		return nil, nil
+	}
+	if m.Series != nil {
+		var err error
+		if records, err = m.Series.Features(records); err != nil {
+			return nil, err
+		}
+	}
+	labels := m.labels()
+	var d nn.Data
+	for _, r := range records {
+		x, err := m.Encode(r)
+		if err != nil {
+			continue
+		}
+		var y []float64
+		if len(labels) > 0 {
+			i := slices.Index(labels, r[m.Target])
+			if i < 0 {
+				continue
+			}
+			y = make([]float64, len(labels))
+			y[i] = 1
+		}
+		d.X, d.Y = append(d.X, x), append(d.Y, y)
+	}
+	if len(records) > 0 && len(d.X) == 0 {
+		return nil, errors.New("model: no record could be encoded")
+	}
+	return nn.Diagnose(m.Network, h, d, m.featureLabels()...), nil
+}
+
+// featureLabels names the features of Encode by their column: "price", or
+// "ordered[2]" for the third feature of a column with several; nil if the
+// count does not match the network.
+func (m *Model) featureLabels() []string {
+	var names []string
+	add := func(column string, n int) {
+		for i := range n {
+			if n == 1 {
+				names = append(names, column)
+			} else {
+				names = append(names, column+"["+strconv.Itoa(i)+"]")
+			}
+		}
+	}
+	for _, c := range m.Columns {
+		if !c.numericPart() {
+			continue
+		}
+		if c.coded() {
+			add(c.Name, 1)
+		} else {
+			add(c.Name, c.width())
+		}
+	}
+	for _, c := range m.Columns {
+		keys := c.encoded()
+		if c.Kind == Categorical && !c.coded() {
+			keys = []string{c.Name}
+		}
+		n := 0
+		for _, key := range keys {
+			if m.Encoder == nil {
+				return nil
+			}
+			d, ok := m.Encoder.Dimensions[key]
+			if !ok || d.Model == nil {
+				return nil
+			}
+			n += d.Model.Dimensions()
+		}
+		add(c.Name, n)
+	}
+	if m.Network == nil || len(names) != m.Network.InputSize() {
+		return nil
+	}
+	return names
 }

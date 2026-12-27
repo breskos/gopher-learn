@@ -26,6 +26,9 @@ The Save functions write files. [Model] includes the input and target scaling
 of a model.Model. Models with text, date, duration, yes/no, level or list
 columns cannot be exported, because the encoders and the parsing of text have
 no ONNX equivalent; neither can models with missing-value indicators.
+Trees that take missing values themselves (model.Config.Gaps) can: NaN is a
+missing value in the graph, and nodes_missing_value_tracks_true holds the
+side of every split.
 Formatted numbers ("€ 9,99", "12 %") are fine: the ONNX input is the plain
 number. To export such models anyway, encode the columns yourself and export
 the network on the encoded vector with [Network].
@@ -99,7 +102,8 @@ XGBoost, is in docs/onnx-import.md of the repository. In short:
     AVERAGE, then optional Sigmoid or Softmax) and TreeEnsembleClassifier
     (LOGISTIC for two classes, SOFTMAX) with the comparisons BRANCH_LEQ,
     BRANCH_LT, BRANCH_GTE and BRANCH_GT; LinearRegressor and
-    LinearClassifier (SOFTMAX, or LOGISTIC for two classes).
+    LinearClassifier (SOFTMAX, or LOGISTIC for two classes); TreeEnsemble of
+    ai.onnx.ml opset 5 with the same comparisons.
   - Metadata names what the graph cannot: "features" and "labels" (JSON
     arrays), "target", and "learner" (network, trees or linear).
 
@@ -109,7 +113,9 @@ holds in gopher-learn exactly when it holds for the float32 input of an
 ONNX runtime. Every model that [Model] writes reads back as it was, its
 calibration and threshold included. Imported models have no feature means
 or tree covers, so Model.Explain fails with model.ErrNoMeans or
-gbdt.ErrNoCover; Model.Importance works.
+gbdt.ErrNoCover until Model.SetBackground computes them from records like
+the training data (gopher-learn import -background); Model.Importance
+works.
 
 [Reading ONNX models]: https://github.com/breskos/gopher-learn/blob/master/docs/onnx-import.md
 */

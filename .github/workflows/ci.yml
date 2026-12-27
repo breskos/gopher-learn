@@ -32,7 +32,7 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "go=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qE '(\.go|go\.mod|go\.sum|\.github/workflows/.*)$'; then
+          elif git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qE '(\.go|go\.mod|go\.sum|\.github/.*)$'; then
             echo "go=true" >> "$GITHUB_OUTPUT"
           else
             echo "go=false" >> "$GITHUB_OUTPUT"
@@ -108,6 +108,72 @@ jobs:
           GOOS=js GOARCH=wasm go build ./...
           GOOS=wasip1 GOARCH=wasm go build ./...
 
+  # Runs every test in WebAssembly: in Node.js for js/wasm, with the runner of
+  # the Go distribution, and in the WASI of Node.js for wasip1.
+  wasm:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - name: Test in js/wasm (Node.js)
+        run: GOOS=js GOARCH=wasm go test -short -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./...
+      - name: Test in wasip1 (WASI of Node.js)
+        run: GOOS=wasip1 GOARCH=wasm go test -short -exec="node --no-warnings $PWD/.github/wasi_exec.mjs" ./...
+
+  # Runs the tests of the examples and every example program once, the ones
+  # that need data files on gopher-learn-data, so that no example breaks
+  # unnoticed.
+  examples:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: breskos/gopher-learn-data
+          path: data
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - name: Tests of the examples
+        run: go test ./examples/...
+      - name: Run every example
+        shell: bash
+        run: |
+          data="$PWD/data"
+          out="$RUNNER_TEMP/examples"
+          mkdir -p "$out"
+          plain=(auto boosted-trees custom-loss dictionary evaluation float-reducer forecast online-generator online-service onnx-import trust)
+          covered=" ${plain[*]} http-handler sonar wine-quality online-sonar online-trees ngram embedded "
+          for d in examples/*/; do
+            n=$(basename "$d")
+            if [[ "$covered" != *" $n "* ]]; then
+              echo "::error::examples/$n is not run here; add it to this step"
+              exit 1
+            fi
+          done
+          run() {
+            echo "::group::$*"
+            (cd "examples/$1" && shift && timeout 10m go run . "$@") || { echo "::error::examples/$1 failed"; exit 1; }
+            echo "::endgroup::"
+          }
+          for e in "${plain[@]}"; do
+            run "$e"
+          done
+          run http-handler -demo -model "$out/payments.json"
+          run sonar -data "$data/sonar/data.csv" -out "$out/sonar.json"
+          run wine-quality -data "$data/wine-quality/winequality-red.csv" -out "$out/wine.json"
+          run online-sonar -data "$data/online-sonar/data.csv" -out "$out/online.json"
+          run online-trees -data "$data/synthetic/online"
+          run ngram -data "$data/ngram/data.phrase" -encoder "$out/encoder.json"
+      - name: Build the embedded example
+        run: go build ./examples/embedded/...
+
   # Exports every kind of model to ONNX and checks the files with the ONNX
   # checker and ONNX Runtime against the results of the Go models.
   onnx:
@@ -170,8 +236,8 @@ jobs:
       - name: Compare benchmarks with the base branch
         shell: bash
         run: |
-          pkgs="./nn/ ./drift/ ./model/ ./online/"
-          bench='^Benchmark(Predict|Predictor|Predictor32|TrainBatch32|TrainBatchGradient32|InputGradients32|FitEpoch|Learn|ADWIN|PageHinkley)$'
+          pkgs="./nn/ ./drift/ ./model/ ./online/ ./hoeffding/ ./gbdt/"
+          bench='^Benchmark(Predict|PredictOrders|TrainOrders|Fit|Predictor|Predictor32|TrainBatch32|TrainBatchGradient32|InputGradients32|FitEpoch|Learn|ADWIN|PageHinkley)$'
           git worktree add ../base "origin/${{ github.base_ref }}"
           (cd ../base && go test -run='^$' -bench="$bench" -benchtime=200ms -count=5 $pkgs > ../base.txt) || true
           go test -run='^$' -bench="$bench" -benchtime=200ms -count=5 $pkgs > ../head.txt

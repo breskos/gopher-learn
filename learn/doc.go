@@ -49,7 +49,9 @@ decides what the target is:
   - Regression: a value; the target vector holds just that value.
 
 [Set.Add] checks that every sample has the size of the others and only
-finite values, so a set never holds NaN or infinity ([ErrNonFinite]).
+finite values, so a set never holds NaN or infinity ([ErrNonFinite]);
+with [Set.Missing], NaN in the features marks a missing value for the
+learners that handle it (gradient-boosted trees).
 
 # Loading files
 

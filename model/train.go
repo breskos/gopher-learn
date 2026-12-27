@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/breskos/gopher-learn/encoders"
 	"github.com/breskos/gopher-learn/gbdt"
+	"github.com/breskos/gopher-learn/hoeffding"
 	"github.com/breskos/gopher-learn/learn"
 	"github.com/breskos/gopher-learn/linear"
 	"github.com/breskos/gopher-learn/nn"
@@ -33,9 +35,15 @@ const (
 	// Combined is the learner of an ensemble of models (see Ensemble). It
 	// is trained with TrainEnsemble, Vote or Stack, not with Train.
 	Combined
+	// Forest is an adaptive random forest of Hoeffding trees
+	// (github.com/breskos/gopher-learn/hoeffding), a learner for streams:
+	// Train feeds it the records once, in their order, and it keeps
+	// learning afterwards with Model.Learn or in gopher-learn serve -learn,
+	// replacing trees when the data drifts. Numeric columns are not scaled.
+	Forest
 )
 
-var learnerNames = [...]string{"network", "trees", "linear", "ensemble"}
+var learnerNames = [...]string{"network", "trees", "linear", "ensemble", "forest"}
 
 // String returns the name of the learner.
 func (l Learner) String() string {
@@ -46,7 +54,7 @@ func (l Learner) String() string {
 }
 
 // ParseLearner returns the learner with the given name ("network", "trees",
-// "linear" or "ensemble").
+// "linear", "ensemble" or "forest").
 func ParseLearner(name string) (Learner, error) {
 	i := slices.Index(learnerNames[:], name)
 	if i < 0 {
@@ -65,6 +73,18 @@ type Config struct {
 	// Linear configures the linear regression of the learner Linear
 	// (task Regression).
 	Linear linear.RegressionConfig
+	// Monotone constrains the predictions of the learner Trees per column:
+	// +1 the prediction never falls when the column grows (all other
+	// columns fixed), -1 it never rises, for example
+	// {"income": +1, "debt": -1} for a credit score. For numeric, duration,
+	// boolean and ordinal columns, regression and two classes (the
+	// probability of the second class). Config.Trees.Monotone is set from
+	// it.
+	Monotone map[string]int
+	// Forest configures the learner Forest; Train sets the task, the
+	// inputs and the labels, zero values mean the defaults of
+	// hoeffding.DefaultForestConfig.
+	Forest hoeffding.ForestConfig
 	// Logistic configures the logistic regression of the learner Linear
 	// (task Classification).
 	Logistic linear.LogisticConfig
@@ -113,6 +133,26 @@ type Config struct {
 	// missing too (see IsMissing), also when the kinds are detected. Missing
 	// values of categorical columns are always allowed and encode to zeros.
 	Impute bool
+	// Gaps decides how the learner Trees sees missing values: MedianFill
+	// (the default) fills them as Impute does, TreeGaps hands them to the
+	// trees, which learn per split on which side they go (see
+	// Column.Gaps). TreeGaps implies Impute.
+	Gaps Gaps
+	// Categories decides how the learner Trees sees categorical columns:
+	// Encoders (the default) encodes them into features (see Encodings),
+	// TreeCategories gives every column one feature, the code of its
+	// category, which the trees split by sets of categories (see
+	// Column.Codes and gbdt.Config.Categorical). A column named in
+	// Encodings keeps its encoder.
+	Categories Categories
+	// Series adds features from the past of every record: lags, windows
+	// and differences of chosen columns, the target among them, computed
+	// per entity in time order (see Series). The validation records are
+	// then the latest ones. Without Impute or TreeGaps the records whose
+	// past is too short for a feature are left out of training. A series
+	// model predicts with a History or Model.PredictSeries, which compute
+	// the features of a record from the records before it.
+	Series *Series
 	// Scale is the method used to scale numeric columns. Default Standardize.
 	Scale learn.ScaleMethod
 	// NoScaling feeds numeric columns to the network unscaled.
@@ -175,6 +215,8 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 		cfg.NoScaling = true // splits do not depend on the scale
 	case Linear:
 		cfg.NoScaling = true // the linear models standardize internally
+	case Forest:
+		cfg.NoScaling = true // splits do not depend on the scale
 	case Combined:
 		return nil, nil, errors.New("model: train an ensemble with TrainEnsemble")
 	default:
@@ -183,6 +225,28 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 	if err := checkLoss(cfg); err != nil {
 		return nil, nil, err
 	}
+	if len(cfg.Monotone) > 0 && cfg.Learner != Trees {
+		return nil, nil, fmt.Errorf("model: Monotone needs the learner trees, not %v", cfg.Learner)
+	}
+	switch cfg.Categories {
+	case Encoders:
+	case TreeCategories:
+		if cfg.Learner != Trees {
+			return nil, nil, fmt.Errorf("model: Categories TreeCategories needs the learner trees, not %v", cfg.Learner)
+		}
+	default:
+		return nil, nil, fmt.Errorf("model: invalid %v", cfg.Categories)
+	}
+	switch cfg.Gaps {
+	case MedianFill:
+	case TreeGaps:
+		if cfg.Learner != Trees {
+			return nil, nil, fmt.Errorf("model: Gaps TreeGaps needs the learner trees, not %v", cfg.Learner)
+		}
+		cfg.Impute = true
+	default:
+		return nil, nil, fmt.Errorf("model: invalid %v", cfg.Gaps)
+	}
 	rng := cfg.Rand
 	if rng == nil {
 		rng = rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))
@@ -190,6 +254,12 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 
 	m := &Model{Task: cfg.Task, Target: cfg.Target}
 	var err error
+	var times []float64 // the time of every record of a series
+	if cfg.Series != nil {
+		if records, times, cfg, err = m.seriesRecords(records, cfg); err != nil {
+			return nil, nil, err
+		}
+	}
 	if m.Columns, err = columns(records, cfg); err != nil {
 		return nil, nil, err
 	}
@@ -229,12 +299,15 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 		ratio = 0.2
 	}
 	var trainIdx, valIdx []int
-	if cfg.Learner == Linear {
-		// all records in their order: the result does not depend on Rand
+	if cfg.Learner == Linear || cfg.Learner == Forest {
+		// all records in their order: the result does not depend on Rand,
+		// and a stream is learned in the order it came
 		trainIdx = make([]int, len(records))
 		for i := range trainIdx {
 			trainIdx[i] = i
 		}
+	} else if times != nil {
+		trainIdx, valIdx = timeSplit(times, ratio)
 	} else {
 		trainIdx, valIdx = split(classes, ratio, rng)
 	}
@@ -246,8 +319,14 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 	}
 
 	m.fitFormats(records, trainIdx)
-	if cfg.Impute {
+	switch {
+	case cfg.Gaps == TreeGaps:
+		m.fitGaps()
+	case cfg.Impute:
 		m.fitImpute(records, trainIdx)
+	}
+	if cfg.Categories == TreeCategories {
+		m.fitCodes(records, trainIdx, cfg)
 	}
 	if err := m.fitEncoders(records, trainIdx, cfg); err != nil {
 		return nil, nil, err
@@ -280,6 +359,8 @@ func Train(ctx context.Context, records []Record, cfg Config) (*Model, *nn.Histo
 		return m, nil, m.fitTrees(records, trainIdx, valIdx, labels, classes, values, weights, cfg)
 	case Linear:
 		return m, nil, m.fitLinear(records, trainIdx, labels, classes, values, weights, cfg)
+	case Forest:
+		return m, nil, m.fitForest(records, trainIdx, labels, classes, values, weights, cfg)
 	}
 	hidden := cfg.Hidden
 	if hidden == nil {
@@ -365,6 +446,18 @@ func (m *Model) fitTrees(records []Record, trainIdx, valIdx []int, labels, class
 	if tc.Seed == 0 && cfg.Rand != nil {
 		tc.Seed = cfg.Rand.Uint64()
 	}
+	if len(cfg.Monotone) > 0 {
+		if tc.Monotone, err = m.monotone(cfg.Monotone); err != nil {
+			return err
+		}
+	}
+	cats, err := m.categorical()
+	if err != nil {
+		return err
+	}
+	if len(cats) > 0 {
+		tc.Categorical = cats
+	}
 	if m.Trees, err = gbdt.Fit(train, tc); err != nil {
 		return err
 	}
@@ -398,6 +491,51 @@ func (m *Model) fitLinear(records []Record, idx []int, labels, classes []string,
 	return err
 }
 
+// monotone turns constraints per column into constraints per feature: on
+// the value of the column, not on its indicator of missing values.
+func (m *Model) monotone(byColumn map[string]int) ([]int, error) {
+	cols, err := m.featureColumns()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]int, len(cols))
+	for name, c := range byColumn {
+		if c != 1 && c != -1 {
+			return nil, fmt.Errorf("model: Monotone of %q is %d, want +1 or -1", name, c)
+		}
+		i := slices.IndexFunc(m.Columns, func(col Column) bool { return col.Name == name })
+		if i < 0 {
+			return nil, fmt.Errorf("model: Monotone names %q, which is not an input column", name)
+		}
+		switch m.Columns[i].Kind {
+		case Numeric, Duration, Boolean, Ordinal:
+		default:
+			return nil, fmt.Errorf("model: Monotone needs a numeric, duration, boolean or ordinal column; %q is %v", name, m.Columns[i].Kind)
+		}
+		out[slices.Index(cols, i)] = c
+	}
+	return out, nil
+}
+
+// fitForest feeds the records to a new forest once, in their order.
+func (m *Model) fitForest(records []Record, idx []int, labels, classes []string, values, weights []float64, cfg Config) error {
+	train, err := m.set(records, idx, labels, classes, values, weights)
+	if err != nil {
+		return err
+	}
+	fc := cfg.Forest
+	fc.Tree.Task, fc.Tree.Inputs, fc.Tree.Labels = m.Task, train.InputSize(), labels
+	if m.Forest, err = hoeffding.NewForest(fc); err != nil {
+		return err
+	}
+	for _, s := range train.Samples {
+		if err := m.Forest.Learn(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // set encodes the records with the given indices as a data set with the
 // model's task and, for classification, the given labels in their order,
 // with the weights of the records unless weights is nil or they are all 0
@@ -407,6 +545,7 @@ func (m *Model) set(records []Record, idx []int, labels, classes []string, value
 		weights = nil
 	}
 	s := learn.NewSet(m.Task)
+	s.Missing = m.gaps()
 	for _, l := range labels {
 		if err := s.AddClass(l); err != nil {
 			return nil, err
@@ -573,6 +712,115 @@ func (m *Model) fitFormats(records []Record, idx []int) {
 			c.Origin = first
 		}
 	}
+}
+
+// Gaps is how trees see missing values; see Config.Gaps.
+type Gaps int
+
+const (
+	// MedianFill fills a missing value with the median of the training
+	// data and adds an indicator feature.
+	MedianFill Gaps = iota
+	// TreeGaps hands missing values to the trees as missing features.
+	TreeGaps
+)
+
+func (g Gaps) String() string {
+	switch g {
+	case MedianFill:
+		return "median"
+	case TreeGaps:
+		return "trees"
+	}
+	return fmt.Sprintf("Gaps(%d)", int(g))
+}
+
+// fitGaps lets every column that is not text hand missing values to the
+// trees, also the columns without missing values in the training data.
+func (m *Model) fitGaps() {
+	for k := range m.Columns {
+		c := &m.Columns[k]
+		if c.Kind != Categorical && !splitKind(c.Kind) {
+			c.Gaps = true
+		}
+	}
+}
+
+// gaps reports whether a column hands missing values to the trees: a
+// column with Gaps, or a coded one, whose blank values are NaN.
+func (m *Model) gaps() bool {
+	return slices.ContainsFunc(m.Columns, func(c Column) bool { return c.Gaps || c.coded() })
+}
+
+// Categories is how trees see categorical columns; see Config.Categories.
+type Categories int
+
+const (
+	// Encoders encodes categorical columns into features.
+	Encoders Categories = iota
+	// TreeCategories gives the trees the code of the category.
+	TreeCategories
+)
+
+func (c Categories) String() string {
+	switch c {
+	case Encoders:
+		return "encoders"
+	case TreeCategories:
+		return "trees"
+	}
+	return fmt.Sprintf("Categories(%d)", int(c))
+}
+
+// maxCodes is the number of categories a coded column keeps; the others
+// share the code maxCodes, so the trees see at most 255 codes.
+const maxCodes = 254
+
+// fitCodes sets the codes of every categorical column without an encoding
+// in cfg.Encodings: its most frequent categories on the records idx, up to
+// maxCodes, ties in the order of the text.
+func (m *Model) fitCodes(records []Record, idx []int, cfg Config) {
+	for k := range m.Columns {
+		c := &m.Columns[k]
+		if c.Kind != Categorical {
+			continue
+		}
+		if _, ok := cfg.Encodings[c.Name]; ok {
+			continue
+		}
+		counts := map[string]int{}
+		for _, i := range idx {
+			if s := strings.TrimSpace(records[i][c.Name]); s != "" {
+				counts[s]++
+			}
+		}
+		codes := slices.Collect(maps.Keys(counts))
+		slices.SortFunc(codes, func(a, b string) int {
+			if d := counts[b] - counts[a]; d != 0 {
+				return d
+			}
+			return strings.Compare(a, b)
+		})
+		if len(codes) == 0 {
+			continue // no value in training: the encoders give zeros
+		}
+		c.Codes = codes[:min(len(codes), maxCodes)]
+	}
+}
+
+// categorical returns the features of the coded columns.
+func (m *Model) categorical() ([]int, error) {
+	cols, err := m.featureColumns()
+	if err != nil {
+		return nil, err
+	}
+	var out []int
+	for j, c := range cols {
+		if m.Columns[c].coded() {
+			out = append(out, j)
+		}
+	}
+	return out, nil
 }
 
 // fitImpute sets the fill value of every column that is not categorical to
@@ -812,8 +1060,8 @@ func BalancedWeights(records []Record, target string) map[string]float64 {
 // fitMeans sets Means, the weighted mean of every encoded feature over the
 // training records.
 func (m *Model) fitMeans(records []Record, idx []int, weights []float64, width int) error {
-	sum := make([]float64, width)
-	var total float64
+	// the mean of the values a feature has: missing ones (NaN) left out
+	sum, totals := make([]float64, width), make([]float64, width)
 	for _, i := range idx {
 		w := 1.0
 		if weights != nil {
@@ -827,12 +1075,16 @@ func (m *Model) fitMeans(records []Record, idx []int, weights []float64, width i
 			return fmt.Errorf("model: record %d: %w", i, err)
 		}
 		for j, v := range x {
-			sum[j] += w * v
+			if !math.IsNaN(v) {
+				sum[j] += w * v
+				totals[j] += w
+			}
 		}
-		total += w
 	}
 	for j := range sum {
-		sum[j] /= total
+		if totals[j] > 0 {
+			sum[j] /= totals[j]
+		}
 	}
 	m.Means = sum
 	return nil

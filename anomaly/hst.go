@@ -124,6 +124,9 @@ func Fit(set *learn.Set, cfg Config) (*Detector, error) {
 	if set == nil || set.Len() == 0 {
 		return nil, errors.New("anomaly: empty set")
 	}
+	if err := set.CheckComplete(); err != nil {
+		return nil, err
+	}
 	d, err := New(len(set.Samples[0].Vector), cfg)
 	if err != nil {
 		return nil, err

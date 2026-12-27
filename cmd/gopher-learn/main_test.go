@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -119,6 +120,18 @@ func TestTrainEvaluatePredictExport(t *testing.T) {
 				t.Fatalf("predict imported: %v\n%s", err, out)
 			}
 			samePredictions(t, pred, predBack)
+			// explain needs a background of records
+			one := filepath.Join(dir, c.name+"-record.json")
+			_ = os.WriteFile(one, []byte(`{"a": 2, "b": 1}`), 0o644)
+			if _, err = cli(t, "explain", back, one); err == nil {
+				t.Fatal("explain without a background: accepted")
+			}
+			if out, err = cli(t, "import", onnxFile, "-out", back, "-background", data, "-comma", ";"); err != nil || !strings.Contains(out, "explanations compare with") {
+				t.Fatalf("import -background: %v\n%s", err, out)
+			}
+			if out, err = cli(t, "explain", back, one); err != nil {
+				t.Fatalf("explain imported: %v\n%s", err, out)
+			}
 		})
 	}
 	// predictions to standard output, without the input columns
@@ -162,7 +175,7 @@ func TestErrors(t *testing.T) {
 		"no target":        {"train", data},
 		"missing target":   {"train", data, "-target", "nope", "-comma", ";"},
 		"bad task":         {"train", data, "-target", "y", "-task", "x", "-comma", ";"},
-		"bad learner":      {"train", data, "-target", "y", "-learner", "forest", "-comma", ";"},
+		"bad learner":      {"train", data, "-target", "y", "-learner", "jungle", "-comma", ";"},
 		"bad hidden":       {"train", data, "-target", "y", "-hidden", "a", "-comma", ";", "-ignore", "id,class"},
 		"bad test":         {"train", data, "-target", "y", "-test", "1"},
 		"bad comma":        {"train", data, "-target", "y", "-comma", ";;"},
@@ -474,7 +487,7 @@ func TestDocumentation(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := string(src)
-	for _, cmd := range []string{"train", "auto", "evaluate", "predict", "explain", "export", "import", "serve"} {
+	for _, cmd := range []string{"train", "auto", "evaluate", "predict", "explain", "export", "import", "serve", "datasets", "try", "stream"} {
 		if !strings.Contains(doc, "# "+strings.ToUpper(cmd[:1])+cmd[1:]+"\n") {
 			t.Errorf("no section for %s", cmd)
 		}
@@ -678,6 +691,160 @@ func samePredictions(t *testing.T, a, b string) {
 			} else if x[r][c] != y[r][c] {
 				t.Fatalf("row %d %s: %q and %q", r, x[0][c], x[r][c], y[r][c])
 			}
+		}
+	}
+}
+
+// TestServeState restarts a learning server with -state: feedback for a
+// prediction of before the restart is accepted.
+func TestServeState(t *testing.T) {
+	dir := t.TempDir()
+	data := writeCSV(t, dir, 600, true)
+	cls := filepath.Join(dir, "c.json")
+	if out, err := cli(t, "train", data, "-target", "class", "-ignore", "id,y", "-comma", ";", "-out", cls); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	m, err := persist.LoadModel(cls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(dir, "state.json")
+	start := func() (*server, *httptest.Server) {
+		h, err := newServer(m, options{learn: true, state: state, holdout: 50}, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(h)
+		t.Cleanup(srv.Close)
+		return h, srv
+	}
+	h, srv := start()
+	if h.restored != "" {
+		t.Fatalf("restored %q from a file that does not exist", h.restored)
+	}
+	for i := range 40 {
+		code, body := request(t, srv, "POST", "/predict", fmt.Sprintf(`{"id": "r%d", "a": 1, "b": 2, "city": "rome"}`, i))
+		if code != 200 {
+			t.Fatalf("%d %s", code, body)
+		}
+		if i < 30 {
+			if code, body = request(t, srv, "POST", "/feedback", fmt.Sprintf(`{"id": "r%d", "label": "high"}`, i)); code != 200 {
+				t.Fatalf("feedback: %d %s", code, body)
+			}
+		}
+	}
+	h.saveState()
+	srv.Close()
+
+	h, srv = start()
+	if !strings.Contains(h.restored, "10 predictions waiting for feedback") {
+		t.Fatalf("restored %q", h.restored)
+	}
+	if code, body := request(t, srv, "POST", "/feedback", `{"id": "r35", "label": "high"}`); code != 200 {
+		t.Fatalf("feedback after the restart: %d %s", code, body)
+	}
+	if code, body := request(t, srv, "POST", "/feedback", `{"id": "r5", "label": "low"}`); code != 200 {
+		t.Fatalf("correction after the restart: %d %s", code, body)
+	}
+	if _, err := newServer(m, options{state: state}, slog.New(slog.DiscardHandler)); err == nil {
+		t.Error("-state without -learn: accepted")
+	}
+	_ = os.WriteFile(state, []byte("{"), 0o644)
+	if _, err := newServer(m, options{learn: true, state: state}, slog.New(slog.DiscardHandler)); err == nil {
+		t.Error("a broken state file: accepted")
+	}
+}
+
+func TestWriteAtomic(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f.json")
+	if err := writeAtomic(path, func(w io.Writer) error { _, err := io.WriteString(w, "ok"); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "ok" {
+		t.Fatalf("%q", b)
+	}
+	if info, _ := os.Stat(path); runtime.GOOS != "windows" && runtime.GOOS != "wasip1" && info.Mode().Perm()&0o044 == 0 { // WASI has no file permissions
+		t.Fatalf("mode %v", info.Mode())
+	}
+	if err := writeAtomic(path, func(io.Writer) error { return errors.New("broken") }); err == nil {
+		t.Fatal("a failing write: accepted")
+	}
+	if b, _ := os.ReadFile(path); string(b) != "ok" {
+		t.Fatalf("a failing write changed the file: %q", b)
+	}
+	if left, _ := filepath.Glob(path + ".*.tmp"); len(left) != 0 {
+		t.Fatalf("temporary files left: %v", left)
+	}
+}
+
+// TestServeForest serves a forest that keeps learning and saves itself.
+func TestServeForest(t *testing.T) {
+	dir := t.TempDir()
+	data := writeCSV(t, dir, 3000, true)
+	path := filepath.Join(dir, "f.json")
+	out, err := cli(t, "train", data, "-target", "class", "-ignore", "id,y", "-comma", ";", "-learner", "forest", "-out", path)
+	if err != nil || !strings.Contains(out, "forest") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	m, err := persist.LoadModel(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := filepath.Join(dir, "live.json")
+	h, err := newServer(m, options{learn: true, save: saved, holdout: 50}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	if code, body := request(t, srv, "GET", "/model", ""); code != 200 || !strings.Contains(body, `"learner":"forest"`) || !strings.Contains(body, `"learning":true`) {
+		t.Fatalf("%d %s", code, body)
+	}
+	rng := rand.New(rand.NewPCG(5, 5))
+	for i := range 600 {
+		a, b := rng.NormFloat64(), rng.Float64()*10
+		city := []string{"berlin", "paris", "rome"}[rng.IntN(3)]
+		label := "low"
+		if a+b/5 > 1 || city == "rome" {
+			label = "high"
+		}
+		body := fmt.Sprintf(`{"id": "f%d", "a": %g, "b": %g, "city": %q}`, i, a, b, city)
+		if code, resp := request(t, srv, "POST", "/predict", body); code != 200 {
+			t.Fatalf("%d %s", code, resp)
+		}
+		if code, resp := request(t, srv, "POST", "/feedback", fmt.Sprintf(`{"id": "f%d", "label": %q}`, i, label)); code != 200 {
+			t.Fatalf("feedback: %d %s", code, resp)
+		}
+	}
+	if code, body := request(t, srv, "GET", "/stats", ""); code != 200 || strings.Contains(body, `"Published":0`) {
+		t.Fatalf("%d %s", code, body)
+	}
+	if code, body := request(t, srv, "POST", "/explain", `{"a": 2.5, "b": "3", "city": "rome"}`); code != 200 || !strings.Contains(body, `"scale":"probability"`) {
+		t.Fatalf("explain: %d %s", code, body)
+	}
+	live, err := persist.LoadModel(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live.Forest == nil || live.Forest.Samples <= m.Forest.Samples {
+		t.Fatalf("the saved forest did not learn: %v", live.Forest)
+	}
+	if out, err := cli(t, "export", path, "-out", filepath.Join(dir, "f.onnx")); err == nil || !strings.Contains(out+err.Error(), "forest") {
+		t.Errorf("export of a forest: %v %s", err, out)
+	}
+}
+
+func TestMonotoneFlag(t *testing.T) {
+	m := monotone{}
+	if err := m.Set("income=+1, debt=-1"); err != nil || m["income"] != 1 || m["debt"] != -1 {
+		t.Fatalf("%v %v", m, err)
+	}
+	if err := m.Set("age=up"); err != nil || m["age"] != 1 {
+		t.Fatalf("%v %v", m, err)
+	}
+	for _, bad := range []string{"income=+1", "x=0", "=1", "y"} {
+		if err := m.Set(bad); err == nil {
+			t.Errorf("%q accepted", bad)
 		}
 	}
 }

@@ -25,11 +25,12 @@ Until v1.0.0 minor versions may change the API; every breaking change is listed 
 | v0.14.0 | Honest evaluation: time, weights and thresholds | released |
 | v0.15.0 | Explanations, intervals, anomalies and custom losses | released |
 | v0.15.1 | ONNX import | released |
-| v0.16.0 | Online trees | planned |
-| v0.17.0 | Trees with constraints, gaps and categories | planned |
-| v0.18.0 | Time series features and performance | planned |
-| v0.19.0 | WebAssembly and TinyGo | planned |
-| v0.20.0 | Developer experience | planned, after the technical work |
+| v0.15.2 | Tightening: newer trees, explanations without statistics, service state | done, not released |
+| v0.16.0 | Online trees | done, not released |
+| v0.17.0 | Trees with constraints, gaps and categories | done, not released |
+| v0.18.0 | Time series features and performance | done, not released |
+| v0.19.0 | WebAssembly and TinyGo | WebAssembly done, not released; TinyGo open |
+| v0.20.0 | Developer experience | in progress: doctor, summary, report, stream simulator, datasets and try, references and tour done; playground and notebooks open |
 | v1.0.0 | Stable API | planned |
 
 ## v0.4.x — Project hygiene
@@ -294,7 +295,21 @@ Goal: models trained in Python come into Go. A network of PyTorch, gradient-boos
 | FR-04 | Command line | `gopher-learn import model.onnx -out model.json` | done |
 | NFR-01 | Exact | weights as the file stores them; tree thresholds such that a float64 input takes the branch an ONNX runtime takes with the float32 input; every model `onnx.Model` writes reads back with the same predictions, calibration and threshold included | done |
 | NFR-02 | Pure Go | the protocol buffers are decoded by hand, no new dependency; no input makes a reader panic (`FuzzReadONNX`) | done |
-| NFR-03 | Checked against the real tools | [testdata/foreign.py](onnx/testdata/foreign.py) exports models of scikit-learn, PyTorch, LightGBM and XGBoost; the CI job `onnx-import` compares the imported models with ONNX Runtime | in CI |
+| NFR-03 | Checked against the real tools | [testdata/foreign.py](onnx/testdata/foreign.py) exports models of scikit-learn, PyTorch, LightGBM and XGBoost; the CI job `onnx-import` compares the imported models with ONNX Runtime | written; the job has not run through yet (CI is blocked by a billing problem of the account) |
+
+## v0.15.2 — Tightening
+
+Goal: close the gaps the scan after v0.15.1 found, before new features start. No API breaks.
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| FR-01 | Newer tree files | `TreeEnsemble` of `ai.onnx.ml` opset 5, which newer converters write instead of `TreeEnsembleRegressor` and `TreeEnsembleClassifier`: modes LEQ, LT, GTE and GT, SUM or AVERAGE, a logistic or softmax result; set membership and MIN/MAX are refused with their name | done |
+| FR-02 | Explaining imported models | an ONNX file holds no feature means and no tree covers; `model.Model.SetBackground(records)` (and `gbdt.Model.SetCover`) computes them from records, `gopher-learn import -background data.csv` does it on import; without it `Explain` says what is missing | done |
+| FR-03 | Example | [examples/onnx-import](examples/onnx-import): export, import, compare 1,000 records, explain before and after `SetBackground` | done |
+| FR-04 | Service state across restarts | `service.Service.WriteState` and `Config.State` keep the predictions that wait for feedback, the replay buffer, the holdout set, the event counter and the range of the outlier filter; `gopher-learn serve -learn -state state.json` writes them every 30 s, after every new version and on Ctrl-C or SIGTERM, and stops cleanly | done |
+| NFR-01 | Coverage | the `onnx` package from 86.8 % to 87.5 % (refusals of scaling, BatchNormalization, Normalizer and result scaling; every file cut at every byte reads or fails cleanly); every library package is above 85 % | done |
+| NFR-02 | Readable code | the column formats of `model` (1,035 lines in one file) split into `parse.go`, `formats.go` and `detect.go`, without changes | done |
+| NFR-03 | Real files | the export of `foreign.py` run against the current converters (needs CI or a local Python setup) | open |
 
 ## v0.16.0 — Online trees
 
@@ -302,12 +317,12 @@ Goal: models that keep learning while a service runs are the focus of gopher-lea
 
 | ID | Requirement | Description | Status |
 | --- | --- | --- | --- |
-| FR-01 | Hoeffding tree | An incremental decision tree (Hoeffding tree with adaptive Naive Bayes leaves) that learns one record at a time with bounded memory, for classification and regression. | planned |
-| FR-02 | Adaptive random forest | A forest of Hoeffding trees on online bagging, every tree with its own drift detector from `drift` (ADWIN): a tree whose error drifts grows a background tree that replaces it. | planned |
-| FR-03 | In `online` and `service` | `online` and `service` (and `gopher-learn serve -learn`) learn with these trees like with networks: drift events, rollback, persistence of the full state. | planned |
-| FR-04 | On raw records | `model.Model` can be the input of online learning, so encoders and formats work in a stream as in a batch. | planned |
-| NFR-01 | Compared fairly | Prequential evaluation (`evaluation.Prequential`) of trees, forest and networks on the online data sets of gopher-learn-data, with the results in the guide. | planned |
-| NFR-02 | Bounded memory and time | Memory per tree and time per record stay bounded on an endless stream (tested with a million records). | planned |
+| FR-01 | Hoeffding tree | An incremental decision tree (Hoeffding tree with adaptive Naive Bayes leaves) that learns one record at a time with bounded memory, for classification and regression. | done: `hoeffding.Tree`, with quantile bins, adaptive Naive Bayes (classification) or linear (regression) leaves |
+| FR-02 | Adaptive random forest | A forest of Hoeffding trees on online bagging, every tree with its own drift detector from `drift` (ADWIN): a tree whose error drifts grows a background tree that replaces it. | done: `hoeffding.Forest`; a background tree replaces a tree only after a rising error and once it has made fewer errors, which the bursty streams of gopher-learn-data needed |
+| FR-03 | In `online` and `service` | `online` and `service` (and `gopher-learn serve -learn`) learn with these trees like with networks: drift events, rollback, persistence of the full state. | done for `service` (`NewForest`) and `serve -learn`; `online` stays the package of the network, since a forest needs neither its memory nor its retraining |
+| FR-04 | On raw records | `model.Model` can be the input of online learning, so encoders and formats work in a stream as in a batch. | done: `model.Forest` and `Model.Learn` |
+| NFR-01 | Compared fairly | Prequential evaluation (`evaluation.Prequential`) of trees, forest and networks on the online data sets of gopher-learn-data, with the results in the guide. | done: [docs/online-trees.md](docs/online-trees.md); the online network is more accurate on the classification streams, the forest on `incremental-drift`, a single tree on `air-quality-aging` |
+| NFR-02 | Bounded memory and time | Memory per tree and time per record stay bounded on an endless stream (tested with a million records). | done: `TestBoundedMemory`, a million records at a flat 0.6 µs each |
 
 ## v0.17.0 — Trees with constraints, gaps and categories
 
@@ -315,11 +330,11 @@ Goal: gradient-boosted trees that respect business rules and handle gaps and cat
 
 | ID | Requirement | Description | Status |
 | --- | --- | --- | --- |
-| FR-01 | Monotonic constraints | `gbdt.Config.Monotone` (per feature: +1, -1 or 0) and `model.Config.Monotone` (per raw column) force a prediction that never falls (or never rises) when that input grows, for example "more income never lowers the credit score". | planned |
-| FR-02 | Missing values in the trees | Every split learns the side for missing values; `model` passes gaps to the trees directly instead of the median and an indicator. `auto` compares both. | planned |
-| FR-03 | Categorical splits | Categories split as sets (ordered by their gradient statistics, as in LightGBM) instead of one feature per value, for columns with many values. | planned |
-| NFR-01 | Constraints hold | Tests check monotonicity on a grid over every constrained input, also for models loaded from a file and exported to ONNX. | planned |
-| NFR-02 | Compatible | Models saved before predict as before; ONNX export supports the missing-value side, categorical splits only where the ONNX tree operator can express them. | planned |
+| FR-01 | Monotonic constraints | `gbdt.Config.Monotone` (per feature: +1, -1 or 0) and `model.Config.Monotone` (per raw column) force a prediction that never falls (or never rises) when that input grows, for example "more income never lowers the credit score". | done, also `gopher-learn train -monotone`; R² on wine quality 0.445 → 0.442 (red) |
+| FR-02 | Missing values in the trees | Every split learns the side for missing values; `model` passes gaps to the trees directly instead of the median and an indicator. `auto` compares both. | done: `learn.Set.Missing`, `gbdt.Tree.MissingLeft`, `model.Config.Gaps`, `train -gaps trees`, the candidate `trees-gaps`; as good as the median, 5 % better where a gap means something |
+| FR-03 | Categorical splits | Categories split as sets (ordered by their gradient statistics, as in LightGBM) instead of one feature per value, for columns with many values. | done: `gbdt.Config.Categorical`, `model.Config.Categories`, `train -categories trees`, the candidate `trees-cats`; RMSE 0.0295 → 0.0172 on 143 machines |
+| NFR-01 | Constraints hold | Tests check monotonicity on a grid over every constrained input, also for models loaded from a file and exported to ONNX. | done for the constraints: `TestMonotone`, `TestMonotoneModel`, `TestMonotoneExport` |
+| NFR-02 | Compatible | Models saved before predict as before; ONNX export supports the missing-value side, categorical splits only where the ONNX tree operator can express them. | done: old models predict as before (`TestMissingSets`), the missing-value side is exported and read (`TestMissingExport`); opset 3 cannot express sets of categories, so their export is refused with a clear message; an export with `BRANCH_MEMBER` of opset 5 is left for later |
 
 ## v0.18.0 — Time series features and performance
 
@@ -327,39 +342,58 @@ Goal: simple forecasting without another library, and a core that is measured to
 
 | ID | Requirement | Description | Status |
 | --- | --- | --- | --- |
-| FR-01 | Lags and windows | `model.Config.Series` names a time column and optionally an entity column (store, sensor); `Lags`, `Windows` (mean, minimum, maximum, standard deviation over the last n values or a duration) and `Differences` of chosen columns become features, computed from the past of the same entity only. | planned |
-| FR-02 | Predicting with history | `Model.PredictSeries` takes the recent history of an entity; a `model.History` keeps it in a service. Forecasting several steps ahead by feeding predictions back. | planned |
-| FR-03 | In `auto` | `auto.Fit` tries lags and windows of the target and the numeric columns on time folds (v0.14) and keeps what helps. | planned |
-| FR-04 | Profiling the core | Profiles of training and prediction for `gbdt`, `nn`, `linear`, the encoders and `model.Predict` on the data sets of gopher-learn-data; the hot spots found are optimized (for example allocations per record in `model.Predict` and the encoders, and the binning of `gbdt`; histogram subtraction is already there). | planned |
-| NFR-01 | No leakage | A feature at time t only uses values before t (tested on series where the future would be visible). | planned |
-| NFR-02 | Measured | Every optimization is shown by the benchmarks of CI (`benchcheck`), and the guide states training and prediction times on reference data. | planned |
+| FR-01 | Lags and windows | `model.Config.Series` names a time column and optionally an entity column (store, sensor); `Lags`, `Windows` (mean, minimum, maximum, standard deviation over the last n values or a duration) and `Differences` of chosen columns become features, computed from the past of the same entity only. | done: `model.Series` with `Window.Size`, `Span` and `Distance`; `train -time -entity -lags -windows -diffs`; [docs/time-series.md](docs/time-series.md) |
+| FR-02 | Predicting with history | `Model.PredictSeries` takes the recent history of an entity; a `model.History` keeps it in a service. Forecasting several steps ahead by feeding predictions back. | done: `History` (Add, Predict, Forecast; parsed values, 3 µs per prediction), `PredictSeries`, `predict -history`, `serve` with `POST /observe` and `POST /forecast` |
+| FR-03 | In `auto` | `auto.Fit` tries lags and windows of the target and the numeric columns on time folds (v0.14) and keeps what helps. | done for the target: `linear-lags` and `trees-lags` with lags from the step of the time, features computed once over all records; smart-meter 0.0667 → 0.0579. Lags of the numeric inputs are left for later. |
+| FR-04 | Profiling the core | Profiles of training and prediction for `gbdt`, `nn`, `linear`, the encoders and `model.Predict` on the data sets of gopher-learn-data; the hot spots found are optimized (for example allocations per record in `model.Predict` and the encoders, and the binning of `gbdt`; histogram subtraction is already there). | done: `model.Predict` on records with formats 4 × faster (5.4 → 1.35 µs, 58 → 12 allocations), training on them 2.2 ×, the binning of `gbdt` 12 %; tree prediction measured at 4 ns per node, a version without jumps was slower and is not used |
+| NFR-01 | No leakage | A feature at time t only uses values before t (tested on series where the future would be visible). | done: `TestSeriesNoLeakage` (R² ≤ 0.05 on a target of pure noise, features unchanged when the record and later ones change) |
+| NFR-02 | Measured | Every optimization is shown by the benchmarks of CI (`benchcheck`), and the guide states training and prediction times on reference data. | done: `BenchmarkPredictOrders`, `BenchmarkTrainOrders` and `gbdt` in the CI comparison; times on gopher-learn-data in [docs/performance.md](docs/performance.md#raw-records-and-reference-data) |
 
 ## v0.19.0 — WebAssembly and TinyGo
 
-- Inference in the browser (WebAssembly) and on edge devices (TinyGo)
+Goal: a model trained with gopher-learn predicts in the browser, in any WebAssembly runtime and on small devices, with the same results as in Go and without a server, cgo or dependencies.
 
-Planned as v0.14 first and moved back behind the model work. Partly done, not merged yet: the command line under WASI (`wasip1`), every test in `js/wasm` and `wasip1` in CI, and the JavaScript API, the browser example and embedded models in [gopher-learn-ui](https://github.com/breskos/gopher-learn-ui). Open: TinyGo and the binary format it needs.
+Planned as v0.14 first and moved back behind the model work. Everything with JavaScript, HTML or Node.js (FR-01, FR-02, FR-05) lives in the separate repository [gopher-learn-ui](https://github.com/breskos/gopher-learn-ui); gopher-learn stays a pure Go library.
+
+| ID | Requirement | Description | Status |
+| --- | --- | --- | --- |
+| FR-01 | JavaScript API | A WebAssembly module (`GOOS=js`) that loads a saved model from JSON and predicts raw records from JavaScript (`gl.load(json).predict({...})`), with `labels`, `columns` and `predictBatch`; errors become JavaScript exceptions. | done in gopher-learn-ui |
+| FR-02 | Browser example | An HTML page with a model, a form generated from its columns and the prediction as you type, built with one `go build`. | done in gopher-learn-ui |
+| FR-03 | WASI | `gopher-learn` runs under `wasip1` (wasmtime, wazero, Node.js); `serve` needs sockets and stays native. | done: all commands but `serve`; a series model predicts byte for byte as natively ([docs/wasm.md](docs/wasm.md)) |
+| FR-04 | TinyGo | The inference paths (`nn.Network32`, `gbdt`, `linear`, `model.Model`) compile with TinyGo for WebAssembly and microcontrollers; where `encoding/json` is not available, a compact binary format loads the model. | open: needs TinyGo, which is not installed here and not in CI yet |
+| FR-05 | Embedded model | A model compiled into the binary (`//go:embed`), so the device or page needs no file access. | done in gopher-learn-ui (`wasm.ExposeModel`) |
+| NFR-01 | Same predictions | WebAssembly builds predict as native Go on the same models. | done: all tests pass in `js/wasm` and `wasip1`; gopher-learn-ui checks the browser; TinyGo open |
+| NFR-02 | CI | The tests run under `js/wasm` and `wasip1`; the sizes of the `.wasm` files are known. | done: the job `wasm` of CI; sizes in [docs/wasm.md](docs/wasm.md#sizes) |
+| NFR-03 | Small | The browser module stays below 2 MB gzip with the standard compiler; with TinyGo well below 500 KB. | standard compiler: 1.5 MB gzip for a `model.Model`, 0.84 MB for a `Network32`; TinyGo open |
+| NFR-04 | No dependencies | Only the standard library and `wasm_exec.js` of the Go distribution; no npm packages, no cgo. | done |
 
 ## v0.20.0 — Developer experience
 
 Make it easy and fun to explore what gopher-learn can do. This comes after the technical releases; the training callbacks it builds on (`nn.FitConfig.OnEpoch`) are already part of v0.5.
 
-- **Training doctor:** warnings with hints for typical mistakes: stagnating or diverging loss, saturated neurons (learning rate too high), unscaled features, strongly imbalanced classes misleading accuracy, NaN values
-- **Model summary:** `network.Summary()` with layers, activations and parameter count
-- **HTML report:** one call writes `report.html` with loss curves, confusion matrix, per-class metrics and the network summary (standard library and inline SVG only)
-- **Online learning simulator:** replay a stream such as `online/abrupt-drift.csv`, plot accuracy over time, mark the true drift points from the `concept` column and compare strategies
-- **CLI for exploring:** `gopher-learn datasets list`, `gopher-learn try <data set>` with the synthetic data generated on the fly, plus `train` and `predict` (extends the v0.12 CLI)
+- **Training doctor:** warnings with hints for typical mistakes: stagnating or diverging loss, saturated neurons (learning rate too high), unscaled features, strongly imbalanced classes misleading accuracy, NaN values (done: `nn.Diagnose`, `Model.Diagnose`, printed by `train`; also overfitting, dead ReLU neurons, constant features, not converged; [docs/doctor.md](docs/doctor.md))
+- **Model summary:** `network.Summary()` with layers, activations and parameter count (done, with `Params()`)
+- **HTML report:** one call writes `report.html` with loss curves, confusion matrix, per-class metrics and the network summary (standard library and inline SVG only) (done: package `report`, `train -report`, `evaluate -report`; also the doctor and a scatter plot for regression)
+- **Online learning simulator:** replay a stream such as `online/abrupt-drift.csv`, plot accuracy over time, mark the true drift points from the `concept` column and compare strategies (done: `gopher-learn stream` with static, retrain and forest, `-report` with the curves; [docs/online.md](docs/online.md#simulate-a-stream))
+- **CLI for exploring:** `gopher-learn datasets list`, `gopher-learn try <data set>` with the synthetic data generated on the fly, plus `train` and `predict` (extends the v0.12 CLI) (done: `gopher-learn datasets [folder]` and `gopher-learn try <name>` with `-rows`, `-seed`, `-save` and every flag of auto)
 - **Browser playground:** gopher-learn compiled to WebAssembly; pick a data set, set layers and learning rate and watch the decision boundary form live (builds on v0.19)
 - **Go notebooks:** interactive Jupyter notebooks in Go (GoNB), one per data set folder
-- **Tour of gopher-learn:** a guided step-by-step introduction like the Go tour: load, scale, train, evaluate, learn online, persist
-- **Service example:** a small HTTP service with `/predict` and `/learn` that keeps learning and survives restarts (largely covered since v0.12 by `gopher-learn serve -learn -save`; pending events and the replay buffer are not saved yet)
-- **Reference results:** the expected quality per synthetic data set in the data catalog, so users know whether their setup does well
+- **Tour of gopher-learn:** a guided step-by-step introduction like the Go tour: load, scale, train, evaluate, learn online, persist (done as [docs/tour.md](docs/tour.md): ten steps on the command line and in Go; an interactive tour in the browser belongs to the playground)
+- **Service example:** a small HTTP service with `/predict` and `/learn` that keeps learning and survives restarts (covered by `gopher-learn serve -learn -save live.json -state state.json`, which also keeps the pending events and the replay buffer across restarts)
+- **Reference results:** the expected quality per synthetic data set in the data catalog, so users know whether their setup does well (done in gopher-learn: `synth.Dataset.Reference`, shown by `datasets` and `try` for all 34 data sets; the README of gopher-learn-data gets them with its next regeneration)
 
 ## v1.0.0 — Stable API
 
 - API freeze with semantic-versioning guarantees
-- Test coverage above 85 % in every package
+- Test coverage above 85 % in every package (holds: since the work on v0.20 every library package, the command line and the internal packages are at 95 % or more; the lowest is `onnx` with 95.0 %; the example programs are not counted)
 - Complete documentation and guides
+
+What the API review of v0.15.2 found to decide before the freeze (nothing renamed yet, since every rename breaks callers):
+
+- `model.Train` returns the training history of the network, `TrainCalibrated` and `TrainEnsemble` return none; one shape for all three (for example a result struct) would be easier to extend.
+- `persist` has four functions per type (`Load`, `Save`, `Read`, `Write` for 14 types, 56 in all) and `onnx` four per learner (20 in all); a generic `persist.Load[T]` could replace them, or they stay as the clearest form.
+- `ChooseThreshold` and `FitCalibration` take the same five arguments; a shared options struct would keep them in step.
+- `online`, `service` and the online trees of `hoeffding` (v0.16) share no learner interface: `service` takes a network (`service.New`) or a forest (`service.NewForest`). One interface would let it serve any learner that learns record by record.
 
 ## Not planned
 

@@ -7,14 +7,14 @@ gopher-learn runs on small devices: single-board computers, industrial gateways,
 | | |
 | --- | --- |
 | Dependencies | none: pure Go, standard library only, no cgo |
-| Targets checked in CI | `linux/arm` (ARMv7), `linux/riscv64`, `js/wasm`, `wasip1/wasm`; tests run on 32-bit `386` |
+| Targets checked in CI | `linux/arm` (ARMv7), `linux/riscv64`, `js/wasm`, `wasip1/wasm`; tests run on 32-bit `386` and in WebAssembly (`js/wasm` and `wasip1`, see [WebAssembly](wasm.md)) |
 | Also builds for | everything Go supports, e.g. `linux/arm64`, `linux/mips` |
 | Program size | 1.5 to 1.9 MB for the example device program (stripped) |
 | Model size | 4 bytes per parameter plus a few bytes per layer; 1 KB for a typical sensor model |
 | Memory while predicting | the model plus one activation buffer per layer; no allocations per prediction |
 | Model loading | 1.4 µs for an 867-parameter model, 8.7 µs for 6,302 parameters (Apple M1) |
 
-TinyGo is not supported yet; it is planned for v0.19.
+TinyGo is not supported yet: it is planned for v0.21 ([roadmap](../ROADMAP.md#v0210--tinygo-playground-and-notebooks)). The standard compiler builds for WebAssembly already ([WebAssembly](wasm.md)).
 
 ## The workflow
 

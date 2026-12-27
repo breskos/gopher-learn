@@ -34,6 +34,8 @@ Each round adds a small regression tree that corrects the errors of all trees be
 | `Validation`, `EarlyStopping` | –, 20 | stop when the validation loss has not improved for 20 rounds, keep the best round |
 | `Workers`, `Seed` | all cores, 0 | parallelism, randomness |
 | `Loss`, `Alpha` | `SquaredError`, – | regression: the mean, or with `Quantile` the quantile `Alpha` (default 0.5, the median) |
+| `Categorical` | – | the features that hold category codes 0 to 254, split by sets of categories ([categorical splits](#categorical-splits)) |
+| `Monotone` | – | per feature +1, -1 or 0: the score only rises, only falls or is free when the feature grows ([monotone constraints](#monotone-constraints)) |
 
 A good recipe: set a `Validation` set, a small learning rate (0.05) and many trees (1000); early stopping picks the number of trees.
 
@@ -48,6 +50,41 @@ hi, _ := gbdt.Fit(train, gbdt.Config{Loss: gbdt.Quantile, Alpha: 0.9, Validation
 ```
 
 On noise whose spread grows from 0.1 to 1.6, the models with `Alpha` 0.1, 0.5 and 0.9 have 9.2 %, 51.8 % and 90.4 % of new samples below them, and the interval is five times wider where the noise is large. `model.Config.Intervals` trains both bounds next to the trees of a `model.Model` ([Models](model.md#losses-and-intervals)). Classification always uses the log loss.
+
+## Monotone constraints
+
+Some relations are known before the data is seen: more income never lowers a credit score, a longer delay never raises the satisfaction. A model that has learned noise can still break such a rule here and there, and a rule broken for one customer is hard to explain. `Monotone` makes the rule part of the model: per feature +1 (the score never falls when the feature grows and all other features stay), -1 (it never rises) or 0 (free).
+
+```go
+m, _ := gbdt.Fit(train, gbdt.Config{Monotone: []int{+1, -1, 0}}) // income, debt, age
+```
+
+How it works, as in XGBoost and LightGBM: a split on a constrained feature is only taken if the leaf values of its sides are in the right order, and its children inherit bounds: everything below the left side stays below the middle of both values, everything below the right side above it. So no deeper split can turn the order around, every tree is monotone, and so is their sum. The score of regression (also with `Quantile`) and the log odds of two classes are constrained, so the probability of the second class is monotone too; several classes have no single score and are refused. The guarantee holds on every input, not only on the training data: the tests walk a grid over each constrained feature from hundreds of points, also for models saved as JSON and exported to ONNX.
+
+The cost is small where the rule is true. On a wavy relation with noise, R² goes from 0.9856 to 0.9829 and the accuracy of two classes from 0.958 to 0.957. On the wine quality data of gopher-learn-data (with the column names of the UCI description as a header), with `alcohol` +1 and `volatile_acidity` -1, R² goes from 0.445 to 0.442 (red) and 0.445 to 0.437 (white), mean of three seeds. `model.Config.Monotone` sets the constraints by column name ([Models](model.md#monotone-constraints)), `gopher-learn train -monotone income=+1,debt=-1` on the command line.
+
+## Missing values
+
+A set with `Missing: true` may hold NaN in its features for missing values, and `gbdt` learns from them directly, as XGBoost and LightGBM do: the missing values of a feature get a bin of their own after the value bins, and every split on the feature tries them on both sides and keeps the better one (`Tree.MissingLeft`). If a node has no missing values in a feature that has them elsewhere, they go to the side with more samples; a feature without any missing values in the training data sends them right, as models saved before v0.20 do. A prediction with NaN goes the learned way, also in the explanations (`Contributions`), after saving and in ONNX (`nodes_missing_value_tracks_true`).
+
+```go
+set := learn.NewSet(nn.Regression)
+set.Missing = true // NaN means missing; infinite values stay invalid
+set.Add(learn.NewRegressionSample([]float64{math.NaN(), 2.5}, 7))
+m, _ := gbdt.Fit(set, gbdt.Config{})
+```
+
+The other learners (networks, linear models, PCA, anomaly detection, `online`, `tune`) refuse a set with `Missing` with `learn.ErrMissing`. Filling with the median is about as good for trees, because the many equal values get a bin of their own that a split can isolate like an indicator: on random gaps both are within 1 % of each other, and where a gap means something (a sensor that fails when it is hot), the trees are 5 % better (RMSE 0.474 against 0.501). The gains are elsewhere: no fill values to keep, two features fewer per column with gaps, and a model that ONNX can run with gaps. Data without missing values trains and predicts exactly as before, at the same speed. `model.Config.Gaps` passes the gaps of raw records ([Models](model.md#missing-values)).
+
+## Categorical splits
+
+A feature in `Categorical` holds the code of a category, 0 to 254 (NaN for a missing one in a set with `Missing`). A split on it sends a set of categories left instead of the values up to a threshold, so one split can group shops 3, 17 and 42 against the rest, which one-hot features need many splits for and codes taken as numbers cannot do at all. As in LightGBM, the categories of a node are sorted by their ratio of gradient to Hessian (smoothed by 10), and every prefix of the order from both ends, up to 32 categories, is a candidate; with up to four categories each is tried alone against the rest. Categories with fewer than 10 samples in the node are not ordered and stay on the right with those the training did not see, and categorical splits get an extra L2 of 10: with 143 machines and five rows each, ordering them all fit the noise (RMSE 0.0398 against 0.0329 with the encoders), with these rules both are equal, and from 15 rows per machine on the sets win (0.0286 against 0.0331).
+
+```go
+m, _ := gbdt.Fit(set, gbdt.Config{Categorical: []int{0}}) // feature 0 is the shop
+```
+
+On 60 shops with an effect each and a curved numeric feature, trees of depth 4 reach an RMSE of 0.31 with categorical splits, 0.63 with the codes as numbers and 1.18 one-hot (61 features). The sets are in `Tree.Categories`; predictions, `Contributions`, monotone constraints on the other features and JSON work as for numeric splits, and plain models train and predict exactly as fast as before. The ONNX export refuses trees with categorical splits, because `TreeEnsembleRegressor` of opset 3 cannot express sets. `model.Config.Categories` codes the categorical columns of raw records ([Models](model.md#categories-in-the-trees)).
 
 ## Explaining a prediction
 
@@ -110,5 +147,5 @@ What makes it fast and small:
 
 ## Limits
 
-- Missing values are not supported by `gbdt` itself: impute them before, or train a `model.Model` with `Config.Impute` (median plus a missing-value indicator, which trees split on).
+- Missing values need a set with `Missing` ([missing values](#missing-values)); a NaN in a feature that had none in training goes right.
 - Trees cannot extrapolate: beyond the range of the training data, the prediction stays constant.

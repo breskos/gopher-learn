@@ -1,6 +1,6 @@
 # Interop and tooling
 
-gopher-learn models leave Go in two ways: as **ONNX** files, which ONNX Runtime and many other runtimes run in Python, C#, Java, JavaScript, C++ and on mobile devices, and through the **`gopher-learn` command**, which trains, evaluates, exports and serves models from CSV files without writing Go. Models of PyTorch, scikit-learn, LightGBM and XGBoost come the other way: gopher-learn **reads ONNX** files into its own models ([guide](onnx-import.md)).
+gopher-learn models leave Go in two ways: as **ONNX** files, which ONNX Runtime and many other runtimes run in Python, C#, Java, JavaScript, C++ and on mobile devices, and through the **`gopher-learn` command**, which trains, evaluates, explains, exports and serves models from CSV files without writing Go. Models of PyTorch, scikit-learn, LightGBM and XGBoost come the other way: gopher-learn **reads ONNX** files into its own models ([guide](onnx-import.md)).
 
 ## The command line
 
@@ -18,6 +18,8 @@ go install github.com/breskos/gopher-learn/cmd/gopher-learn@latest
 | `gopher-learn export model.json -out model.onnx` | exports a model to ONNX |
 | `gopher-learn import model.onnx -out model.json` | reads an ONNX model of PyTorch, scikit-learn, LightGBM, XGBoost or gopher-learn into a model file ([profile](onnx-import.md)) |
 | `gopher-learn serve model.json -addr :8080` | serves the model as an HTTP API; `-learn` keeps learning from feedback |
+| `gopher-learn stream stream.csv -target label` | replays a stream in order and compares a static model, retrained trees and the online forest under drift ([guide](online.md#simulate-a-stream)) |
+| `gopher-learn datasets` and `gopher-learn try orders` | list the synthetic data sets with their reference results, and let auto choose a model for one ([tour](tour.md)) |
 
 `train` detects numeric and categorical columns, dates, durations, yes/no, formatted numbers such as `€ 1.234,50`, lists of numbers, levels such as low/medium/high and tag lists ([formats](model.md#formats-in-text)), prints the format it read for every input, encodes and scales them and trains a network (`-learner network`, the default) or gradient-boosted trees (`-learner trees`), which both stop early on a validation part, or a linear or logistic regression (`-learner linear`) on all training rows. The task is detected from the target (numbers with more than 20 distinct values mean regression) or set with `-task`. Other flags: `-ignore id,timestamp`, `-impute` (fill missing values of columns that are not text with the median plus an indicator), `-levels tier=bronze,silver,gold` (the order of levels that are not known, repeated for more columns), `-hidden 64,32`, `-epochs`, `-trees`, `-depth`, `-rate`, `-test`, `-seed`, `-comma ';'`. The same seed gives the same model.
 
@@ -72,7 +74,7 @@ Values may be JSON strings, numbers or booleans. A record with a missing value i
 
 **Anomalies.** With `-anomaly 0.01`, an [anomaly detector](anomaly.md) scores the encoded features of every record of `/predict` and learns them afterwards: once it has seen one window of 256 records, every answer also has `"anomaly"` (between 0 and 1) and `"anomalous"` (true for about the given share of the records). It needs no labels and works with `-learn` too; `GET /model` shows whether a detector runs (`"anomaly": true`), and with `-learn` `GET /stats` counts the anomalies. Ensembles are rejected: their members encode the records differently.
 
-**Learning while serving.** With `-learn`, a network model runs inside the [`service`](service.md) package: `/predict` also returns an event `id` (or uses an `"id"` you send), `POST /feedback` with `{"id": "...", "label": "..."}` (or `"value"`) trains on the true outcome later, and `GET /stats` shows the state. Feedback passes the outlier filter, trains a shadow copy with replay and clipped gradients, and a new version only goes live after the guardrail on a rolling holdout set (`-holdout 500`). With `-save live.json`, every new version is written to that file, so a restarted server continues with what it learned. Trees cannot learn online.
+**Learning while serving.** With `-learn`, a network or forest model runs inside the [`service`](service.md) package: `/predict` also returns an event `id` (or uses an `"id"` you send), `POST /feedback` with `{"id": "...", "label": "..."}` (or `"value"`) trains on the true outcome later, and `GET /stats` shows the state. Feedback passes the outlier filter, trains a shadow copy with replay and clipped gradients, and a new version only goes live after the guardrail on a rolling holdout set (`-holdout 500`). With `-save live.json`, every new version is written to that file, so a restarted server continues with what it learned; with `-state state.json` it also keeps the predictions that wait for feedback, the replay buffer and the holdout set, so feedback for a prediction made before the restart still trains it (`gopher-learn serve live.json -learn -save live.json -state state.json`). Gradient-boosted trees and linear models cannot learn online; a model trained with `-learner forest` can: its Hoeffding trees learn every feedback and replace themselves after a drift (see [online trees](online-trees.md)).
 
 ## ONNX export
 
@@ -89,7 +91,7 @@ The [`onnx`](../onnx) package exports every kind of predictive model, with no de
 
 **Inputs and outputs.** Every model has one input `input`, float32 of shape `[N, features]`; for `onnx.Model` the features are the numeric columns in the order of `Model.Columns` (alphabetical). Regression models output `value` `[N, 1]`, classifiers `probabilities` `[N, classes]` and `label` `[N]`, the index of the most probable class; networks output `output` and, with labels, `label`. A calibration of `onnx.Model` (Platt scaling with Log, Sigmoid and Div; isotonic regression with Less, Cast and Gather of the piece of the function) is part of `probabilities`, and a decision threshold decides `label`, as `Model.Predict` does. The metadata holds the class names (`labels`), feature names (`features`), the target and the kind of model.
 
-**Not exportable:** models with categorical (tags included), date, duration, yes/no, ordinal or vector columns, because the string encoders (dictionaries, n-grams, hashing) and the parsing of text have no ONNX equivalent, and models with missing-value indicators (`model.Config.Impute` on data with gaps). Encode such columns yourself, or export the network on the encoded vector with `onnx.Network`. Fill values of imputation are not part of the graph: an ONNX model needs every input. Formatted numbers (`12 %`, `€ 9,99`) are fine: the ONNX input is the plain number.
+**Not exportable:** models with categorical (tags included), date, duration, yes/no, ordinal or vector columns, because the string encoders (dictionaries, n-grams, hashing) and the parsing of text have no ONNX equivalent, and models with missing-value indicators (`model.Config.Impute` on data with gaps). Encode such columns yourself, or export the network on the encoded vector with `onnx.Network`. Fill values of imputation are not part of the graph: an ONNX model needs every input, unless its trees take the gaps themselves (`-gaps trees`, `model.Config.Gaps`): then NaN is a missing value, and the side every split learned for it is in `nodes_missing_value_tracks_true`. Formatted numbers (`12 %`, `€ 9,99`) are fine: the ONNX input is the plain number.
 
 **Precision.** ONNX computes in float32, gopher-learn in float64. Tree thresholds are values of the training data and are rounded to the nearest float32, as the inputs are: an input equal to a threshold, or below it, takes the same branch as in Go, and so does every input more than half a float32 step above it. The tests compare all exported models with the Go models (largest relative difference about 2·10⁻⁷), and CI runs every export through the ONNX checker and ONNX Runtime ([check.py](../onnx/testdata/check.py)).
 
@@ -127,6 +129,7 @@ p, _ := m.Predict(model.Record{"age": "41", "calls": "3", "minutes": "212.5", "p
 $ gopher-learn import churn.onnx -out churn.json
 read churn.onnx: classification of churn into stay, churn (network 4-16-2 with input scaling)
 columns: age, calls, minutes, plan
+explain needs -background: the file holds no feature means or tree covers
 saved churn.json
 ```
 

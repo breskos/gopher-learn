@@ -124,3 +124,22 @@ func ExampleQuantile() {
 	// low below high: true
 	// wider where the noise is larger: true
 }
+
+// ExampleDiagnose checks a network before training: the second feature is
+// in the thousands, so it saturates the neurons, and the third never
+// changes.
+func ExampleDiagnose() {
+	n, _ := nn.New(nn.Config{Inputs: 3, Hidden: []int{4}, Outputs: 1, Rand: rand.New(rand.NewPCG(1, 1))})
+	var d nn.Data
+	for i := range 100 {
+		d.X = append(d.X, []float64{float64(i%10) / 10, float64(1000 * i), 1})
+		d.Y = append(d.Y, []float64{0})
+	}
+	for _, f := range nn.Diagnose(n, nil, d, "speed", "price", "shop") {
+		fmt.Println(f.Check+":", f.Problem)
+	}
+	// Output:
+	// unscaled: 1 feature is far from mean 0 and standard deviation 1: price (mean 4.95e+04, std 2.9e+04)
+	// constant: 1 feature never changes: shop
+	// saturated: 4 of 4 sigmoid neurons of layer 1 are saturated on almost every sample
+}

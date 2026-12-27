@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"slices"
 
@@ -56,8 +57,18 @@ const explainPermutations = 64
 
 // ErrNoMeans is returned by Explain for a model trained before v0.15 that
 // needs the means of its features (every learner but trees): train it
-// again to explain it.
-var ErrNoMeans = errors.New("model: the model has no feature means; train it again to explain it")
+// again, or call SetBackground with records like the training data.
+var ErrNoMeans = errors.New("model: the model has no feature means; train it again or call SetBackground to explain it")
+
+// hint is an error with its own message that still matches the error it
+// replaces with errors.Is.
+type hint struct {
+	msg string
+	err error
+}
+
+func (h hint) Error() string { return h.msg }
+func (h hint) Unwrap() error { return h.err }
 
 // Explain says how much every column contributed to the prediction of a
 // record, as Shapley values that add up to the prediction (see
@@ -75,7 +86,8 @@ var ErrNoMeans = errors.New("model: the model has no feature means; train it aga
 // exactly; with more it samples 64 orders with a fixed seed, so the same
 // record gets the same explanation, and the contributions still add up.
 //
-// Only the point prediction is explained, not intervals.
+// Only the point prediction is explained, not intervals. Explain is safe
+// for concurrent use.
 func (m *Model) Explain(r Record) (*Explanation, error) {
 	p, err := m.Predict(r)
 	if err != nil {
@@ -111,7 +123,7 @@ func (m *Model) Explain(r Record) (*Explanation, error) {
 func (m *Model) featureColumns() ([]int, error) {
 	var out []int
 	for i, c := range m.Columns {
-		if c.Kind != Categorical {
+		if c.numericPart() {
 			for range c.width() {
 				out = append(out, i)
 			}
@@ -184,6 +196,9 @@ func (m *Model) explainTrees(r Record, e *Explanation) ([]float64, error) {
 	if errors.Is(err, gbdt.ErrNoCover) && m.Means != nil {
 		// a model whose trees lost their cover: against the means
 		return m.explainNetwork(r, e)
+	}
+	if errors.Is(err, gbdt.ErrNoCover) {
+		return nil, hint{"model: the trees have no cover; train the model again or call SetBackground to explain it", err}
 	}
 	if err != nil {
 		return nil, err
@@ -426,4 +441,54 @@ func popcount(s int) int {
 		c++
 	}
 	return c
+}
+
+// SetBackground sets what Explain compares a record with, from records:
+// Means, the mean of every encoded feature, and for trees the share of the
+// records that reaches every node (gbdt.Tree.Cover). Training sets both
+// from the training records; models without them, such as models read from
+// ONNX or saved before v0.15, can be explained after SetBackground with
+// records like the training data. The records need the input columns, not
+// the target. For an ensemble it sets the background of every member.
+func (m *Model) SetBackground(records []Record) error {
+	if len(records) == 0 {
+		return errors.New("model: SetBackground needs records")
+	}
+	if m.Ensemble != nil {
+		for i, member := range m.Ensemble.Members {
+			if err := member.SetBackground(records); err != nil {
+				return fmt.Errorf("model: member %d: %w", i, err)
+			}
+		}
+		return nil
+	}
+	x := make([][]float64, len(records))
+	for i, r := range records {
+		v, err := m.Encode(r)
+		if err != nil {
+			return fmt.Errorf("model: record %d: %w", i, err)
+		}
+		x[i] = v
+	}
+	means, counts := make([]float64, len(x[0])), make([]float64, len(x[0]))
+	for _, v := range x {
+		for j, f := range v {
+			if !math.IsNaN(f) { // a missing value of a column with Gaps
+				means[j] += f
+				counts[j]++
+			}
+		}
+	}
+	for j := range means {
+		if counts[j] > 0 {
+			means[j] /= counts[j]
+		}
+	}
+	if m.Trees != nil {
+		if err := m.Trees.SetCover(x, nil); err != nil {
+			return err
+		}
+	}
+	m.Means = means
+	return nil
 }

@@ -24,6 +24,7 @@ Check every point on the feature branch (for example `feat/vX.Y-…`):
   gofmt -l .                  # prints nothing
   make vet test lint
   go test -race -short ./...
+  go test ./internal/doccheck ./examples/...   # the docs match the code, the examples run
   GOARCH=386 go test -short ./model/ ./persist/
   GOOS=js GOARCH=wasm go build ./...
   ```
@@ -70,6 +71,7 @@ git switch -c release/vX.Y.0
 
 - `CHANGELOG.md`: `## [X.Y.0] Unreleased` becomes `## [X.Y.0] YYYY-MM-DD` (today).
 - `ROADMAP.md`: the version's row in the overview says "released"; the next version, if it starts now, says "in progress".
+- `CITATION.cff`: `version` and `date-released` name the release.
 
 ```
 git commit -am ":bookmark: release vX.Y.0"

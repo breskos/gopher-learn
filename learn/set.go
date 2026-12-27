@@ -17,6 +17,9 @@ var (
 	ErrTaskMismatch = errors.New("learn: operation does not match task")
 	// ErrNonFinite is returned for samples containing NaN or infinite values.
 	ErrNonFinite = errors.New("learn: non-finite value")
+	// ErrMissing is returned by learners that cannot learn from missing
+	// values for a set with Missing.
+	ErrMissing = errors.New("learn: the set has missing values (Set.Missing), which only gradient-boosted trees learn from")
 )
 
 // Set is a collection of samples for one task.
@@ -29,6 +32,10 @@ type Set struct {
 	Features []string `json:"features,omitempty"`
 	// Samples holds the data points in the order they were added.
 	Samples []*Sample `json:"samples"`
+	// Missing allows NaN in the features for missing values. Only
+	// gradient-boosted trees (gbdt) learn from such a set; the other
+	// learners refuse it with ErrMissing. Infinite values stay invalid.
+	Missing bool `json:"missing,omitempty"`
 
 	index map[uint64]int // number of samples per feature vector key
 }
@@ -150,7 +157,7 @@ func (s *Set) Prepare(sample *Sample) error {
 		return fmt.Errorf("learn: sample has %d features, set has %d", len(sample.Vector), n)
 	}
 	for i, v := range sample.Vector {
-		if math.IsNaN(v) || math.IsInf(v, 0) {
+		if math.IsInf(v, 0) || math.IsNaN(v) && !s.Missing {
 			return fmt.Errorf("%w: feature %d is %v", ErrNonFinite, i, v)
 		}
 	}
@@ -222,7 +229,7 @@ func (s *Set) Split(ratio float64, rng *rand.Rand) (*Set, *Set, error) {
 }
 
 func (s *Set) subset(idx []int) *Set {
-	sub := &Set{Task: s.Task, Labels: slices.Clone(s.Labels), Features: slices.Clone(s.Features), Samples: make([]*Sample, len(idx))}
+	sub := &Set{Task: s.Task, Labels: slices.Clone(s.Labels), Features: slices.Clone(s.Features), Samples: make([]*Sample, len(idx)), Missing: s.Missing}
 	for i, j := range idx {
 		sub.Samples[i] = s.Samples[j]
 	}
@@ -282,7 +289,7 @@ func (s *Set) Validate(inputs, outputs int) error {
 		if len(sm.Output) != outputs {
 			return fmt.Errorf("learn: sample %d has %d target values, want %d", i, len(sm.Output), outputs)
 		}
-		if !allFinite(sm.Vector) || !allFinite(sm.Output) || math.IsNaN(sm.Value) || math.IsInf(sm.Value, 0) {
+		if !s.validFeatures(sm.Vector) || !allFinite(sm.Output) || math.IsNaN(sm.Value) || math.IsInf(sm.Value, 0) {
 			return fmt.Errorf("%w: sample %d", ErrNonFinite, i)
 		}
 		if !(sm.Weight >= 0) || math.IsInf(sm.Weight, 0) {
@@ -293,6 +300,29 @@ func (s *Set) Validate(inputs, outputs int) error {
 				return fmt.Errorf("learn: sample %d has class %d for label %q", i, sm.Class, sm.Label)
 			}
 		}
+	}
+	return nil
+}
+
+// validFeatures reports whether a feature vector is finite, or NaN where a
+// set with Missing allows it.
+func (s *Set) validFeatures(vs []float64) bool {
+	if !s.Missing {
+		return allFinite(vs)
+	}
+	for _, v := range vs {
+		if math.IsInf(v, 0) {
+			return false
+		}
+	}
+	return true
+}
+
+// CheckComplete returns ErrMissing for a set with Missing, for the learners
+// that need every value.
+func (s *Set) CheckComplete() error {
+	if s != nil && s.Missing {
+		return ErrMissing
 	}
 	return nil
 }

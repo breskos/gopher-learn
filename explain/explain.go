@@ -189,6 +189,9 @@ func Permutation(n *nn.Network, set *learn.Set, cfg Config) ([]Importance, error
 	if n == nil || set == nil {
 		return nil, errors.New("explain: nil network or set")
 	}
+	if err := set.CheckComplete(); err != nil {
+		return nil, err
+	}
 	if set.InputSize() != n.InputSize() {
 		return nil, fmt.Errorf("%w: set has %d features, network expects %d", nn.ErrDimension, set.InputSize(), n.InputSize())
 	}

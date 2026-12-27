@@ -2,7 +2,8 @@
 Command gopher-learn trains, compares, evaluates, exports, imports and serves
 machine learning models on CSV files, without writing Go. It is one static binary
 with no dependencies; the models are the ones of [gopher-learn]: networks,
-gradient-boosted trees and linear or logistic regression.
+gradient-boosted trees, linear or logistic regression and forests of
+Hoeffding trees that keep learning.
 
 	gopher-learn auto orders.csv -target late       # choose the encoding and the model, save model.json
 	gopher-learn predict model.json new.csv         # predictions with class probabilities as CSV
@@ -51,6 +52,9 @@ Then predict new rows, or serve the model:
 	gopher-learn export <model.json> [flags]                 export a model to ONNX
 	gopher-learn import <model.onnx> [flags]                 read an ONNX model into a model file
 	gopher-learn serve <model.json> [flags]                  serve a model over HTTP
+	gopher-learn stream <data.csv> -target <column> [flags]  replay a stream and compare how models keep up with drift
+	gopher-learn datasets [folder]                           list the synthetic data sets
+	gopher-learn try <data set> [flags]                      generate a data set and let auto choose a model
 	gopher-learn version                                     print the version
 
 Flags may come before or after the file names. "gopher-learn <command> -h"
@@ -85,9 +89,10 @@ Flags:
   - -task classification|regression|auto: auto (the default) chooses
     regression when the target holds numbers with more than 20 distinct
     values.
-  - -learner network|trees|linear: a network (the default),
-    gradient-boosted trees, or linear or logistic regression on all
-    training rows.
+  - -learner network|trees|linear|forest: a network (the default),
+    gradient-boosted trees, linear or logistic regression on all training
+    rows, or a forest of Hoeffding trees that learns the training rows once
+    in their order and keeps learning with serve -learn.
   - -ignore a,b: columns that are not inputs, such as IDs. train keeps
     every column you do not name; auto leaves out IDs by itself.
   - -impute: fill missing values of columns that are not text with the
@@ -102,6 +107,35 @@ Flags:
     (comma-separated) and the maximum number of epochs.
   - -trees 500, -depth 6: trees: the maximum number of boosting rounds and
     the maximum depth.
+  - -gaps median|trees: trees: a missing number becomes the median plus an
+    indicator feature (median, the default, needs -impute), or goes to the
+    trees as a missing value, whose side every split learns (trees, implies
+    -impute); a model with -gaps trees can be exported to ONNX, where NaN is
+    the missing value.
+  - -categories encoders|trees: trees: text columns go through the encoders
+    (encoders, the default), or every column becomes one feature, the code
+    of its category, and the trees split by sets of categories (trees),
+    which suits columns with many values such as shops or machines.
+  - -monotone income=+1,debt=-1: trees: the prediction only rises (+1) or
+    only falls (-1) when the column grows and all others stay, for
+    numeric, duration, boolean and ordinal columns; for regression and two
+    classes (the probability of the second class).
+  - -time at, -entity store: time series: the column that orders the rows
+    (a date with a day or a number) and, optionally, the one that tells
+    the series apart; the test part is then the latest rows, and so are
+    the validation rows of the training.
+  - -lags demand=1,24,168: time series: the values of a column 1, 24 and
+    168 rows back in the same series as inputs (demand_lag24); repeat the
+    flag for more columns. The target may be one of them: a feature only
+    uses rows before its row.
+  - -windows demand=mean:24,max:7d,std:48t: time series: a statistic (mean,
+    min, max or std) of the earlier values of a column, over the last 24
+    rows, the last 7 days of a date (also 24h, 90m) or the last 48 units of
+    a numeric time (demand_mean24, demand_max_7d, demand_std_48t).
+  - -diffs temperature=1: time series: the change of a column, the
+    previous value minus the one 1 row before it (temperature_diff1).
+    Without -impute, rows whose past is too short for a feature are left
+    out of training.
   - -rate 0: the learning rate; 0 uses 0.01 for networks and 0.05 for
     trees.
   - -loss squared|absolute|huber=1: networks for regression: squared error
@@ -114,6 +148,14 @@ Flags:
     models); predict then writes the columns low and high. 0 (the default)
     means none.
   - -comma ",": the field delimiter, for example -comma ';'.
+  - -report report.html: write an HTML report: the quality on the test
+    rows (a confusion matrix and the metrics of every class, or predicted
+    against actual values), the loss curves of a network, its layers and
+    the training doctor. One file without scripts, the plots inline SVG.
+
+For a network, train prints its layers and what the training doctor
+found: unscaled inputs, a learning rate too high, saturated or dead
+neurons, overfitting, imbalanced classes (see the package nn, Diagnose).
 
 # Auto
 
@@ -214,7 +256,8 @@ column, with the same metrics as train:
 	                late  2641       62
 	             on time    51     2246
 
-Flags: -comma.
+Flags: -comma, -history (see Predict), and -report report.html, which
+writes the quality as an HTML report (see Train).
 
 # Predict
 
@@ -233,7 +276,14 @@ training: the same formats, levels and fill values. A row that does not fit,
 for example "gestern" in a date column, stops with an error that names the
 line and the column.
 
-Flags: -out file (default standard output), -keep true|false, -comma.
+Flags: -out file (default standard output), -keep true|false, -comma, -history.
+
+A time series model (train -time) computes the lags and windows of a row
+from the rows before it in the file. -history train.csv puts earlier rows
+in front, so the first rows have their past too:
+
+	gopher-learn train load.csv -target load -learner trees -time at -lags load=1,24,168
+	gopher-learn predict model.json tomorrow.csv -history load.csv
 
 # Explain
 
@@ -300,6 +350,7 @@ that evaluate, predict and serve work with it:
 
 	read churn.onnx: classification of churn into stay, churn (network 4-16-2 with input scaling)
 	columns: age, calls, minutes, plan
+	explain needs -background: the file holds no feature means or tree covers
 	saved churn.json
 
 It reads models with one input of numeric features: dense networks (Gemm or
@@ -312,11 +363,17 @@ columns, the classes and the target; without them the columns are x0, x1, …
 Other graphs fail with a message that names the node it cannot read; the
 profile it reads is described in [gopher-learn/onnx] and, with recipes for
 PyTorch, scikit-learn, LightGBM and XGBoost, in docs/onnx-import.md of the
-repository. explain needs the feature means and tree covers of the
-training data, which an ONNX file does not hold, so it refuses imported
-models; a network keeps learning with serve -learn.
+repository. A network keeps learning with serve -learn.
 
-Flags: -out model.json.
+explain compares a record with the training data: the mean of every
+feature and, for trees, the share of the records in every node. An ONNX
+file does not hold them; -background names a CSV file of records like the
+training data (the target is not needed) to compute them from:
+
+	gopher-learn import churn.onnx -background customers.csv -out churn.json
+	gopher-learn explain churn.json customer.json
+
+Flags: -out model.json, -background data.csv, -comma ",".
 
 # Serve
 
@@ -343,13 +400,14 @@ error entry and the others are predicted. Regression answers {"value": ...},
 with "low" and "high" for a model trained with -interval. /explain gives the
 contributions of every column, in the order of the columns, as explain does.
 
-With -learn, a network model keeps learning from feedback through the
+With -learn, a network or forest model keeps learning from feedback through the
 [gopher-learn/service] package: /predict also returns an event "id" (or uses
 the "id" you send), POST /feedback with {"id": "...", "label": "..."} (or
 "value") trains on the true outcome when it is known, and GET /stats shows
 the state. Feedback passes an outlier filter and trains a shadow copy; a new
-version goes live only after it holds up on a rolling holdout set. Trees and
-linear models cannot learn online.
+version goes live only after it holds up on a rolling holdout set. A forest
+learns every feedback once and replaces its trees after a drift.
+Gradient-boosted trees and linear models cannot learn online.
 
 With -anomaly 0.01, serve also checks whether a record looks like the ones
 before it, with an anomaly detector of [gopher-learn/anomaly] that learns
@@ -369,13 +427,108 @@ without -learn, for every model but ensembles.
 Flags:
 
   - -addr :8080: the address to listen on.
-  - -learn: keep learning from feedback; needs a network model.
+  - -learn: keep learning from feedback; needs a network or forest model.
   - -holdout 500: with -learn, the size of the rolling holdout set that
     guards every new version.
   - -save live.json: with -learn, write every new version to this file, so
     a restarted server continues with what it learned.
+  - -state state.json: with -learn, keep the predictions that wait for
+    feedback, the replay buffer and the holdout set in this file: read at
+    the start if it exists, written every 30 seconds, after every new
+    version and when the server stops (Ctrl-C or SIGTERM). With -save,
+    "serve live.json -learn -save live.json -state state.json" takes
+    feedback for predictions it made before a restart.
   - -anomaly 0.01: score every record for anomalies and flag about this
     share of them as anomalous; 0 (the default) means off.
+  - -history load.csv: a time series model: the latest known rows, the
+    start of the history.
+
+A time series model (train -time) keeps a history of the latest rows of
+every series ([github.com/breskos/gopher-learn/model.History]): /predict
+and /explain compute the lags and windows of a record from it, and two more
+endpoints feed and use it:
+
+	POST /observe   rows whose target is known, one or {"records": [...]}     {"added": 2, "kept": 338}
+	POST /forecast  {"records": [future rows]} in time order                  {"predictions": [{...}, ...]}
+
+/forecast predicts the rows one after another, every prediction the target
+of its row for the ones after it, without changing the history. -learn does
+not support time series models yet.
+
+# Stream
+
+stream replays a stream in the order of its rows and compares three ways
+to keep a model up to date, each predicting every row before it learns it
+(test then train):
+
+  - static: trees trained on the first rows that never learn again
+  - retrain: trees trained anew every -retrain rows on the last -retrain rows
+  - forest: an adaptive random forest of Hoeffding trees that learns every
+    row and replaces trees when it detects a drift
+
+For example, on a stream whose concept changes in the middle:
+
+	gopher-learn stream online/abrupt-drift.csv -target label -ignore t -report stream.html
+
+	the concept changes at row 50001
+	accuracy per 1000 rows:
+	  up to row  static  retrain  forest
+	      50000   0.921    0.901   0.926
+	      54000   0.519    0.908   0.867  ← the concept changes at row 50001
+	      ...
+	accuracy over the 99000 rows after the warm-up: static 0.7104 retrain 0.9106 forest 0.9126
+	forest: trees replaced at 9 rows
+	  the change at row 50001: first replaced at row 50232, 231 rows later
+
+A column named concept (or the one -concept names) tells which concept
+generated a row, as in the streams of gopher-learn-data: its changes are
+marked as the true drifts, and it is no input. Changes less than a window
+apart, as in a gradual drift, count as one transition. The metric is accuracy for
+a classification and the mean absolute error for a regression. Flags:
+
+  - -target label: the column to predict (required).
+  - -task auto: classification, regression or auto.
+  - -ignore t: columns that are not inputs.
+  - -concept concept: the column of the true concept; - for none.
+  - -warmup 1000: the first rows every model trains on.
+  - -window 1000: rows per point of the curve.
+  - -retrain 1000: how often, and on how many of the last rows, the strategy
+    retrain trains anew.
+  - -report stream.html: an HTML report with the curves and the drifts.
+  - -seed 1: the random seed.
+  - -comma ",": the field delimiter.
+
+# Datasets
+
+	gopher-learn datasets [folder]
+
+lists the synthetic data sets that try generates, by folder, with their task,
+default rows, target, reference result and what they test: Gaussian clusters, spirals, drift
+streams, sensors, raw orders with prices and dates in text, a smart meter.
+They are the data sets of the catalog gopher-learn-data, generated by the
+same code. A folder (classification, regression, online, service, auto, ...)
+lists only its data sets.
+
+# Try
+
+	gopher-learn try orders
+	gopher-learn try smart-meter -rows 17520 -goal accuracy -save meter.csv
+
+generates a data set of the catalog on the fly and runs auto on it with its
+target, its ignored columns and its task, writing the chosen model to
+model.json. A data set is named by its path (auto/orders), its name
+(orders) or a unique part of its path. Its own flags:
+
+	-rows N      rows to generate (default the rows of the data set, at most 5000)
+	-seed N      random seed; the same seed generates the same rows (default 1)
+	-save FILE   keep the generated data in this CSV file, e.g. to train on it
+
+Every flag of auto works too, for example -goal, -budget, -learners or -out.
+
+At the end try prints the reference result of the data set: the model auto
+chooses with the defaults and its cross-validated score, for example
+"accuracy 0.9659 (trees-s)" for orders. A setup that scores clearly worse
+than the reference has a problem worth looking for.
 
 # Input data
 

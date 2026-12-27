@@ -425,6 +425,9 @@ type candidate struct {
 	// from scoreEnsemble to the search.
 	oof      [][]model.Prediction
 	oofFolds [][]int
+	// series marks a candidate with features from the past of a record
+	// (model.Config.Series); it is no member of an ensemble.
+	series bool
 }
 
 // candidates returns the models that compete, from simple to complex.
@@ -451,6 +454,30 @@ func candidates(task nn.Task) []candidate {
 		{name: "trees-l", desc: "up to 800 trees of depth 8", learner: model.Trees, rank: 5,
 			apply: trees(gbdt.Config{Trees: 800, MaxDepth: 8, LearningRate: 0.05}), minRows: 300},
 	}
+}
+
+// gapsCandidate is trees-m with the missing values of numbers handed to the
+// trees instead of the median and an indicator; it competes only if numbers
+// have missing values.
+func gapsCandidate() candidate {
+	return candidate{name: "trees-gaps", desc: "up to 200 trees of depth 5, missing values in the trees", learner: model.Trees, rank: 2,
+		apply: func(c *model.Config) { c.Trees, c.Gaps = gbdt.Config{Trees: 200, MaxDepth: 5}, model.TreeGaps }}
+}
+
+// manyCategories is the number of distinct values above which a text column
+// lets the candidate trees-cats compete; with fewer, the encoders give one
+// feature per value, which trees split as well.
+const manyCategories = 10
+
+// categoriesCandidate is trees-m with every text column as one code that
+// the trees split by sets of categories; it competes only if a categorical
+// column has more than manyCategories values. A column whose encoding Config.Encodings sets keeps
+// it.
+func categoriesCandidate() candidate {
+	return candidate{name: "trees-cats", desc: "up to 200 trees of depth 5, categories split as sets", learner: model.Trees, rank: 2,
+		apply: func(c *model.Config) {
+			c.Trees, c.Categories = gbdt.Config{Trees: 200, MaxDepth: 5}, model.TreeCategories
+		}}
 }
 
 // text reports whether the values of a kind are read as text, entirely or

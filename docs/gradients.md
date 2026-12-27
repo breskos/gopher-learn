@@ -161,9 +161,9 @@ Dropout is off, as in predictions. `InputGradients` uses the training buffers of
 `Blend(src, tau)` moves every parameter the share tau towards the same parameter of `src`: p = (1 − tau) · p + tau · q. The networks must have the same shape.
 
 ```go
-target := online.Clone()
-// after every training step of online:
-if err := target.Blend(online, 0.005); err != nil {
+target := net.Clone()
+// after every training step of net:
+if err := target.Blend(net, 0.005); err != nil {
 	return err
 }
 ```

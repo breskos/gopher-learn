@@ -1,7 +1,8 @@
 /*
 Package persist saves and loads everything gopher-learn trains: models,
 networks, gradient-boosted trees, linear and logistic regression, k-means,
-PCA, online learners, anomaly detectors, encoders, scalers and data sets,
+PCA, online learners, Hoeffding forests, anomaly detectors, encoders,
+scalers and data sets,
 as versioned JSON documents, and the state of the built-in optimizers, to go on training
 after a restart (SaveOptimizer).
 

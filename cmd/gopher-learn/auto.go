@@ -51,6 +51,7 @@ func autoCmd(args []string, stdout, stderr io.Writer) error {
 	trials := fs.Int("trials", 12, "configurations tried around the winner after the choice; -1 turns the tuning off")
 	folds := fs.Int("folds", 5, "number of cross-validation folds")
 	timeCol := fs.String("time", "", "date column that puts the rows in time order, so every fold is scored on rows after the ones it trained on; default the only date column, - for random folds")
+	entity := fs.String("entity", "", "with folds in time order: the column that tells several series apart, e.g. a store; the candidates linear-lags and trees-lags take their lags from the rows of the same series")
 	gap := fs.Duration("gap", 0, "with folds in time order: period before every test part left out of its training, e.g. 720h for a target known 30 days later")
 	seed := fs.Uint64("seed", 1, "random seed; the same seed gives the same choice")
 	weight := fs.String("weight", "", "column with the weight of every row (not an input); rows of weight 2 count twice")
@@ -80,10 +81,10 @@ func autoCmd(args []string, stdout, stderr io.Writer) error {
 	}
 	cfg := auto.Config{
 		Target: *target, Ignore: list(*ignore), Budget: *budget, MaxLatency: *maxLatency, MaxTrainTime: *maxTrain,
-		Tolerance: *tolerance, Folds: *folds, Seed: *seed, Levels: lv, Trials: *trials, TimeColumn: *timeCol, Gap: *gap,
+		Tolerance: *tolerance, Folds: *folds, Seed: *seed, Levels: lv, Trials: *trials, TimeColumn: *timeCol, Entity: *entity, Gap: *gap,
 		Weight: *weight, Threshold: goalTh,
 		OnResult: func(r auto.Result) {
-			_, _ = fmt.Fprintf(stderr, "  %-10s %6d rows  %.4g\n", r.Name, r.Rows, r.Mean)
+			_, _ = fmt.Fprintf(stderr, "  %-12s %6d rows  %.4g\n", r.Name, r.Rows, r.Mean)
 		},
 		OnEncoding: func(column string, t auto.EncodingTrial) {
 			_, _ = fmt.Fprintf(stderr, "  %s: %v\n", column, t)

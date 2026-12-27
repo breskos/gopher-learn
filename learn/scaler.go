@@ -169,7 +169,7 @@ func (sc *Scaler) Inverse(v []float64) ([]float64, error) {
 // TransformSet returns a new set with scaled copies of all samples. The
 // original set is not modified.
 func (sc *Scaler) TransformSet(s *Set) (*Set, error) {
-	out := &Set{Task: s.Task, Labels: slices.Clone(s.Labels), Features: slices.Clone(s.Features), Samples: make([]*Sample, len(s.Samples))}
+	out := &Set{Task: s.Task, Labels: slices.Clone(s.Labels), Features: slices.Clone(s.Features), Samples: make([]*Sample, len(s.Samples)), Missing: s.Missing}
 	for i, sm := range s.Samples {
 		v, err := sc.Transform(sm.Vector)
 		if err != nil {

@@ -24,3 +24,9 @@ coverage.out
 
 # macOS
 .DS_Store
+
+# the command line, built in the root folder
+/gopher-learn
+
+# the Go blocks of the documentation, compiled by internal/doccheck
+/_doccheck/

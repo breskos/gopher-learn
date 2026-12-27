@@ -6,7 +6,7 @@ A `model.Model` takes you from raw records to predictions. It bundles everything
 - the **encoders** for text columns (categories, tags, short phrases),
 - the **scaler** for the numeric features (numbers, dates, durations, yes/no, levels and number lists), fitted on the training data,
 - for regression, the **target scaler** that maps predictions back to the original units,
-- the trained **network** or, with `Config.Learner: model.Trees`, the [gradient-boosted trees](gbdt.md), or with `model.Linear` a [linear or logistic regression](classic.md).
+- the trained **network** or, with `Config.Learner: model.Trees`, the [gradient-boosted trees](gbdt.md), or with `model.Linear` a [linear or logistic regression](classic.md), or with `model.Forest` a forest of [Hoeffding trees](online-trees.md) that goes on learning record by record with `m.Learn(record)`.
 
 All of it is saved and loaded as one file, so the code that serves predictions never has to repeat the preprocessing.
 
@@ -37,6 +37,32 @@ if err := persist.SaveModel("model.json", m); err != nil {
 2. **Split:** `Config.ValidationRatio` (default 0.2) of the records are held out for validation, stratified by class.
 3. **Fit the preprocessing on the training part only:** an encoder per categorical column (the `encoders` package picks tags, dictionary, split dictionary or n-grams from the data, or use `Config.Encodings`) and a scaler for the numeric features (`Config.Scale`, default `learn.Standardize`; `Config.NoScaling` turns it off). Regression targets are standardized as well.
 4. **Train** a network with `nn.Fit`: one hidden layer of 32 neurons by default (`Config.Hidden`), Softmax output for classification, Linear output for regression, Adam, and early stopping with a patience of 10 epochs that keeps the weights of the best epoch. `Config.Fit` passes every other `nn.FitConfig` option through.
+
+### Monotone constraints
+
+With trees, `Config.Monotone` names the columns the prediction may only rise (+1) or only fall (-1) with:
+
+```go
+m, _, err := model.Train(ctx, records, model.Config{
+	Target:   "approved",
+	Learner:  model.Trees,
+	Monotone: map[string]int{"income": +1, "debt": -1, "rating": +1},
+})
+```
+
+Numeric, duration, boolean and ordinal columns can be constrained; a formatted number such as `52 000 €` and an ordinal such as `low/medium/high` work as their values. With `Impute`, the indicator of a missing value stays free. The interval trees of `Config.Intervals` get the same constraints. On loans whose approval rises with income and rating and falls with debt, the accuracy goes from 0.917 to 0.913, and no record with a higher income gets a lower probability. The method and more measurements are in [gbdt](gbdt.md#monotone-constraints).
+
+### Categories in the trees
+
+With trees, `Config.Categories: model.TreeCategories` hands every categorical column to the trees as one feature, the code of its category (`Column.Codes`, the 254 most frequent categories; rarer and unseen ones share one code, a blank value is missing), and the trees split by sets of categories ([gbdt](gbdt.md#categorical-splits)) instead of the features of an encoder. A column named in `Config.Encodings` keeps its encoder. It pays off for columns with many values such as machines, shops or users, whose effects have no order:
+
+| gopher-learn-data | encoders | categories in the trees |
+| --- | --- | --- |
+| `regression/run-to-failure.csv`, 143 machines | RMSE 0.0290 | RMSE 0.0170 |
+| `classification/activity.csv`, 30 users | accuracy 0.9937 | 0.9960, half the training time |
+| `classification/predictive-maintenance.csv`, 40 machines | accuracy 0.9748 | 0.9735, half the training time |
+
+On 120 machines with an effect each, R² rises from 0.44 to 0.99 with three features instead of 15. `auto.Fit` tries it as `trees-cats` when a text column has more than 10 values; on the command line, `gopher-learn train -learner trees -categories trees`. Such a model cannot be exported to ONNX, as no model with text columns can.
 
 ### Trees instead of a network
 
@@ -186,6 +212,16 @@ m.Threshold = th // fraud if its score is at least th.Value
 ### Missing values
 
 By default a missing value in a column that is not text (number, date, duration, yes/no, level or list) is an error. With `Config.Impute`, empty fields and the values `NA`, `N/A`, `NaN`, `null`, `None` and `?` (any case, see `model.IsMissing`) count as missing: they are filled with the median of the column in the training data, and every column that has missing values there gets an indicator feature right after its value (1 if the value was missing, 0 otherwise), so the model can learn from the gap itself. A vector gets the median of every position (`Column.Fills`). The model keeps the fill value of every column that is not text (`Column.Fill`, `Column.Fills`, `Column.Indicator`) and applies it when it predicts, also to columns that had no gaps in training. Missing text is always allowed and encodes to zeros. `auto.Fit` always imputes; on the command line, `gopher-learn train -impute`.
+
+With trees, `Config.Gaps: model.TreeGaps` hands missing values to the trees instead: every feature of a missing value is NaN (`Column.Gaps`), and every split learns on which side such values go ([gbdt](gbdt.md#missing-values)). It implies `Impute` and needs no fill values and no indicators, so the model has fewer features, and it can be [exported to ONNX](interop.md#onnx-export), whose graph then takes NaN for a missing value (a model with indicators cannot). The quality is about the same as with the median and indicators, which trees use well too: R² 0.9712 against 0.9715 on sensor records whose temperature is missing mostly when it is hot, 0.9267 against 0.9274 on `regression/missing-values.csv` of gopher-learn-data (mean of three seeds). `auto.Fit` tries both (the candidate `trees-gaps`) when numbers have gaps; on the command line, `gopher-learn train -learner trees -gaps trees`.
+
+### Training doctor
+
+`Model.Diagnose(records, history)` checks a network model for typical mistakes, with the history `Train` returns: unscaled inputs, a learning rate too high, saturated or dead neurons, overfitting, imbalanced classes. `gopher-learn train` prints its findings and the layers of the network. See [Training doctor](doctor.md).
+
+### Time series
+
+`Config.Series` adds features from the past of every record (lags, windows and differences of chosen columns, the target among them), per entity and only from earlier records; the model then predicts with a `History` or `PredictSeries`. See [Time series](time-series.md).
 
 ## Predict
 

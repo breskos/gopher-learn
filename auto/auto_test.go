@@ -81,6 +81,7 @@ func TestConfigErrors(t *testing.T) {
 		"limit":     {Target: "y", MaxSize: -1},
 		"folds":     {Target: "y", Folds: 1},
 		"learner":   {Target: "y", Learners: []model.Learner{7}},
+		"forest":    {Target: "y", Learners: []model.Learner{model.Forest}},
 		"missing":   {Target: "nothing"},
 		"inputs":    {Target: "y", Ignore: []string{"id", "a", "b", "color", "class"}},
 	} {

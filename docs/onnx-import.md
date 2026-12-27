@@ -22,6 +22,8 @@ The reader does not run arbitrary ONNX graphs. It understands one profile of tab
 
 ## Quick start
 
+[examples/onnx-import](../examples/onnx-import) is a complete program: it reads a model, compares it with the original, explains a prediction and saves it as JSON.
+
 ```go
 m, err := onnx.LoadModel("churn.onnx") // a model.Model
 if errors.Is(err, onnx.ErrUnsupported) {
@@ -38,10 +40,14 @@ On the command line, with a file of PyTorch that has the metadata of the [recipe
 $ gopher-learn import churn.onnx -out churn.json
 read churn.onnx: classification of churn into stay, churn (network 4-16-2)
 columns: age, calls, minutes, plan
+explain needs -background: the file holds no feature means or tree covers
 saved churn.json
 
 $ gopher-learn predict churn.json customers.csv
 $ gopher-learn serve churn.json -learn
+
+$ gopher-learn import churn.onnx -background customers.csv -out churn.json   # so that explain works
+$ gopher-learn explain churn.json customer.json
 ```
 
 The first line names the task, the target, the classes and the learner with its layer sizes or number of trees, and the scaling, calibration or threshold the model has. To try it without Python, export a gopher-learn model and read it back (the data is in [gopher-learn-data](https://github.com/breskos/gopher-learn-data)):
@@ -52,6 +58,7 @@ $ gopher-learn export pm.json -out pm.onnx
 $ gopher-learn import pm.onnx -out back.json
 read pm.onnx: classification of state into bearing_fault, imbalance, misalignment, normal (288 trees)
 columns: amp_1x_g, amp_2x_g, amp_bpfo_g, crest_factor, kurtosis, peak_g, rms_g, rpm, temperature_c
+explain needs -background: the file holds no feature means or tree covers
 saved back.json
 ```
 
@@ -120,19 +127,33 @@ The network is a classifier when its output layer has a softmax (one output per 
 
 ### Tree ensembles
 
-`TreeEnsembleRegressor` or `TreeEnsembleClassifier` of `ai.onnx.ml`, as scikit-learn (`GradientBoosting*`, `HistGradientBoosting*`, `RandomForestRegressor`), LightGBM and XGBoost (through onnxmltools) write them:
+`TreeEnsembleRegressor`, `TreeEnsembleClassifier` or `TreeEnsemble` of `ai.onnx.ml`, as scikit-learn (`GradientBoosting*`, `HistGradientBoosting*`, `RandomForestRegressor`), LightGBM and XGBoost (through onnxmltools) write them:
 
 | Attribute | Condition |
 | --- | --- |
 | `nodes_*` | one entry per node; tree ids and node ids are free (they need not start at 0 or be dense); every tree has one root, every other node one parent |
 | `nodes_modes` | `BRANCH_LEQ`, `BRANCH_LT`, `BRANCH_GTE`, `BRANCH_GT` and `LEAF`; `BRANCH_EQ`, `BRANCH_NEQ` and set membership are refused |
 | `nodes_values`, `nodes_values_as_tensor` | finite thresholds, float or double |
-| `nodes_missing_value_tracks_true`, `nodes_hitrates` | ignored: a gopher-learn model never passes a missing value to its trees (see [missing values](model.md#missing-values)) |
+| `nodes_missing_value_tracks_true` | read: the side of a missing value (NaN) per split (`gbdt.Tree.MissingLeft`); a model whose trees have one takes records with gaps (`model.Column.Gaps`), as XGBoost and LightGBM do |
+| `nodes_hitrates` | ignored |
 | `target_*` / `class_*` weights | on leaves only; a leaf may hold weights for several targets or classes |
 | `base_values`, `base_values_as_tensor` | none, or one per score |
 | `aggregate_function` (regressor) | `SUM` (boosting) or `AVERAGE` (random forest) |
 | `post_transform` | regressor: `NONE`, optionally followed by a `Sigmoid` node (one score) or a `Softmax` node (one score per class). Classifier: `LOGISTIC` with weights for class 0 only and two classes (binary boosting), or `SOFTMAX` (multi-class boosting, and two classes with weights for both) |
 | `n_targets` | 1 for a regression; one per class before a `Softmax` |
+
+**`TreeEnsemble`** of `ai.onnx.ml` opset 5, the operator that replaces both from ONNX 1.16 on, is read the same way: nodes and leaves in separate lists (`nodes_*`, `leaf_targetids`, `leaf_weights`), one root per tree (`tree_roots`), the modes, thresholds and weights as tensors.
+
+| Attribute | Condition |
+| --- | --- |
+| `nodes_modes` | 0 to 3 (`BRANCH_LEQ`, `BRANCH_LT`, `BRANCH_GTE`, `BRANCH_GT`); `BRANCH_EQ`, `BRANCH_NEQ` and `BRANCH_MEMBER` are refused |
+| `nodes_splits` | float or double tensor of finite thresholds |
+| `nodes_trueleafs`, `nodes_falseleafs` | whether a branch ends in a leaf; a node whose two branches end in the same leaf is that leaf (how a tree of one leaf is written) |
+| `tree_roots` | one node per tree; no node may belong to two trees |
+| `aggregate_function` | 1 `SUM` (default) or 0 `AVERAGE` |
+| `post_transform` | 0 `NONE`, 2 `LOGISTIC` for one score (a binary classifier) or 1 `SOFTMAX` for several (one per class); name the classes with the metadata entry `labels` |
+| `nodes_missing_value_tracks_true` | read, as for opset 3 |
+| `membership_values`, `nodes_hitrates` | ignored |
 
 The trees become a `gbdt.Model`: a binary classifier has one score whose sigmoid is the probability of the second class; with several classes, tree *i* adds to class *i* mod *k*. The reader copies a tree with weights for several classes once per class and pads with single leaves of 0. A two-class softmax becomes one score, the difference of the two classes. Thresholds are converted to the `x ≤ t` of gopher-learn without loss (see [precision](#precision)). The tree models have no node covers, so `Explain` reports `gbdt.ErrNoCover` (see [what you get](#what-you-get)).
 
@@ -174,7 +195,14 @@ A model read with `ReadModel` is a `model.Model` like one that gopher-learn trai
 
 - `Predict`, `Evaluate`, `persist.SaveModel` and `LoadModel`, `onnx.SaveModel` (an export of an imported model reads back the same), `gopher-learn predict`, `evaluate` and `serve`.
 - A network keeps learning, for example with `serve -learn`: in the test, a network in the form scikit-learn writes `MLPClassifier` goes from 50 % to 97.5 % accuracy on new data after it is imported.
-- **Explanations need data the file does not hold.** `Explain` compares with the mean of the training features (`Model.Means`) and walks the trees with the share of training records per node (`gbdt.Tree.Cover`). An ONNX file has neither, so `Explain` of an imported model fails with `model.ErrNoMeans` or `gbdt.ErrNoCover`. `Model.Importance` (permutation importance on records you give it) works.
+- **Explanations need a background of records.** `Explain` compares with the mean of the training features (`Model.Means`) and walks the trees with the share of training records per node (`gbdt.Tree.Cover`). An ONNX file has neither, so `Explain` of an imported model fails with `model.ErrNoMeans` or `gbdt.ErrNoCover` until `Model.SetBackground` computes both from records like the training data (the target is not needed); `gopher-learn import -background data.csv` does it on the command line. `Model.Importance` (permutation importance on records with targets) works without it.
+
+  ```go
+  m, _ := onnx.LoadModel("churn.onnx")
+  background, _ := model.ReadRecords(f) // a sample of the training data
+  _ = m.SetBackground(background)
+  e, _ := m.Explain(model.Record{"age": "41", "calls": "3", "minutes": "212.5", "plan": "2"})
+  ```
 - Columns are read as plain numbers. Formatted numbers, dates and text are not, because the file holds no information about them. Change `Model.Columns` after reading if the inputs arrive formatted (a `Decimal` and `Unit` for `€ 9,99`, for example).
 
 ## Exporting from Python
@@ -226,7 +254,7 @@ Trees need care at the thresholds. A runtime rounds a float input to float32 bef
 | one-vs-rest classifiers (`LOGISTIC` for more than two classes) | independent sigmoids normalized afterwards cannot be expressed as a softmax |
 | `LinearClassifier` with `post_transform` `NONE` (SVMs, `RidgeClassifier`) | raw scores, no probabilities |
 | text encoders (`OneHotEncoder`, `LabelEncoder`, `TfIdfVectorizer`, `StringNormalizer`), `Imputer` | gopher-learn reads raw text with its own encoders; encode or fill such columns before the model, or train the model in gopher-learn |
-| calibrators (`CalibratedClassifierCV`), `TreeEnsemble` of `ai.onnx.ml` opset 5 | not read yet |
+| calibrators (`CalibratedClassifierCV`) | not read yet |
 
 ## How the reader is tested
 
