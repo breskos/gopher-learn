@@ -16,5 +16,5 @@ keywords:
   - gradient-boosted trees
   - neural networks
   - onnx
-version: 0.15.1
-date-released: "2026-12-23"
+version: 0.20.0
+date-released: "2026-12-27"
