@@ -124,6 +124,56 @@ jobs:
       - name: Test in wasip1 (WASI of Node.js)
         run: GOOS=wasip1 GOARCH=wasm go test -short -exec="node --no-warnings $PWD/.github/wasi_exec.mjs" ./...
 
+  # Runs the tests of the examples and every example program once, the ones
+  # that need data files on gopher-learn-data, so that no example breaks
+  # unnoticed.
+  examples:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: breskos/gopher-learn-data
+          path: data
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - name: Tests of the examples
+        run: go test ./examples/...
+      - name: Run every example
+        shell: bash
+        run: |
+          data="$PWD/data"
+          out="$RUNNER_TEMP/examples"
+          mkdir -p "$out"
+          plain=(auto boosted-trees custom-loss dictionary evaluation float-reducer forecast online-generator online-service onnx-import trust)
+          covered=" ${plain[*]} http-handler sonar wine-quality online-sonar online-trees ngram embedded "
+          for d in examples/*/; do
+            n=$(basename "$d")
+            if [[ "$covered" != *" $n "* ]]; then
+              echo "::error::examples/$n is not run here; add it to this step"
+              exit 1
+            fi
+          done
+          run() {
+            echo "::group::$*"
+            (cd "examples/$1" && shift && timeout 10m go run . "$@") || { echo "::error::examples/$1 failed"; exit 1; }
+            echo "::endgroup::"
+          }
+          for e in "${plain[@]}"; do
+            run "$e"
+          done
+          run http-handler -demo -model "$out/payments.json"
+          run sonar -data "$data/sonar/data.csv" -out "$out/sonar.json"
+          run wine-quality -data "$data/wine-quality/winequality-red.csv" -out "$out/wine.json"
+          run online-sonar -data "$data/online-sonar/data.csv" -out "$out/online.json"
+          run online-trees -data "$data/synthetic/online"
+          run ngram -data "$data/ngram/data.phrase" -encoder "$out/encoder.json"
+      - name: Build the embedded example
+        run: go build ./examples/embedded/...
+
   # Exports every kind of model to ONNX and checks the files with the ONNX
   # checker and ONNX Runtime against the results of the Go models.
   onnx:

@@ -14,7 +14,7 @@ Issues labeled [`good first issue`](https://github.com/breskos/gopher-learn/labe
 - **Errors, not panics.** Library code returns errors and never calls `log.Fatal`, `os.Exit` or `panic` on bad input.
 - **Reproducible.** Anything random takes a seed or a `*rand.Rand`.
 - **Tested.** New code comes with tests. CI fails if total coverage drops below 90 %.
-- **Documented.** Exported identifiers have doc comments. User-visible changes go into [CHANGELOG.md](CHANGELOG.md) under "Unreleased".
+- **Documented.** Exported identifiers have doc comments. User-visible changes go into [CHANGELOG.md](CHANGELOG.md) under "Unreleased". `go test ./internal/doccheck` checks that the Go blocks, links, flags and field names of the documentation still match the code.
 
 ## Development
 
