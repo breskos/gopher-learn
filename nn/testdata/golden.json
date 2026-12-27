@@ -1,0 +1,16 @@
+{
+  "arm64": {
+    "large-linear": "2366f778931050cf45204fdaec9905aeec9f27eb9472ce25b73d4ba2bb84049f",
+    "large-relu-layernorm-softmax": "daf418deecb851abac7846f7074ecded1d52da7f3ac420a7e9221914f8d40b85",
+    "relu-softmax-dropout": "b0446fe9113e83232eb08738b494de29a5fbc934b5d294c714aeaf96cdfa18d2",
+    "small-sigmoid": "36188da2c3b24bde49f68e9db3f3065518d394b1012e6df8652c483d61a5e5c8",
+    "tanh-layernorm-linear": "41d0ad8a945d3a9d20a92336075b93c7912d5e13cbdd0c3e84996f8bca2864a5"
+  },
+  "wasm": {
+    "large-linear": "9fef0adcf33a9338b1ab7f4e340fc46b027358f92b7e82bc5acdd12e07e02d24",
+    "large-relu-layernorm-softmax": "896f6e4124c738ebec36ad15efbb2e255f44bd82ef0c082e29679bb3aaf225fd",
+    "relu-softmax-dropout": "ff1d0ecb9a77c779e1b5c61d3e48707c2e48254c0f61852e34714e557f105165",
+    "small-sigmoid": "5d9ed4da8d243da62b83f4f5985c30d41c2fd973d9c13e8a645e1af27a11d3c3",
+    "tanh-layernorm-linear": "32746263d43300e7f77355003b7ce7dc8a04ce6204232b6377fec5d9c4502bd1"
+  }
+}
