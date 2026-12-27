@@ -86,7 +86,8 @@ func (h hint) Unwrap() error { return h.err }
 // exactly; with more it samples 64 orders with a fixed seed, so the same
 // record gets the same explanation, and the contributions still add up.
 //
-// Only the point prediction is explained, not intervals.
+// Only the point prediction is explained, not intervals. Explain is safe
+// for concurrent use.
 func (m *Model) Explain(r Record) (*Explanation, error) {
 	p, err := m.Predict(r)
 	if err != nil {

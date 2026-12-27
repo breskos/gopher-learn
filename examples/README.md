@@ -12,6 +12,8 @@ Every example is a small program: `cd` into its folder and `go run .`. Most need
 | [evaluation](evaluation) | folds in time order against random folds on daily sales; class weights, calibrated scores and a threshold for at most 5 % false alarms on card payments with 3 % fraud | none | [Time order](../docs/auto.md#time-order) |
 | [boosted-trees](boosted-trees) | gradient-boosted trees against linear and logistic regression on spirals, imbalanced classes, Friedman #1 and unscaled features | none | [Gradient-boosted trees](../docs/gbdt.md) |
 | [trust](trust) | an 80 % prediction interval, the contribution of every column to a prediction, and an anomaly detector on a pump stream whose normal changes | none | [Explainability](../docs/explain.md), [anomalies](../docs/anomaly.md) |
+| [http-handler](http-handler) | a model in your own `net/http` service: load once, score JSON records, answer with the three columns that moved the risk most, errors as 422 | none | [Explainability](../docs/explain.md) |
+| [forecast](forecast) | daily sales one day and two weeks ahead with lags, a window and a difference of the target, a `History` as in a service, and a linear model for a growing level | none | [Time series](../docs/time-series.md) |
 | [custom-loss](custom-loss) | Huber and absolute error against outliers, one network for the bounds of an interval, a softmax policy that learns from clicks, gradients with respect to the inputs | none | [Custom losses and gradients](../docs/gradients.md) |
 
 ## Learning while it runs
