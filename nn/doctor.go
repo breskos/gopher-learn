@@ -26,6 +26,16 @@ func (n *Network) Summary() string {
 		if l.Norm {
 			extra = append(extra, "layer norm")
 		}
+		if b := l.Batch; b != nil {
+			where := "batch norm"
+			if b.Inputs {
+				where = "batch norm of inputs"
+			}
+			if b.RMax > 0 {
+				where = "batch renorm" + where[len("batch norm"):]
+			}
+			extra = append(extra, where)
+		}
 		_, _ = fmt.Fprintf(tw, "%d\t%d\t%d\t%s\t%d\t%s\n", i+1, l.Inputs, l.Outputs, l.Activation, p, strings.Join(extra, ", "))
 	}
 	_ = tw.Flush()
@@ -37,7 +47,8 @@ func (n *Network) Summary() string {
 }
 
 // Params returns the number of trained parameters: weights, biases and the
-// gains and shifts of layer norm.
+// gains and shifts of layer and batch normalization. The running statistics
+// of batch normalization are not trained and do not count.
 func (n *Network) Params() int {
 	total := 0
 	for _, l := range n.Layers {
@@ -46,7 +57,13 @@ func (n *Network) Params() int {
 	return total
 }
 
-func (l *Layer) params() int { return len(l.Weights) + len(l.Biases) + len(l.Gain) + len(l.Shift) }
+func (l *Layer) params() int {
+	p := len(l.Weights) + len(l.Biases) + len(l.Gain) + len(l.Shift)
+	if l.Batch != nil {
+		p += len(l.Batch.Gain) + len(l.Batch.Shift)
+	}
+	return p
+}
 
 func size(bytes int) string {
 	switch {

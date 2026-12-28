@@ -350,7 +350,7 @@ func TestSmallMatchesBatched(t *testing.T) {
 		for i := range n.Layers {
 			gw[i] = append(slices.Clone(s.gradW[i]), s.gradB[i]...)
 		}
-		n.forwardBatch(s, len(data.X), 1, nil)
+		n.forwardBatch(s, len(data.X), 1, nil, false)
 		lossBatch := n.outputDeltas(s, len(data.X), data.Y)
 		n.backwardBatch(s, len(data.X), 1, false)
 		if math.Abs(lossSmall-lossBatch) > 1e-12 {
@@ -363,5 +363,36 @@ func TestSmallMatchesBatched(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestFitBatchNorm checks that Fit never trains a batch of one sample with
+// batch normalization and restores its state with the best weights.
+func TestFitBatchNorm(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	var data, val Data
+	for k := range 41 { // 41 = 4·10 + 1: the last batch would hold one sample
+		x := []float64{rng.NormFloat64(), rng.NormFloat64()}
+		y := []float64{x[0] - x[1]}
+		if k < 33 {
+			data.X, data.Y = append(data.X, x), append(data.Y, y)
+		} else {
+			val.X, val.Y = append(val.X, x), append(val.Y, y)
+		}
+	}
+	data.X, data.Y = append(data.X, []float64{1, 1}), append(data.Y, []float64{0})
+	n, err := New(Config{Inputs: 2, Hidden: []int{8}, Outputs: 1, OutputActivation: Linear, BatchNorm: &BatchNorm{Inputs: true}, Rand: rand.New(rand.NewPCG(3, 3))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := Fit(context.Background(), n, data, val, FitConfig{Epochs: 30, BatchSize: 11, Patience: 3, Rand: rand.New(rand.NewPCG(4, 4))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(h.Epochs) == 0 || n.Layers[0].Batch.Steps == 0 {
+		t.Fatalf("no training: %+v", h)
+	}
+	if err := n.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }

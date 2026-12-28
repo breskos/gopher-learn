@@ -166,6 +166,9 @@ func Fit(ctx context.Context, n *Network, train, val Data, cfg FitConfig) (*Hist
 	if cfg.BatchSize <= 0 {
 		cfg.BatchSize = 32
 	}
+	if n.hasBatchNorm() && (cfg.BatchSize < 2 || train.Len() < 2) {
+		return nil, ErrBatchTooSmall
+	}
 	if cfg.LearningRate <= 0 {
 		cfg.LearningRate = 0.01
 	}
@@ -215,12 +218,18 @@ func Fit(ctx context.Context, n *Network, train, val Data, cfg FitConfig) (*Hist
 		var total float64
 		diverged := false
 		order := rng.Perm(train.Len())
+		bn := n.hasBatchNorm()
 		for i, idx := range order {
 			xs, ys = append(xs, train.X[idx]), append(ys, train.Y[idx])
 			if weights != nil {
 				ws = append(ws, weights[idx])
 			}
 			if len(xs) < cfg.BatchSize && i < len(order)-1 {
+				continue
+			}
+			if bn && len(xs) == cfg.BatchSize && i == len(order)-2 {
+				// batch normalization needs two samples: the last one
+				// joins this batch
 				continue
 			}
 			if err := ctx.Err(); err != nil {
@@ -295,6 +304,9 @@ func Fit(ctx context.Context, n *Network, train, val Data, cfg FitConfig) (*Hist
 			copy(n.Layers[i].Biases, l.Biases)
 			copy(n.Layers[i].Gain, l.Gain)
 			copy(n.Layers[i].Shift, l.Shift)
+			if l.Batch != nil {
+				*n.Layers[i].Batch = *l.Batch
+			}
 		}
 	}
 	return h, nil

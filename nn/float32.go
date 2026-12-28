@@ -40,13 +40,17 @@ type Layer32 struct {
 	Shift []float32
 }
 
-// Float32 returns an inference-only float32 copy of the network.
+// Float32 returns an inference-only float32 copy of the network. Batch
+// normalization is folded into the weights and biases: with the running
+// statistics it is an affine map per unit, so the copy computes the same
+// predictions up to rounding.
 func (n *Network) Float32() *Network32 {
 	c := &Network32{Layers: make([]*Layer32, len(n.Layers)), Labels: append([]string(nil), n.Labels...)}
 	for i, l := range n.Layers {
+		w, b := l.foldBatchNorm()
 		c.Layers[i] = &Layer32{
 			Inputs: l.Inputs, Outputs: l.Outputs, Activation: l.Activation,
-			Weights: toFloat32(l.Weights), Biases: toFloat32(l.Biases),
+			Weights: toFloat32(w), Biases: toFloat32(b),
 		}
 		if l.Norm {
 			c.Layers[i].Norm, c.Layers[i].Gain, c.Layers[i].Shift = true, toFloat32(l.Gain), toFloat32(l.Shift)

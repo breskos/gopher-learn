@@ -75,7 +75,7 @@ func TestGradientMatchesNumerical(t *testing.T) {
 			}
 			s := n.trainState(1)
 			copy(s.acts[0], x)
-			n.forwardBatch(s, 1, 1, nil)
+			n.forwardBatch(s, 1, 1, nil, false)
 			n.outputDeltas(s, 1, [][]float64{y})
 			n.backwardBatch(s, 1, 1, false)
 			const eps = 1e-6

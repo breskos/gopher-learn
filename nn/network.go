@@ -42,6 +42,9 @@ type Config struct {
 	// LayerNorm normalizes the inputs of every hidden activation per sample
 	// (layer normalization), which stabilizes training of deeper networks.
 	LayerNorm bool
+	// BatchNorm adds batch normalization (see [BatchNorm]); nil leaves it
+	// out. It cannot be combined with LayerNorm.
+	BatchNorm *BatchNorm
 	// Rand is the source for weight initialization. If nil, a randomly
 	// seeded source is used.
 	Rand *rand.Rand
@@ -84,6 +87,9 @@ type Layer struct {
 	Gain []float64 `json:"gain,omitempty"`
 	// Shift is added to the scaled values, one per neuron.
 	Shift []float64 `json:"shift,omitempty"`
+	// Batch is the batch normalization of the layer, nil without (see
+	// [BatchNorm]): of its inputs, or of its sums before the activation.
+	Batch *LayerBatchNorm `json:"batch_norm,omitempty"`
 }
 
 // Network is a feed-forward neural network.
@@ -124,6 +130,16 @@ func New(cfg Config) (*Network, error) {
 	if cfg.Dropout < 0 || cfg.Dropout >= 1 || math.IsNaN(cfg.Dropout) {
 		return nil, fmt.Errorf("nn: dropout must be in [0, 1), got %v", cfg.Dropout)
 	}
+	var bn BatchNorm
+	if cfg.BatchNorm != nil {
+		if cfg.LayerNorm {
+			return nil, errors.New("nn: LayerNorm and BatchNorm cannot be combined")
+		}
+		bn = cfg.BatchNorm.withDefaults()
+		if err := bn.validate(); err != nil {
+			return nil, err
+		}
+	}
 	rng := cfg.Rand
 	if rng == nil {
 		rng = rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))
@@ -140,6 +156,9 @@ func New(cfg Config) (*Network, error) {
 			act = cfg.OutputActivation
 		}
 		l := newLayer(sizes[i-1], sizes[i], act, cfg.Init, rng)
+		if cfg.BatchNorm != nil && (bn.Inputs || i < len(sizes)-1) {
+			l.Batch = newLayerBatchNorm(bn, l.batchSize0(bn.Inputs))
+		}
 		if i < len(sizes)-1 {
 			l.Dropout = cfg.Dropout
 			if cfg.LayerNorm {
@@ -215,6 +234,9 @@ func (n *Network) Validate() error {
 		case !l.Norm && (l.Gain != nil || l.Shift != nil):
 			return fmt.Errorf("nn: layer %d has normalization parameters without normalization", i)
 		}
+		if err := l.validateBatch(i, len(n.Layers)); err != nil {
+			return err
+		}
 	}
 	if len(n.Labels) > 0 && len(n.Labels) != n.OutputSize() {
 		return fmt.Errorf("nn: %d labels for %d outputs", len(n.Labels), n.OutputSize())
@@ -236,18 +258,22 @@ func (n *Network) Predict(x []float64) ([]float64, error) {
 	if len(x) != n.InputSize() {
 		return nil, fmt.Errorf("%w: input has %d values, network expects %d", ErrDimension, len(x), n.InputSize())
 	}
-	total := 0
+	total, scratch := 0, 0
 	for _, l := range n.Layers {
 		total += l.Outputs
+		if l.Batch != nil && l.Batch.Inputs {
+			scratch = max(scratch, l.Inputs)
+		}
 	}
-	if total <= smallPredict {
+	if total+scratch <= smallPredict {
 		// one allocation for all activations is cheaper than the pool
-		buf := make([]float64, total)
+		buf := make([]float64, total+scratch)
+		tmp, buf := buf[:scratch], buf[scratch:]
 		in := x
 		for _, l := range n.Layers {
 			out := buf[:l.Outputs:l.Outputs]
 			buf = buf[l.Outputs:]
-			l.forward(in, out)
+			l.forward(in, out, tmp)
 			in = out
 		}
 		return in, nil
@@ -271,16 +297,22 @@ const smallPredict = 64
 // the same time; create one per goroutine. If the shape of the network
 // changes, create a new Predictor.
 type Predictor struct {
-	n    *Network
-	acts [][]float64
+	n       *Network
+	acts    [][]float64
+	scratch []float64 // the normalized inputs of a layer with batch normalization of its inputs
 }
 
 // NewPredictor returns a Predictor for the network.
 func (n *Network) NewPredictor() *Predictor {
 	p := &Predictor{n: n, acts: make([][]float64, len(n.Layers))}
+	scratch := 0
 	for i, l := range n.Layers {
 		p.acts[i] = make([]float64, l.Outputs)
+		if l.Batch != nil && l.Batch.Inputs {
+			scratch = max(scratch, l.Inputs)
+		}
 	}
+	p.scratch = make([]float64, scratch)
 	return p
 }
 
@@ -289,7 +321,7 @@ func (p *Predictor) fits(n *Network) bool {
 		return false
 	}
 	for i, l := range n.Layers {
-		if len(p.acts[i]) != l.Outputs {
+		if len(p.acts[i]) != l.Outputs || l.Batch != nil && l.Batch.Inputs && len(p.scratch) < l.Inputs {
 			return false
 		}
 	}
@@ -308,7 +340,7 @@ func (p *Predictor) Predict(x []float64) ([]float64, error) {
 	}
 	in := x
 	for i, l := range n.Layers {
-		l.forward(in, p.acts[i])
+		l.forward(in, p.acts[i], p.scratch)
 		in = p.acts[i]
 	}
 	return in, nil
@@ -372,14 +404,22 @@ func (n *Network) Clone() *Network {
 		lc.Biases = append([]float64(nil), l.Biases...)
 		lc.Gain = slices.Clone(l.Gain)
 		lc.Shift = slices.Clone(l.Shift)
+		lc.Batch = l.Batch.clone()
 		c.Layers[i] = &lc
 	}
 	return c
 }
 
-func (l *Layer) forward(in, out []float64) {
+// forward computes the outputs of the layer for one sample. scratch holds
+// at least Inputs values if the layer normalizes its inputs.
+func (l *Layer) forward(in, out, scratch []float64) {
 	in = in[:l.Inputs]
 	out = out[:l.Outputs]
+	if l.Batch != nil && l.Batch.Inputs {
+		x := scratch[:l.Inputs]
+		l.Batch.infer(in, x)
+		in = x
+	}
 	for o := range out {
 		row := l.Weights[o*l.Inputs : (o+1)*l.Inputs]
 		if len(row) < 8 {
@@ -394,6 +434,9 @@ func (l *Layer) forward(in, out []float64) {
 	}
 	if l.Norm {
 		layerNorm(out, l.Gain, l.Shift, nil)
+	}
+	if l.Batch != nil && !l.Batch.Inputs {
+		l.Batch.infer(out, out)
 	}
 	l.Activation.apply(out, out)
 }

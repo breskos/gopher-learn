@@ -34,7 +34,7 @@ func TestLayerNormGradient(t *testing.T) {
 		s := n.trainState(2)
 		copy(s.acts[0], xs[0])
 		copy(s.acts[0][3:], xs[1])
-		n.forwardBatch(s, 2, 1, nil)
+		n.forwardBatch(s, 2, 1, nil, false)
 		n.outputDeltas(s, 2, ys)
 		n.backwardBatch(s, 2, 1, false)
 		check := func(name string, params, grads []float64) {
@@ -73,7 +73,7 @@ func TestDropout(t *testing.T) {
 	x := make([]float64, 50)
 	s := n.trainState(1)
 	copy(s.acts[0], x)
-	n.forwardBatch(s, 1, 1, rand.New(rand.NewPCG(1, 1)).Float64)
+	n.forwardBatch(s, 1, 1, rand.New(rand.NewPCG(1, 1)).Float64, true)
 	dropped := 0
 	for _, m := range s.masks[0][:200] {
 		switch m {
@@ -103,7 +103,7 @@ func TestDropoutGradient(t *testing.T) {
 	s := n.trainState(1)
 	copy(s.acts[0], x)
 	r := rand.New(rand.NewPCG(7, 7))
-	n.forwardBatch(s, 1, 1, r.Float64)
+	n.forwardBatch(s, 1, 1, r.Float64, true)
 	mask := slices.Clone(s.masks[0][:30])
 	n.outputDeltas(s, 1, [][]float64{y})
 	n.backwardBatch(s, 1, 1, true)
