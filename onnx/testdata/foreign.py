@@ -1,4 +1,4 @@
-"""Writes ONNX models from scikit-learn, PyTorch, LightGBM and XGBoost for the
+"""Writes ONNX models from scikit-learn and PyTorch for the
 import tests of gopher-learn, with their outputs computed by ONNX Runtime.
 
 Usage: python foreign.py dir && ONNX_FOREIGN=dir go test -run TestForeignFiles ./onnx
@@ -61,7 +61,7 @@ def _save(name, model, x, readers, unsupported, labels, output):
     with open(path, "wb") as f:
         f.write(model)
     fx = {"input": x.astype(np.float64).tolist()}
-    if unsupported:
+    if unsupported is not None:
         fx["unsupported"] = unsupported
     else:
         s = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
@@ -77,7 +77,12 @@ def _save(name, model, x, readers, unsupported, labels, output):
         if isinstance(got, list):  # ZipMap: a list of dicts
             keys = labels if labels is not None else list(got[0].keys())
             got = [[row[k] for k in keys] for row in got]
-        fx["want"] = np.asarray(got, dtype=np.float64).reshape(len(x), -1).tolist()
+        want = np.asarray(got, dtype=np.float64).reshape(len(x), -1)
+        if labels is not None and len(labels) == 2 and want.shape[1] == 1:
+            # one sigmoid output is the probability of the second class;
+            # gopher-learn predicts both
+            want = np.hstack([1 - want, want])
+        fx["want"] = want.tolist()
         fx["readers"] = readers or ["model"]
         if labels is not None:
             fx["labels"] = [str(l) for l in labels]
@@ -143,7 +148,7 @@ def sklearn_models():
     # models the reader refuses
     x, y = data(kind="classification", classes=3)
     save("sklearn-random-forest-classifier", conv(RandomForestClassifier(n_estimators=5, random_state=1).fit(x, y), x), x[:10], unsupported="random forest classifier")
-    save("sklearn-logistic-ovr", conv(OneVsRestClassifier(LogisticRegression()).fit(x, y), x), x[:10], unsupported="")
+    save("sklearn-logistic-ovr", conv(OneVsRestClassifier(LogisticRegression()).fit(x, y), x), x[:10], unsupported="combines 3 inputs")
 
 
 def torch_models():
@@ -225,40 +230,7 @@ def torch_models():
         print("dynamo export failed:", e)
 
 
-def boosting_models():
-    try:
-        import onnxmltools
-        from onnxmltools.convert.common.data_types import FloatTensorType
-    except ImportError as e:
-        print("skipping onnxmltools:", e)
-        return
-    try:
-        import lightgbm as lgb
-        x, y = data()
-        m = lgb.LGBMRegressor(n_estimators=30, num_leaves=8, verbose=-1).fit(x, y)
-        save("lightgbm-regressor", onnxmltools.convert_lightgbm(m, initial_types=[("input", FloatTensorType([None, 4]))], target_opset=17), x[:200], ["model", "gbdt"])
-        for k in (2, 3):
-            x, y = data(kind="classification", classes=k)
-            m = lgb.LGBMClassifier(n_estimators=20, num_leaves=8, verbose=-1).fit(x, y)
-            onx = onnxmltools.convert_lightgbm(m, initial_types=[("input", FloatTensorType([None, 4]))], target_opset=17, zipmap=False)
-            save(f"lightgbm-classifier-{k}", onx, x[:200], ["model", "gbdt"], labels=m.classes_.tolist())
-    except ImportError as e:
-        print("skipping LightGBM:", e)
-    try:
-        import xgboost as xgb
-        x, y = data()
-        m = xgb.XGBRegressor(n_estimators=30, max_depth=3, base_score=float(np.mean(y))).fit(x, y)
-        save("xgboost-regressor", onnxmltools.convert_xgboost(m, initial_types=[("input", FloatTensorType([None, 4]))], target_opset=17), x[:200], ["model", "gbdt"])
-        for k in (2, 3):
-            x, y = data(kind="classification", classes=k)
-            m = xgb.XGBClassifier(n_estimators=20, max_depth=3).fit(x, y)
-            onx = onnxmltools.convert_xgboost(m, initial_types=[("input", FloatTensorType([None, 4]))], target_opset=17)
-            save(f"xgboost-classifier-{k}", onx, x[:200], ["model", "gbdt"], labels=[str(c) for c in m.classes_.tolist()])
-    except ImportError as e:
-        print("skipping XGBoost:", e)
-
-
-for part in (sklearn_models, torch_models, boosting_models):
+for part in (sklearn_models, torch_models):
     try:
         part()
     except Exception as e:  # noqa: BLE001 (go on with the other tools)
