@@ -1,9 +1,11 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
-## [0.21.0] Unreleased
+## [0.21.0] 2026-12-28
 
 Network building blocks for reinforcement learning, as [gopher-reward](https://github.com/breskos/gopher-reward) needs them for CrossQ: gradients of the whole batch, batch normalization and batch renormalization, gradients per sample, and a faster pool of workers. Networks without the new options compute the same bits as in v0.20.0. TinyGo, the browser playground and the notebooks move to v0.22.0.
+
+No breaking API changes: everything is added. Models saved by earlier versions load and predict as before, and every file without batch normalization is still written in format version 2.
 
 ### Added
 - **Gradients of the whole batch:** `nn.BatchGradient` sees the outputs of every sample of a batch at once, so the target of one row can come from another row, as in CrossQ, where the critic computes (s, a) and (s', a') in one batch. `Network.TrainBatchGradients` trains with it, `Network.BatchInputGradients` returns the gradients of the inputs. A row whose gradient stays zero gets no gradient of its own (a stop-gradient). Computed row by row, both give the same bits as `TrainBatchGradient` and `InputGradients`.
