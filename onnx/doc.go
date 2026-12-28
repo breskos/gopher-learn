@@ -17,7 +17,7 @@ In Python:
 
 	Function          Model                                         Operators
 	Model             model.Model with numeric columns, any learner  Sub, Mul, Gemm, activations / TreeEnsembleRegressor
-	Network           nn.Network                                    Gemm, Sigmoid, Tanh, Relu, Softmax, LayerNormalization
+	Network           nn.Network                                    Gemm, Sigmoid, Tanh, Relu, Softmax, LayerNormalization, BatchNormalization
 	GBDT              gbdt.Model                                    TreeEnsembleRegressor, Sigmoid or Softmax
 	Regression        linear.Regression                             Gemm
 	Logistic          linear.Logistic                               Gemm, Softmax
@@ -98,7 +98,9 @@ XGBoost, is in docs/onnx-import.md of the repository. In short:
     sigmoid output.
   - Learners: dense layers (Gemm or MatMul with Add, then optional
     BatchNormalization and LayerNormalization with epsilon 1e-5, then
-    Relu, Tanh, Sigmoid or a final Softmax); TreeEnsembleRegressor (SUM or
+    Relu, Tanh, Sigmoid or a final Softmax; a BatchNormalization after an
+    activation normalizes the inputs of the next layer and is folded into
+    it); TreeEnsembleRegressor (SUM or
     AVERAGE, then optional Sigmoid or Softmax) and TreeEnsembleClassifier
     (LOGISTIC for two classes, SOFTMAX) with the comparisons BRANCH_LEQ,
     BRANCH_LT, BRANCH_GTE and BRANCH_GT; LinearRegressor and

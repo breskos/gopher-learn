@@ -50,6 +50,10 @@ type pipeline struct {
 	// pre maps the input before the learner: x' = preA ⊙ x + preC. Nil
 	// without scaling.
 	preA, preC []float64
+	// midA and midC map the outputs of the last layer, after its
+	// activation, before the next layer: a batch normalization of the
+	// inputs of that layer, folded into its weights. Nil without.
+	midA, midC []float64
 
 	kind   learnerKind
 	layers []*layer
@@ -97,6 +101,9 @@ func (g *graphReader) readPipeline() (*pipeline, error) {
 		if err != nil {
 			return nil, err
 		}
+	}
+	if p.midA != nil {
+		return nil, unsupported("batch normalization after the activation of the last layer; it must be followed by a layer or follow Gemm or MatMul directly")
 	}
 	if p.kind == kindNone {
 		return nil, unsupported("the path %s has no learner: gopher-learn reads Gemm or MatMul layers, TreeEnsembleRegressor, TreeEnsembleClassifier, TreeEnsemble, LinearRegressor and LinearClassifier", g.describeOps())
@@ -427,6 +434,17 @@ func (p *pipeline) dense(s step, i int) error {
 		} else if nl.in != l.out {
 			return unsupported("%s expects %d inputs, the previous layer has %d outputs", s, nl.in, l.out)
 		}
+		if p.midA != nil {
+			// W·(a ⊙ x + c) + b = (W·diag(a))·x + (W·c + b)
+			for r := range nl.out {
+				row := nl.w[r*nl.in : (r+1)*nl.in]
+				for k := range row {
+					nl.b[r] += row[k] * p.midC[k]
+					row[k] *= p.midA[k]
+				}
+			}
+			nl.bias, p.midA, p.midC = true, nil, nil
+		}
 		p.layers = append(p.layers, nl)
 		p.outputs = nl.out
 		return nil
@@ -457,12 +475,23 @@ func (p *pipeline) dense(s step, i int) error {
 		}
 		return unsupported("%s after an activation or normalization; gopher-learn layers are Gemm, LayerNormalization, activation", s)
 	case "BatchNormalization":
-		if l.hasAct || l.norm {
-			return unsupported("%s after an activation; batch normalization must follow Gemm or MatMul directly", s)
-		}
 		a, c, err := p.batchNorm(s)
 		if err != nil {
 			return err
+		}
+		if l.hasAct || l.norm || p.midA != nil {
+			// the inputs of the next layer, as nn.BatchNorm.Inputs exports
+			if len(a) != l.out {
+				return unsupported("%s normalizes %d values, the layer has %d outputs", s, len(a), l.out)
+			}
+			if p.midA == nil {
+				p.midA, p.midC = a, c
+				return nil
+			}
+			for r := range a {
+				p.midA[r], p.midC[r] = a[r]*p.midA[r], a[r]*p.midC[r]+c[r]
+			}
+			return nil
 		}
 		if len(a) != l.out {
 			return unsupported("%s normalizes %d values, the layer has %d outputs", s, len(a), l.out)

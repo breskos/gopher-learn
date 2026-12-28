@@ -83,7 +83,7 @@ The [`onnx`](../onnx) package exports every kind of predictive model, with no de
 | Function | Model | ONNX operators |
 | --- | --- | --- |
 | `onnx.Model` | `model.Model` with numeric columns (network, trees, linear or logistic regression, including the input and target scaling) | Sub, Mul, Gemm, activations, Softmax / TreeEnsembleRegressor, Add |
-| `onnx.Network` | `nn.Network` | Gemm, Sigmoid, Tanh, Relu, Softmax, LayerNormalization |
+| `onnx.Network` | `nn.Network` | Gemm, Sigmoid, Tanh, Relu, Softmax, LayerNormalization, BatchNormalization (inference mode, with the running statistics) |
 | `onnx.GBDT` | `gbdt.Model` | TreeEnsembleRegressor (`ai.onnx.ml`), Sigmoid or Softmax |
 | `onnx.Regression`, `onnx.Logistic` | linear models | Gemm, Softmax |
 

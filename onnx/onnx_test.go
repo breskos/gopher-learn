@@ -105,6 +105,8 @@ func cases(t testing.TB) []exported {
 		{"network-softmax", nn.Config{Inputs: 4, Hidden: []int{8, 6}, Labels: []string{"x", "y", "z"}, HiddenActivation: nn.Tanh, OutputActivation: nn.Softmax}, true},
 		{"network-relu-norm", nn.Config{Inputs: 4, Hidden: []int{16}, Outputs: 2, HiddenActivation: nn.ReLU, OutputActivation: nn.Sigmoid, LayerNorm: true}, false},
 		{"network-linear", nn.Config{Inputs: 4, Hidden: []int{5}, Outputs: 1, HiddenActivation: nn.Sigmoid, OutputActivation: nn.Linear}, false},
+		{"network-batchnorm", nn.Config{Inputs: 4, Hidden: []int{12, 6}, Outputs: 1, HiddenActivation: nn.Tanh, OutputActivation: nn.Linear, BatchNorm: &nn.BatchNorm{Momentum: 0.5}}, false},
+		{"network-batchnorm-inputs", nn.Config{Inputs: 4, Hidden: []int{12, 6}, Labels: []string{"x", "y", "z"}, HiddenActivation: nn.ReLU, OutputActivation: nn.Softmax, BatchNorm: &nn.BatchNorm{Inputs: true, Momentum: 0.5, RMax: 3, DMax: 5}}, true},
 	} {
 		c.cfg.Rand = rand.New(rand.NewPCG(1, 1))
 		net, err := nn.New(c.cfg)

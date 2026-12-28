@@ -21,6 +21,7 @@ import (
 func FuzzRead(f *testing.F) {
 	MaxDocumentSize = 1 << 20
 	n, _ := nn.New(nn.Config{Inputs: 2, Hidden: []int{2}, Labels: []string{"a", "b"}})
+	bn, _ := nn.New(nn.Config{Inputs: 2, Hidden: []int{3}, Outputs: 1, BatchNorm: &nn.BatchNorm{Inputs: true, RMax: 3, DMax: 5, Warmup: 2}})
 	set := learn.NewSet(nn.Classification)
 	_ = set.AddClass("a")
 	_ = set.AddClass("b")
@@ -67,6 +68,7 @@ func FuzzRead(f *testing.F) {
 		func(b *bytes.Buffer) error { return WriteModel(b, &im) },
 		func(b *bytes.Buffer) error { return WriteModel(b, &pm) },
 		func(b *bytes.Buffer) error { return WriteNetwork(b, n) },
+		func(b *bytes.Buffer) error { return WriteNetwork(b, bn) },
 		func(b *bytes.Buffer) error { return WriteSet(b, set) },
 		func(b *bytes.Buffer) error { return WriteOnline(b, o) },
 		func(b *bytes.Buffer) error { return WriteEncoder(b, enc) },
@@ -110,7 +112,14 @@ func FuzzRead(f *testing.F) {
 	f.Fuzz(func(t *testing.T, doc []byte) {
 		r := func() *bytes.Reader { return bytes.NewReader(doc) }
 		if n, err := ReadNetwork(r()); err == nil {
-			_, _ = n.Predict(make([]float64, n.InputSize()))
+			x := make([]float64, n.InputSize())
+			_, _ = n.Predict(x)
+			if n.InputSize() < 1000 && n.OutputSize() < 1000 && n.Params() < 100_000 {
+				xs, ys := [][]float64{x, x}, [][]float64{make([]float64, n.OutputSize()), make([]float64, n.OutputSize())}
+				_, _ = n.TrainBatch(xs, ys, 0.01)
+				_, _, _ = n.BatchInputGradients(xs, func(_, _ [][]float64) float64 { return 0 }, nn.BatchStatistics)
+				_ = n.Float32()
+			}
 		}
 		if s, err := ReadSet(r()); err == nil && s.Len() > 0 {
 			d := s.Data()
