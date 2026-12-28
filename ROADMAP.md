@@ -31,7 +31,7 @@ Until v1.0.0 minor versions may change the API; every breaking change is listed 
 | v0.18.0 | Time series features and performance | released in v0.20.0 |
 | v0.19.0 | WebAssembly and TinyGo | WebAssembly released in v0.20.0; TinyGo moved to v0.22.0 |
 | v0.20.0 | Developer experience | released (2026-12-27), with v0.15.2 to v0.19.0; playground and notebooks moved to v0.22.0 |
-| v0.21.0 | Network building blocks for reinforcement learning | in progress |
+| v0.21.0 | Network building blocks for reinforcement learning | released (2026-12-28) |
 | v0.22.0 | TinyGo, playground and notebooks | planned |
 | v1.0.0 | Stable API | planned |
 
