@@ -1,10 +1,16 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.21.1] 2026-12-28
+
+A Hoeffding tree or forest saves in every state, the CI job that reads the models of scikit-learn and PyTorch runs green, and the library packages are covered to 98.1 %. No API changes.
 
 ### Fixed
 - **A Hoeffding tree or forest saves in every state:** right after a split, the new leaves hold histograms that have seen no value yet, with a minimum of +Inf and a maximum of -Inf, which JSON cannot hold, so saving failed with `json: unsupported value: +Inf`. Such a histogram now leaves out `min` and `max`, and reading restores them. Every other file is written as before, and files of earlier versions read as before.
+- **The CI job `onnx-import` runs green:** the one-vs-rest model is expected to be refused again, and the expected values of a network with one sigmoid output hold the probabilities of both classes, as the reader predicts them. LightGBM and XGBoost are no longer exported there: onnxmltools does not support the opset of the newest ONNX, and their files use the same tree operators as scikit-learn.
+
+### Tests
+- The library packages are covered to 98.1 % (from 96.6 %): broken models and files, invalid configurations, ONNX graphs the reader refuses, failing writers and the edge cases of the parsers. What stays uncovered is mostly an error passed on after the same input was already validated.
 
 ## [0.21.0] 2026-12-28
 
