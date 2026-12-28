@@ -11,9 +11,9 @@ import (
 	"testing"
 )
 
-// TestForeignFiles reads models that scikit-learn, PyTorch, LightGBM and
-// XGBoost wrote (testdata/foreign, made by testdata/foreign.py) and
-// compares the predictions with those of ONNX Runtime. ONNX_FOREIGN names
+// TestForeignFiles reads models that scikit-learn and PyTorch wrote
+// (testdata/foreign, made by testdata/foreign.py) and compares the
+// predictions with those of ONNX Runtime. ONNX_FOREIGN names
 // another folder, such as one that CI fills with the newest versions of the
 // libraries.
 func TestForeignFiles(t *testing.T) {

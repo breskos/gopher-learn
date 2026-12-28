@@ -261,10 +261,10 @@ Trees need care at the thresholds. A runtime rounds a float input to float32 bef
 
 - **Round trips:** every model the exporters write (25 kinds, with calibration and thresholds) reads back and predicts what the original predicts. 60 random networks and 12 tree models read back with every weight, threshold and leaf equal to their float32 values.
 - **Graphs as other tools write them:** raw data, `Constant` nodes, a transposed weight, double tensors and float16 weights, `BatchNormalization`, `LayerNormalization`, `MatMul` with `Add`, `ZipMap`, `Normalizer`, IR version 3 with initializers as inputs, trees with free ids, every comparison and both aggregations. A reference computation of the ONNX operators, written independently of the reader, gives the expected values; the largest relative difference is 1e-11.
-- **Files of the real tools:** [testdata/foreign.py](../onnx/testdata/foreign.py) exports models of scikit-learn, PyTorch (both exporters), LightGBM and XGBoost in their newest versions and computes their outputs with ONNX Runtime; `TestForeignFiles` reads every file and compares the predictions with those of ONNX Runtime (relative difference at most 10⁻⁴, the float32 rounding of the runtime). The CI job `onnx-import` runs both on every change, and lists the models the reader refuses on purpose (a random forest classifier, a one-vs-rest logistic regression). To run it yourself:
+- **Files of the real tools:** [testdata/foreign.py](../onnx/testdata/foreign.py) exports models of scikit-learn and PyTorch (both exporters) in their newest versions and computes their outputs with ONNX Runtime; `TestForeignFiles` reads every file and compares the predictions with those of ONNX Runtime (relative difference at most 10⁻⁴, the float32 rounding of the runtime). The CI job `onnx-import` runs both on every change, and lists the models the reader refuses on purpose (a random forest classifier, a one-vs-rest logistic regression). LightGBM and XGBoost are not part of it: onnxmltools, their converter, does not support the newest ONNX versions; their files use the same tree operators as scikit-learn, which the job reads. To run it yourself:
 
   ```
-  pip install onnx onnxruntime numpy scikit-learn skl2onnx torch onnxscript lightgbm xgboost onnxmltools
+  pip install onnx onnxruntime numpy scikit-learn skl2onnx torch onnxscript
   python onnx/testdata/foreign.py /tmp/foreign
   ONNX_FOREIGN=/tmp/foreign go test -v -run TestForeignFiles ./onnx/
   ```
