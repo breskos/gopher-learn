@@ -1,6 +1,11 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **A Hoeffding tree or forest saves in every state:** right after a split, the new leaves hold histograms that have seen no value yet, with a minimum of +Inf and a maximum of -Inf, which JSON cannot hold, so saving failed with `json: unsupported value: +Inf`. Such a histogram now leaves out `min` and `max`, and reading restores them. Every other file is written as before, and files of earlier versions read as before.
+
 ## [0.21.0] 2026-12-28
 
 Network building blocks for reinforcement learning, as [gopher-reward](https://github.com/breskos/gopher-reward) needs them for CrossQ: gradients of the whole batch, batch normalization and batch renormalization, gradients per sample, and a faster pool of workers. Networks without the new options compute the same bits as in v0.20.0. TinyGo, the browser playground and the notebooks move to v0.22.0.

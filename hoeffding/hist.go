@@ -1,6 +1,7 @@
 package hoeffding
 
 import (
+	"encoding/json"
 	"math"
 	"slices"
 	"sort"
@@ -16,9 +17,11 @@ type Hist struct {
 	Edges   []float64 `json:"edges"`
 	// Discrete is set when the edges lie between the few distinct values a
 	// feature had, so every value has its own bin.
-	Discrete bool    `json:"discrete,omitempty"`
-	Min      float64 `json:"min"`
-	Max      float64 `json:"max"`
+	Discrete bool `json:"discrete,omitempty"`
+	// Min and Max are the smallest and largest value seen, +Inf and -Inf
+	// before the first; a file leaves them out then.
+	Min float64 `json:"min"`
+	Max float64 `json:"max"`
 	// Counts holds stride numbers per bin: the weight of every class, or
 	// weight, sum and sum of squares of the target.
 	Counts []float64 `json:"counts"`
@@ -33,6 +36,39 @@ func newHist(feature int, edges []float64, discrete bool, stride, classes int) *
 		h.Totals = make([]float64, classes)
 	}
 	return h
+}
+
+type histJSON Hist
+
+// MarshalJSON leaves out Min and Max of a histogram that has seen no value:
+// JSON has no infinities.
+func (h *Hist) MarshalJSON() ([]byte, error) {
+	v := struct {
+		*histJSON
+		Min *float64 `json:"min,omitempty"`
+		Max *float64 `json:"max,omitempty"`
+	}{histJSON: (*histJSON)(h)}
+	if h.Min <= h.Max {
+		v.Min, v.Max = &h.Min, &h.Max
+	}
+	return json.Marshal(v)
+}
+
+// UnmarshalJSON reads a histogram; without Min and Max it has seen no value.
+func (h *Hist) UnmarshalJSON(b []byte) error {
+	v := struct {
+		*histJSON
+		Min *float64 `json:"min"`
+		Max *float64 `json:"max"`
+	}{histJSON: (*histJSON)(h)}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	h.Min, h.Max = math.Inf(1), math.Inf(-1)
+	if v.Min != nil && v.Max != nil {
+		h.Min, h.Max = *v.Min, *v.Max
+	}
+	return nil
 }
 
 func (h *Hist) bins() int { return len(h.Edges) + 1 }
