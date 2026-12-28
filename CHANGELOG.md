@@ -1,6 +1,11 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
+## [0.21.0] Unreleased
+
+### Changed
+- **Faster parallel training in `nn`:** the goroutines that compute large layers are started once and shared by all networks instead of being started for every layer of every update. An update with several workers allocates nothing now (before: 72 allocations for a network of 8 × 64 × 64 × 4 on a batch of 32, 156 for 23 × 256 × 256 × 1 on 256), and the calling goroutine computes chunks itself, so a busy machine never leaves a chunk waiting for a worker. The results are the same bit for bit as before, for every number of workers; `TestGolden` checks it against v0.20.0, which computes as v0.15.0.
+
 ## [0.20.0] 2026-12-27
 
 The work planned as v0.15.2 to v0.20.0 of the [roadmap](ROADMAP.md), released together: online trees (`hoeffding`, `model.Forest`, [docs/online-trees.md](docs/online-trees.md)), gradient-boosted trees with monotone constraints, missing values and categorical splits ([docs/gbdt.md](docs/gbdt.md)), time series features and forecasts ([docs/time-series.md](docs/time-series.md)), gopher-learn in WebAssembly ([docs/wasm.md](docs/wasm.md)), and tools to explore and understand models: the training doctor, the HTML report, the stream simulator, `datasets`, `try` and the [tour](docs/tour.md). There are no tags v0.15.2 to v0.19.0. TinyGo, the browser playground and the notebooks moved to v0.21.0.

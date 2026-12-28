@@ -108,7 +108,8 @@ func (n *Network) InputGradients(xs [][]float64, grad Gradient) ([][]float64, fl
 		// the inputs have no activation: their gradient is Wᵀ·delta
 		x, delta, dx := s.acts[0][:b*in], s.deltas[0][:b*first.Outputs], flat[lo*in:hi*in]
 		if w := split(b, 0, b*in*first.Outputs); w > 1 {
-			parallel(b, w, func(lo, hi int) { backRows(first, Linear, x, delta, dx, nil, lo, hi) })
+			s.job = job{kind: jobBack, l: first, act: Linear, in: x, delta: delta, prev: dx}
+			runParallel(&s.job, &s.par, b, w)
 		} else {
 			backRows(first, Linear, x, delta, dx, nil, 0, b)
 		}
@@ -142,7 +143,8 @@ func (n *Network) backwardInputs(s *trainState, b int) {
 		in, delta, prev := s.acts[i][:b*l.Inputs], s.deltas[i][:b*l.Outputs], s.deltas[i-1][:b*l.Inputs]
 		prevAct := n.Layers[i-1].Activation
 		if w := split(b, 0, b*l.Inputs*l.Outputs); w > 1 {
-			parallel(b, w, func(lo, hi int) { backRows(l, prevAct, in, delta, prev, nil, lo, hi) })
+			s.job = job{kind: jobBack, l: l, act: prevAct, in: in, delta: delta, prev: prev}
+			runParallel(&s.job, &s.par, b, w)
 		} else {
 			backRows(l, prevAct, in, delta, prev, nil, 0, b)
 		}
