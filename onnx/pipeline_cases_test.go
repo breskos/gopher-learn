@@ -215,6 +215,11 @@ func TestReadPipelineRefusals(t *testing.T) {
 			g.output("value", typeFloat, 4)
 			return g.bytes()
 		}()},
+		{"batch norm width after an activation", "normalizes 3 values, the layer has 4 outputs", network(func(g *fgraph, x string) string {
+			h := g.op("Relu", []string{gemm(g, x, 4)})
+			three := four[:3]
+			return g.op("BatchNormalization", []string{h, g.init("s", []int64{3}, three), g.init("b", []int64{3}, three), g.init("m", []int64{3}, three), g.init("v", []int64{3}, three)})
+		})},
 		{"hidden softmax", "softmax is only allowed on the output layer", network(func(g *fgraph, x string) string {
 			return g.op("Softmax", []string{gemm(g, x, 4)}, ai("axis", 1))
 		})},
@@ -280,5 +285,36 @@ func TestReadAfterTrees(t *testing.T) {
 				t.Fatalf("got %v, want %q", err, c.want)
 			}
 		})
+	}
+}
+
+// TestReadBatchNormBetweenLayers reads two BatchNormalization nodes after an
+// activation, which both fold into the next layer, and checks the result
+// against the computation by hand.
+func TestReadBatchNormBetweenLayers(t *testing.T) {
+	g := newFGraph()
+	g.input("input", typeFloat, 2)
+	z := g.op("Gemm", []string{"input", g.init("w", []int64{2, 2}, []float64{1, -1, 0.5, 2}), g.init("b", []int64{2}, []float64{0.1, -0.2})}, ai("transB", 1))
+	h := g.op("Tanh", []string{z})
+	bn := func(x string, s, b, m, v []float64) string {
+		return g.op("BatchNormalization", []string{x, g.init("s", []int64{2}, s), g.init("b", []int64{2}, b), g.init("m", []int64{2}, m), g.init("v", []int64{2}, v)})
+	}
+	h = bn(h, []float64{2, 0.5}, []float64{0.25, -1}, []float64{0.1, -0.3}, []float64{0.5, 2})
+	h = bn(h, []float64{1.5, 1}, []float64{0, 0.5}, []float64{0.2, 0}, []float64{1, 0.25})
+	g.nodes = append(g.nodes, node{op: "Gemm", inputs: []string{h, g.init("w2", []int64{1, 2}, []float64{0.75, -0.5}), g.init("b2", []int64{1}, []float64{0.3})}, outputs: []string{"value"}, attrs: []attr{ai("transB", 1)}})
+	g.output("value", typeFloat, 1)
+	predict, _, err := readAs("network", g.bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	norm := func(x, s, b, m, v float64) float64 { return s*(x-m)/math.Sqrt(v+1e-5) + b }
+	x := []float64{0.4, -0.7}
+	h0 := math.Tanh(x[0] - x[1] + 0.1)
+	h1 := math.Tanh(0.5*x[0] + 2*x[1] - 0.2)
+	h0 = norm(norm(h0, 2, 0.25, 0.1, 0.5), 1.5, 0, 0.2, 1)
+	h1 = norm(norm(h1, 0.5, -1, -0.3, 2), 1, 0.5, 0, 0.25)
+	want := 0.75*h0 - 0.5*h1 + 0.3
+	if got := predict(t, x); math.Abs(got[0]-want) > 1e-5 {
+		t.Fatalf("got %v, want %v", got[0], want)
 	}
 }

@@ -14,7 +14,7 @@ gopher-learn runs on small devices: single-board computers, industrial gateways,
 | Memory while predicting | the model plus one activation buffer per layer; no allocations per prediction |
 | Model loading | 1.4 µs for an 867-parameter model, 8.7 µs for 6,302 parameters (Apple M1) |
 
-TinyGo is not supported yet: it is planned for v0.21 ([roadmap](../ROADMAP.md#v0210--tinygo-playground-and-notebooks)). The standard compiler builds for WebAssembly already ([WebAssembly](wasm.md)).
+TinyGo is not supported yet: it is planned for v0.22 ([roadmap](../ROADMAP.md#v0220--tinygo-playground-and-notebooks)). The standard compiler builds for WebAssembly already ([WebAssembly](wasm.md)).
 
 ## The workflow
 

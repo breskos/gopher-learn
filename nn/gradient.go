@@ -327,3 +327,61 @@ func blend(p, q []float64, tau float64) {
 		}
 	}
 }
+
+// ParameterGradient returns the gradient of the loss of one sample with
+// respect to every trained parameter of the network, as one flat vector
+// of [Network.Params] values. grad gives the loss and its gradient at the
+// logits, as for [Network.TrainBatchGradient]; it is called with k = 0.
+//
+// The order is stable: layer by layer from the input, the weights of the
+// layer (row by row: all inputs of the first neuron, then of the second,
+// as in [Layer.Weights]), its biases, the gain and shift of layer
+// normalization and the gain and shift of batch normalization, each only
+// if the layer has it.
+//
+// The network does not change. Dropout is off, and batch normalization uses
+// the running statistics, as in a prediction. The result is written into
+// dst if it holds enough values, so the call allocates nothing then;
+// otherwise a new slice is returned. Uses for a gradient per sample are
+// Fisher information, influence functions, the norms of single gradients
+// and the natural gradient. ParameterGradient uses the training buffers of
+// the network: it must not run at the same time as training, Loss or
+// InputGradients on the same network.
+func (n *Network) ParameterGradient(x []float64, grad Gradient, dst []float64) ([]float64, error) {
+	if grad == nil {
+		return nil, errors.New("nn: no gradient")
+	}
+	in := n.InputSize()
+	if len(x) != in {
+		return nil, fmt.Errorf("%w: input has %d values, network expects %d", ErrDimension, len(x), in)
+	}
+	total := n.Params()
+	if cap(dst) < total {
+		dst = make([]float64, total)
+	}
+	dst = dst[:total]
+	s := n.trainState(1)
+	copy(s.acts[0], x)
+	n.forwardBatch(s, 1, 0, nil, false)
+	n.outputGradient(s, 1, grad)
+	n.backwardBatch(s, 1, 0, false)
+	at := 0
+	for i, l := range n.Layers {
+		at += copy(dst[at:], s.gradW[i][:len(l.Weights)])
+		at += copy(dst[at:], s.gradB[i][:len(l.Biases)])
+		if l.Norm {
+			at += copy(dst[at:], s.gradGain[i][:len(l.Gain)])
+			at += copy(dst[at:], s.gradShift[i][:len(l.Shift)])
+		}
+		if bb := s.bn[i]; bb != nil {
+			at += copy(dst[at:], bb.gradGain)
+			at += copy(dst[at:], bb.gradShift)
+		}
+	}
+	for _, g := range dst {
+		if math.IsNaN(g) || math.IsInf(g, 0) {
+			return dst, ErrNonFinite
+		}
+	}
+	return dst, nil
+}

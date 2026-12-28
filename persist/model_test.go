@@ -220,6 +220,27 @@ func TestBatchNormVersion(t *testing.T) {
 	if _, err := ReadNetwork(strings.NewReader(old)); !errors.Is(err, ErrFormat) {
 		t.Errorf("batch norm in version 2: %v", err)
 	}
+	set := learn.NewSet(nn.Regression)
+	for _, write := range []func(*bytes.Buffer) error{
+		func(b *bytes.Buffer) error { return WriteOnline(b, &online.Online{Network: bn, Data: set}) },
+		func(b *bytes.Buffer) error { return WriteModel(b, &model.Model{Network: bn}) },
+	} {
+		buf.Reset()
+		if err := write(&buf); err != nil {
+			t.Fatal(err)
+		}
+		old := strings.Replace(buf.String(), `"version":3`, `"version":2`, 1)
+		_, errOnline := ReadOnline(strings.NewReader(old))
+		_, errModel := ReadModel(strings.NewReader(old))
+		if !errors.Is(errOnline, ErrFormat) && !errors.Is(errModel, ErrFormat) {
+			t.Errorf("batch norm in version 2: %v, %v", errOnline, errModel)
+		}
+		for _, err := range []error{errOnline, errModel} {
+			if errors.Is(err, ErrFormat) && !strings.Contains(err.Error(), "batch normalization") && !strings.Contains(err.Error(), "kind") {
+				t.Errorf("unexpected error %v", err)
+			}
+		}
+	}
 
 	f, err := os.Open("testdata/network-v3-batchnorm.json")
 	if err != nil {

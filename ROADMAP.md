@@ -29,9 +29,10 @@ Until v1.0.0 minor versions may change the API; every breaking change is listed 
 | v0.16.0 | Online trees | released in v0.20.0 |
 | v0.17.0 | Trees with constraints, gaps and categories | released in v0.20.0 |
 | v0.18.0 | Time series features and performance | released in v0.20.0 |
-| v0.19.0 | WebAssembly and TinyGo | WebAssembly released in v0.20.0; TinyGo moved to v0.21.0 |
-| v0.20.0 | Developer experience | released (2026-12-27), with v0.15.2 to v0.19.0; playground and notebooks moved to v0.21.0 |
-| v0.21.0 | TinyGo, playground and notebooks | planned |
+| v0.19.0 | WebAssembly and TinyGo | WebAssembly released in v0.20.0; TinyGo moved to v0.22.0 |
+| v0.20.0 | Developer experience | released (2026-12-27), with v0.15.2 to v0.19.0; playground and notebooks moved to v0.22.0 |
+| v0.21.0 | Network building blocks for reinforcement learning | in progress |
+| v0.22.0 | TinyGo, playground and notebooks | planned |
 | v1.0.0 | Stable API | planned |
 
 v0.15.2 to v0.19.0 were developed on one branch and released together as v0.20.0; they have no tags of their own. Their sections below keep their requirements and say what was done.
@@ -312,7 +313,7 @@ Goal: close the gaps the scan after v0.15.1 found, before new features start. No
 | FR-04 | Service state across restarts | `service.Service.WriteState` and `Config.State` keep the predictions that wait for feedback, the replay buffer, the holdout set, the event counter and the range of the outlier filter; `gopher-learn serve -learn -state state.json` writes them every 30 s, after every new version and on Ctrl-C or SIGTERM, and stops cleanly | done |
 | NFR-01 | Coverage | the `onnx` package from 86.8 % to 87.5 % (refusals of scaling, BatchNormalization, Normalizer and result scaling; every file cut at every byte reads or fails cleanly); every library package is above 85 % | done |
 | NFR-02 | Readable code | the column formats of `model` (1,035 lines in one file) split into `parse.go`, `formats.go` and `detect.go`, without changes | done |
-| NFR-03 | Real files | the export of `foreign.py` run against the current converters (needs CI or a local Python setup) | moved to [v0.21.0](#v0210--tinygo-playground-and-notebooks) |
+| NFR-03 | Real files | the export of `foreign.py` run against the current converters (needs CI or a local Python setup) | moved to [v0.22.0](#v0220--tinygo-playground-and-notebooks) |
 
 ## v0.16.0 — Online trees
 
@@ -363,7 +364,7 @@ Planned as v0.14 first and moved back behind the model work. Everything with Jav
 | FR-01 | JavaScript API | A WebAssembly module (`GOOS=js`) that loads a saved model from JSON and predicts raw records from JavaScript (`gl.load(json).predict({...})`), with `labels`, `columns` and `predictBatch`; errors become JavaScript exceptions. | done in gopher-learn-ui |
 | FR-02 | Browser example | An HTML page with a model, a form generated from its columns and the prediction as you type, built with one `go build`. | done in gopher-learn-ui |
 | FR-03 | WASI | `gopher-learn` runs under `wasip1` (wasmtime, wazero, Node.js); `serve` needs sockets and stays native. | done: all commands but `serve`; a series model predicts byte for byte as natively ([docs/wasm.md](docs/wasm.md)) |
-| FR-04 | TinyGo | The inference paths (`nn.Network32`, `gbdt`, `linear`, `model.Model`) compile with TinyGo for WebAssembly and microcontrollers; where `encoding/json` is not available, a compact binary format loads the model. | moved to [v0.21.0](#v0210--tinygo-playground-and-notebooks) |
+| FR-04 | TinyGo | The inference paths (`nn.Network32`, `gbdt`, `linear`, `model.Model`) compile with TinyGo for WebAssembly and microcontrollers; where `encoding/json` is not available, a compact binary format loads the model. | moved to [v0.22.0](#v0220--tinygo-playground-and-notebooks) |
 | FR-05 | Embedded model | A model compiled into the binary (`//go:embed`), so the device or page needs no file access. | done in gopher-learn-ui (`wasm.ExposeModel`) |
 | NFR-01 | Same predictions | WebAssembly builds predict as native Go on the same models. | done: all tests pass in `js/wasm` and `wasip1`; gopher-learn-ui checks the browser; TinyGo open |
 | NFR-02 | CI | The tests run under `js/wasm` and `wasip1`; the sizes of the `.wasm` files are known. | done: the job `wasm` of CI; sizes in [docs/wasm.md](docs/wasm.md#sizes) |
@@ -379,13 +380,27 @@ Make it easy and fun to explore what gopher-learn can do. This comes after the t
 - **HTML report:** one call writes `report.html` with loss curves, confusion matrix, per-class metrics and the network summary (standard library and inline SVG only) (done: package `report`, `train -report`, `evaluate -report`; also the doctor and a scatter plot for regression)
 - **Online learning simulator:** replay a stream such as `online/abrupt-drift.csv`, plot accuracy over time, mark the true drift points from the `concept` column and compare strategies (done: `gopher-learn stream` with static, retrain and forest, `-report` with the curves; [docs/online.md](docs/online.md#simulate-a-stream))
 - **CLI for exploring:** `gopher-learn datasets list`, `gopher-learn try <data set>` with the synthetic data generated on the fly, plus `train` and `predict` (extends the v0.12 CLI) (done: `gopher-learn datasets [folder]` and `gopher-learn try <name>` with `-rows`, `-seed`, `-save` and every flag of auto)
-- **Browser playground:** gopher-learn compiled to WebAssembly; pick a data set, set layers and learning rate and watch the decision boundary form live (moved to v0.21.0)
-- **Go notebooks:** interactive Jupyter notebooks in Go (GoNB), one per data set folder (moved to v0.21.0)
+- **Browser playground:** gopher-learn compiled to WebAssembly; pick a data set, set layers and learning rate and watch the decision boundary form live (moved to v0.22.0)
+- **Go notebooks:** interactive Jupyter notebooks in Go (GoNB), one per data set folder (moved to v0.22.0)
 - **Tour of gopher-learn:** a guided step-by-step introduction like the Go tour: load, scale, train, evaluate, learn online, persist (done as [docs/tour.md](docs/tour.md): ten steps on the command line and in Go; an interactive tour in the browser belongs to the playground)
 - **Service example:** a small HTTP service with `/predict` and `/learn` that keeps learning and survives restarts (covered by `gopher-learn serve -learn -save live.json -state state.json`, which also keeps the pending events and the replay buffer across restarts)
 - **Reference results:** the expected quality per synthetic data set in the data catalog, so users know whether their setup does well (done in gopher-learn: `synth.Dataset.Reference`, shown by `datasets` and `try` for all 34 data sets; the README of gopher-learn-data gets them with its next regeneration)
 
-## v0.21.0 — TinyGo, playground and notebooks
+## v0.21.0 — Network building blocks for reinforcement learning
+
+What [gopher-reward](https://github.com/breskos/gopher-reward) needs of `nn` for CrossQ (Bhatt et al., ICLR 2024) and for gradients per sample, built so that everything else stays as it was: a network without the new options computes the same bits as in v0.20.0 (and v0.15.0), in training, prediction, input gradients and soft updates, for every number of workers (`TestGolden`).
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| FR-01 | Gradients of the whole batch: `BatchGradient`, `TrainBatchGradients`, `BatchInputGradients`; the target of a row may come from another row, rows with a zero gradient are a stop-gradient | done |
+| FR-02 | Batch normalization (`Config.BatchNorm`), of the inputs of every layer as in CrossQ or before the hidden activations; running statistics for predictions; batch renormalization with `RMax`, `DMax` and `Warmup`; not combinable with layer normalization | done |
+| FR-03 | Batch normalization in `Clone`, `Blend`, `Validate`, the optimizer state, `persist` (format version 3, written only where needed), `onnx` (`BatchNormalization` in inference mode, read back), `Float32` and `Summary` | done |
+| FR-04 | `ParameterGradient`: the gradient of one sample with respect to every parameter, as one vector in a documented order | done |
+| NFR-01 | Bit-identical results for networks without the new options; every gradient checked against finite differences; results independent of the number of workers | done |
+| NFR-02 | Training with several workers allocates nothing per update and is not slower: one shared pool of goroutines | done |
+| NFR-03 | No breaking change: only additions | done |
+
+## v0.22.0 — TinyGo, playground and notebooks
 
 What v0.19.0 and v0.20.0 left open. Needs tools that are not installed here yet (TinyGo, GoNB, Python for the ONNX files), and the CI, which is blocked by a billing problem of the account.
 
