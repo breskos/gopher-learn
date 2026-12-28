@@ -299,7 +299,7 @@ Goal: models trained in Python come into Go. A network of PyTorch, gradient-boos
 | FR-04 | Command line | `gopher-learn import model.onnx -out model.json` | done |
 | NFR-01 | Exact | weights as the file stores them; tree thresholds such that a float64 input takes the branch an ONNX runtime takes with the float32 input; every model `onnx.Model` writes reads back with the same predictions, calibration and threshold included | done |
 | NFR-02 | Pure Go | the protocol buffers are decoded by hand, no new dependency; no input makes a reader panic (`FuzzReadONNX`) | done |
-| NFR-03 | Checked against the real tools | [testdata/foreign.py](onnx/testdata/foreign.py) exports models of scikit-learn, PyTorch, LightGBM and XGBoost; the CI job `onnx-import` compares the imported models with ONNX Runtime | written; the job has not run through yet (CI is blocked by a billing problem of the account) |
+| NFR-03 | Checked against the real tools | [testdata/foreign.py](onnx/testdata/foreign.py) exports models of scikit-learn, PyTorch, LightGBM and XGBoost; the CI job `onnx-import` compares the imported models with ONNX Runtime | done in v0.21.1 for scikit-learn and PyTorch; LightGBM and XGBoost are left out, onnxmltools does not support the newest ONNX |
 
 ## v0.15.2 — Tightening
 
