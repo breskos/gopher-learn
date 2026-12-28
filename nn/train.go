@@ -31,6 +31,9 @@ type trainState struct {
 	// shared state
 	job job
 	par par
+	// ys and dzs hold the rows of the outputs and output deltas for a
+	// BatchGradient
+	ys, dzs [][]float64
 }
 
 func (n *Network) trainState(batch int) *trainState {

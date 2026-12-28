@@ -64,6 +64,64 @@ func (n *Network) outputGradient(s *trainState, b int, grad Gradient) float64 {
 	return loss
 }
 
+// BatchGradient computes the loss of a whole batch and its gradient, for
+// losses in which the samples of a batch depend on each other. It is
+// called once per update, after the forward pass of every sample: ys[k]
+// holds the outputs of sample k (after the output activation), and the
+// function writes the gradient of the loss with respect to the sums of the
+// output layer of sample k (the logits, see [Gradient]) into dzs[k], which
+// is zero when the function is called. It returns the summed loss of the
+// batch.
+//
+// The target of one sample may depend on the output of another: in CrossQ
+// (Bhatt et al., ICLR 2024) the batch holds (s, a) and (s', a') together, so
+// that batch normalization sees both, and the target of row k is computed
+// from the output of row B+k. A row whose gradient stays zero gets no
+// gradient of its own (a stop-gradient), but it still counts in the
+// statistics of batch normalization, and the gradient flows through them
+// to every row.
+//
+// ys and dzs belong to the network and are reused: read them only during
+// the call and do not keep them.
+type BatchGradient func(ys, dzs [][]float64) float64
+
+// TrainBatchGradients is [Network.TrainBatchGradient] with a gradient of
+// the whole batch: grad is called once, after the forward pass of all
+// samples, and sees all their outputs. The mean of the loss it returns is
+// the result. Everything else is the same: dropout, the optimizer, weight
+// decay, gradient clipping, the workers, [ErrNonFinite] and the mean over
+// the batch. With a grad that computes every row as a [Gradient] would,
+// the network is the same bit for bit as with TrainBatchGradient.
+func (n *Network) TrainBatchGradients(xs [][]float64, grad BatchGradient, step Step) (float64, error) {
+	if grad == nil {
+		return 0, errors.New("nn: no gradient")
+	}
+	return n.update(xs, step, func(s *trainState, b int) float64 {
+		return n.outputBatchGradient(s, b, grad)
+	})
+}
+
+// outputBatchGradient fills the deltas of the output layer by calling grad
+// once for the batch and returns the summed loss.
+func (n *Network) outputBatchGradient(s *trainState, b int, grad BatchGradient) float64 {
+	last := len(n.Layers) - 1
+	size := n.Layers[last].Outputs
+	outs, deltas := s.acts[last+1], s.deltas[last]
+	if cap(s.ys) < b {
+		s.ys, s.dzs = make([][]float64, b), make([][]float64, b)
+	}
+	ys, dzs := s.ys[:b], s.dzs[:b]
+	for k := range b {
+		ys[k] = outs[k*size : (k+1)*size : (k+1)*size]
+		dzs[k] = deltas[k*size : (k+1)*size : (k+1)*size]
+		clear(dzs[k])
+	}
+	loss := grad(ys, dzs)
+	clear(ys)
+	clear(dzs)
+	return loss
+}
+
 // InputGradients returns the gradient of a loss with respect to the inputs
 // of every sample, and the mean loss, without changing the network. grad
 // defines the loss as in [Network.TrainBatchGradient]; dropout is off, as in
@@ -82,6 +140,52 @@ func (n *Network) InputGradients(xs [][]float64, grad Gradient) ([][]float64, fl
 	if grad == nil {
 		return nil, 0, errors.New("nn: no gradient")
 	}
+	return n.inputGradients(xs, lossChunk, func(s *trainState, lo, b int) float64 {
+		return n.outputGradient(s, b, func(k int, y, dz []float64) float64 { return grad(lo+k, y, dz) })
+	})
+}
+
+// BatchInputGradients is [Network.InputGradients] with a gradient of the
+// whole batch (see [BatchGradient]): grad is called once with the outputs
+// of all samples. With a grad that computes every row as a [Gradient]
+// would, the gradients are the same bit for bit as those of
+// InputGradients; the loss may differ in the last bits, since
+// InputGradients sums it in chunks of 64 samples.
+//
+// stats selects the statistics of batch normalization, if the network has
+// it (see [Config.BatchNorm]); other networks ignore it. Neither choice
+// changes the network: the running statistics are not updated.
+func (n *Network) BatchInputGradients(xs [][]float64, grad BatchGradient, stats Statistics) ([][]float64, float64, error) {
+	if grad == nil {
+		return nil, 0, errors.New("nn: no gradient")
+	}
+	if stats != RunningStatistics && stats != BatchStatistics {
+		return nil, 0, fmt.Errorf("nn: invalid statistics %d", stats)
+	}
+	return n.inputGradients(xs, len(xs), func(s *trainState, _, b int) float64 {
+		return n.outputBatchGradient(s, b, grad)
+	})
+}
+
+// Statistics selects the statistics batch normalization uses outside
+// training.
+type Statistics int
+
+const (
+	// RunningStatistics normalizes with the running mean and variance, as
+	// predictions do: every sample is computed on its own. This is the
+	// mode of a critic in the actor update of CrossQ.
+	RunningStatistics Statistics = iota
+	// BatchStatistics normalizes with the mean and variance of the batch,
+	// as in training; the gradient of a sample includes its effect on the
+	// statistics.
+	BatchStatistics
+)
+
+// inputGradients computes the input gradients of xs in chunks of the given
+// size; deltas fills the output deltas of a chunk starting at lo and
+// returns its summed loss.
+func (n *Network) inputGradients(xs [][]float64, chunk int, deltas func(s *trainState, lo, b int) float64) ([][]float64, float64, error) {
 	in := n.InputSize()
 	for k, x := range xs {
 		if len(x) != in {
@@ -93,17 +197,17 @@ func (n *Network) InputGradients(xs [][]float64, grad Gradient) ([][]float64, fl
 	}
 	grads := make([][]float64, len(xs))
 	flat := make([]float64, len(xs)*in)
-	s := n.trainState(min(len(xs), lossChunk))
+	s := n.trainState(min(len(xs), chunk))
 	first := n.Layers[0]
 	var loss float64
-	for lo := 0; lo < len(xs); lo += lossChunk {
-		hi := min(lo+lossChunk, len(xs))
+	for lo := 0; lo < len(xs); lo += chunk {
+		hi := min(lo+chunk, len(xs))
 		b := hi - lo
 		for k, x := range xs[lo:hi] {
 			copy(s.acts[0][k*in:], x)
 		}
 		n.forwardBatch(s, b, 0, nil)
-		loss += n.outputGradient(s, b, func(k int, y, dz []float64) float64 { return grad(lo+k, y, dz) })
+		loss += deltas(s, lo, b)
 		n.backwardInputs(s, b)
 		// the inputs have no activation: their gradient is Wᵀ·delta
 		x, delta, dx := s.acts[0][:b*in], s.deltas[0][:b*first.Outputs], flat[lo*in:hi*in]
